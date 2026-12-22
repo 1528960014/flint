@@ -16,11 +16,37 @@ const next = smoke && !process.argv.includes('--ui-legacy') &&
   (process.argv.includes('--ui-next') || /^(1|true|next)$/i.test(process.env.FLINT_UI_NEXT || ''));
 // Optional package-resource gate: the test Electron executable loads the
 // production ASAR, not an installed Flint.exe or a dev renderer.
+function asarContainsFile(asarPath, relPath) {
+  if (!fs.statSync(asarPath, { throwIfNoEntry: false })?.isFile()) return false;
+  const fd = fs.openSync(asarPath, 'r');
+  try {
+    const prefix = Buffer.alloc(16);
+    if (fs.readSync(fd, prefix, 0, 16, 0) < 16) return false;
+    const jsonSize = prefix.readUInt32LE(12);
+    const headerBuf = Buffer.alloc(jsonSize);
+    if (fs.readSync(fd, headerBuf, 0, jsonSize, 16) < jsonSize) return false;
+    let node = JSON.parse(headerBuf.toString('utf8'));
+    for (const part of relPath.split('/')) {
+      node = node?.files?.[part];
+    }
+    return Boolean(node && typeof node.size === 'number' && node.size > 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 const resources = process.env.FLINT_GATE_RESOURCES && fs.realpathSync(process.env.FLINT_GATE_RESOURCES);
+const trackDir = next ? 'web-ui-next' : 'web-ui';
+const asarIndexRel = `${trackDir}/dist/index.html`;
+const hasAsarIndex = resources && asarContainsFile(path.join(resources, 'app.asar'), asarIndexRel);
 const index = resources
-  ? path.join(resources, next ? 'web-ui-next' : 'web-ui', 'dist', 'index.html')
+  ? (hasAsarIndex
+      ? path.join(resources, 'app.asar', trackDir, 'dist', 'index.html')
+      : path.join(resources, trackDir, 'dist', 'index.html'))
   : path.resolve(shell, next ? '../../web-ui-next/dist/index.html' : '../../../dist/index.html');
-assert.ok(fs.statSync(index, { throwIfNoEntry: false })?.isFile(), 'Missing prebuilt renderer: ' + index);
+if (!hasAsarIndex) {
+  assert.ok(fs.statSync(index, { throwIfNoEntry: false })?.isFile(), 'Missing prebuilt renderer: ' + index);
+}
 
 function isAlive(pid) {
   try { process.kill(pid, 0); return true; }

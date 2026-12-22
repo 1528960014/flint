@@ -9,11 +9,13 @@ import {
 } from '@/infrastructure/config/components/common';
 import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
 import { useI18n } from '@/infrastructure/i18n';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { copyTextToClipboard } from '@/shared/utils/textSelection';
 import { Button, Icon, IconButton, Input, Select, type SelectOption, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { settingsCopy } from '../shared/settingsCopy';
 
 const log = createLogger('WebSearchSettings');
 
@@ -168,7 +170,14 @@ function normalizeConfig(value: unknown): WebSearchConfig {
 }
 
 const WebSearchSettingsPage: React.FC = () => {
-  const { t } = useI18n('settings/web-search');
+  const { t, currentLanguage } = useI18n('settings/web-search');
+  const copy = useMemo(() => ({
+    requiresKey: settingsCopy(currentLanguage, 'This service requires an API key.', '此服务需要 API Key。', '此服務需要 API Key。'),
+    notice: settingsCopy(currentLanguage, 'Only save credentials on a host you trust.', '请只在可信主机上保存凭据。', '請只在信任的主機上儲存憑據。'),
+    checking: settingsCopy(currentLanguage, 'Checking credential status…', '正在查询凭据状态…', '正在查詢憑據狀態…'),
+    failed: settingsCopy(currentLanguage, 'Could not check credential status.', '无法查询凭据状态。', '無法查詢憑據狀態。'),
+  }), [currentLanguage]);
+  const { t: tCommon } = useI18n('common');
   const { t: tSettings } = useI18n('settings');
   const { success: notifySuccess, error: notifyError } = useNotification();
   const protocolRef = useRef<HTMLDivElement>(null);
@@ -182,7 +191,7 @@ const WebSearchSettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [credentialBusy, setCredentialBusy] = useState(false);
   const [credential, setCredential] = useState('');
-  const [credentialConfigured, setCredentialConfigured] = useState(false);
+  const [credentialStatus, setCredentialStatus] = useState<{ provider: string; configured: boolean | 'error' } | null>(null);
   const [draftMessage, setDraftMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [operationMessage, setOperationMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
@@ -195,17 +204,17 @@ const WebSearchSettingsPage: React.FC = () => {
     {
       value: 'exa_search_api',
       label: t('providers.exaSearchApi'),
-      description: t('providerDescriptions.exaSearchApi'),
+      description: copy.requiresKey,
     },
     {
       value: 'tavily',
       label: t('providers.tavily'),
-      description: t('providerDescriptions.tavily'),
+      description: copy.requiresKey,
     },
     {
       value: 'deepseek',
       label: t('providers.deepseek'),
-      description: t('providerDescriptions.deepseek'),
+      description: copy.requiresKey,
     },
     {
       value: 'keenable',
@@ -217,7 +226,7 @@ const WebSearchSettingsPage: React.FC = () => {
       label: t('providers.openbitfunSearchHttp'),
       description: t('providerDescriptions.openbitfunSearchHttp'),
     },
-  ], [t]);
+  ], [copy, t]);
   const authOptions = useMemo<SelectOption[]>(() => [
     { value: 'none', label: t('auth.none') },
     { value: 'bearer', label: t('auth.bearer') },
@@ -238,21 +247,23 @@ const WebSearchSettingsPage: React.FC = () => {
   const credentialOptional = selectedProvider === 'keenable';
   const credentialSupported = credentialRequired || credentialOptional;
 
-  const refreshCredentialStatus = useCallback(async (provider: string, required: boolean) => {
+  // Never reuse another provider's result, even for the render before its effect runs.
+  const credentialConfigured = credentialStatus?.provider === selectedProvider ? credentialStatus.configured : undefined;
+  const credentialKnown = typeof credentialConfigured === 'boolean';
+  const refreshCredentialStatus = useCallback(async (provider: string, supported: boolean) => {
+    const scope = getActiveSurfaceScope();
     const requestId = ++credentialStatusRequestIdRef.current;
-    if (!required) {
-      setCredentialConfigured(false);
-      return;
-    }
+    setCredentialStatus(null);
+    if (!supported) return;
     try {
       const status = await configAPI.getWebSearchCredentialStatus(provider);
-      if (requestId === credentialStatusRequestIdRef.current) {
-        setCredentialConfigured(status.configured);
-      }
-    } catch (error) {
-      log.error('Failed to load WebSearch credential status', { provider, error });
-      if (requestId === credentialStatusRequestIdRef.current) {
-        setCredentialConfigured(false);
+      if (requestId !== credentialStatusRequestIdRef.current || !scope.isCurrent()) return;
+      const configured = status?.provider === provider && typeof status.configured === 'boolean'
+        ? status.configured : 'error';
+      setCredentialStatus({ provider, configured });
+    } catch {
+      if (requestId === credentialStatusRequestIdRef.current && scope.isCurrent()) {
+        setCredentialStatus({ provider, configured: 'error' });
       }
     }
   }, []);
@@ -307,21 +318,25 @@ const WebSearchSettingsPage: React.FC = () => {
     mutationBusyRef.current = true;
     setOperationMessage(null);
     setSaving(true);
+    const scope = getActiveSurfaceScope();
     try {
       await saveConfiguration(true);
+      if (!scope.isCurrent()) return false;
       await refreshCredentialStatus(selectedProvider, credentialSupported);
       return true;
     } catch (error) {
+      if (!scope.isCurrent()) return false;
       log.error('Failed to save WebSearch settings', error);
       setDraftMessage({ type: 'error', text: t('messages.saveFailed') });
       return false;
     } finally {
       mutationBusyRef.current = false;
-      setSaving(false);
+      if (scope.isCurrent()) setSaving(false);
     }
   }, [credentialSupported, refreshCredentialStatus, saveConfiguration, selectedProvider, t]);
 
   const handleSaveCredential = useCallback(async (): Promise<boolean> => {
+    if (!credentialKnown) return false;
     if (!credential.trim()) {
       setDraftMessage({ type: 'error', text: t('messages.credentialRequired') });
       return false;
@@ -330,20 +345,34 @@ const WebSearchSettingsPage: React.FC = () => {
     mutationBusyRef.current = true;
     setOperationMessage(null);
     setCredentialBusy(true);
+    const scope = getActiveSurfaceScope();
+    const requestId = ++credentialStatusRequestIdRef.current;
     let configurationSaved = false;
+    let attemptedCredentialWrite = false;
     try {
       if (hasUnsavedChanges) {
         await saveConfiguration(false);
+        if (!scope.isCurrent() || requestId !== credentialStatusRequestIdRef.current) return false;
         configurationSaved = true;
       }
+      attemptedCredentialWrite = true;
       const status = await configAPI.saveWebSearchCredential(selectedProvider, credential);
+      if (!scope.isCurrent() || requestId !== credentialStatusRequestIdRef.current) return false;
+      if (status?.provider !== selectedProvider || status.configured !== true) {
+        setCredentialStatus({ provider: selectedProvider, configured: 'error' });
+        throw new Error('Unconfirmed search credential save');
+      }
       setCredential('');
-      setCredentialConfigured(status.configured);
+      setCredentialStatus(status);
       setDraftMessage(null);
       notifySuccess(t('messages.credentialSaved'));
       return true;
-    } catch (error) {
-      log.error('Failed to save WebSearch credential', { provider: selectedProvider, error });
+    } catch {
+      if (!scope.isCurrent() || requestId !== credentialStatusRequestIdRef.current) return false;
+      if (attemptedCredentialWrite) {
+        setCredentialStatus({ provider: selectedProvider, configured: 'error' });
+      }
+      log.error('Failed to save WebSearch credential', { provider: selectedProvider });
       setDraftMessage({
         type: 'error',
         text: t(configurationSaved
@@ -353,13 +382,14 @@ const WebSearchSettingsPage: React.FC = () => {
       return false;
     } finally {
       mutationBusyRef.current = false;
-      setCredentialBusy(false);
+      if (scope.isCurrent()) setCredentialBusy(false);
     }
-  }, [credential, hasUnsavedChanges, notifySuccess, saveConfiguration, selectedProvider, t]);
+  }, [credential, credentialKnown, hasUnsavedChanges, notifySuccess, saveConfiguration, selectedProvider, t]);
 
   const draftDirty = hasUnsavedChanges || credential.trim().length > 0;
   const mutationBusy = saving || credentialBusy;
   const discardDraft = useCallback(() => {
+    if (mutationBusyRef.current) return;
     setConfig(savedConfig);
     setCredential('');
     setDraftMessage(null);
@@ -386,18 +416,27 @@ const WebSearchSettingsPage: React.FC = () => {
     mutationBusyRef.current = true;
     setOperationMessage(null);
     setCredentialBusy(true);
+    const scope = getActiveSurfaceScope();
+    const requestId = ++credentialStatusRequestIdRef.current;
     try {
       const status = await configAPI.clearWebSearchCredential(selectedProvider);
-      setCredentialConfigured(status.configured);
+      if (!scope.isCurrent() || requestId !== credentialStatusRequestIdRef.current) return;
+      if (status?.provider !== selectedProvider || status.configured !== false) {
+        setCredentialStatus({ provider: selectedProvider, configured: 'error' });
+        throw new Error('Unconfirmed search credential removal');
+      }
+      setCredentialStatus(status);
       setCredential('');
       setDraftMessage(null);
       notifySuccess(t('messages.credentialCleared'));
-    } catch (error) {
-      log.error('Failed to clear WebSearch credential', { provider: selectedProvider, error });
+    } catch {
+      if (!scope.isCurrent() || requestId !== credentialStatusRequestIdRef.current) return;
+      setCredentialStatus({ provider: selectedProvider, configured: 'error' });
+      log.error('Failed to clear WebSearch credential', { provider: selectedProvider });
       setOperationMessage({ type: 'error', text: t('messages.credentialClearFailed') });
     } finally {
       mutationBusyRef.current = false;
-      setCredentialBusy(false);
+      if (scope.isCurrent()) setCredentialBusy(false);
     }
   }, [notifySuccess, selectedProvider, t]);
 
@@ -579,32 +618,47 @@ const WebSearchSettingsPage: React.FC = () => {
         ) : null}
 
         {credentialSupported ? (
-          <ConfigPageSection title={t('sections.credential.title')}>
+          <ConfigPageSection title={t('sections.credential.title')} description={copy.notice}>
             <ConfigPageRow label={t('fields.credentialStatus.label')} balanced>
               <div className="web-search-settings__credential-status">
-                <span>
-                  {credentialConfigured
-                    ? t('status.configured')
-                    : credentialOptional ? t('status.optionalMissing') : t('status.missing')}
-                </span>
-                <Button size="sm" variant="outline" disabled={!credentialConfigured || mutationBusy} onClick={() => void handleClearCredential()}>
-                  {t('actions.clearCredential')}
-                </Button>
+                {credentialConfigured === 'error' ? (
+                  <>
+                    <span role="alert">{copy.failed}</span>
+                    <Button size="sm" variant="outline" disabled={mutationBusy} onClick={() => void refreshCredentialStatus(selectedProvider, credentialSupported)}>
+                      {tCommon('retry')}
+                    </Button>
+                  </>
+                ) : credentialConfigured === undefined ? (
+                  <span role="status">{copy.checking}</span>
+                ) : (
+                  <>
+                    <span>
+                      {credentialConfigured
+                        ? t('status.configured')
+                        : credentialOptional ? t('status.optionalMissing') : t('status.missing')}
+                    </span>
+                    <Button size="sm" variant="outline" disabled={!credentialConfigured || mutationBusy} onClick={() => void handleClearCredential()}>
+                      {t('actions.clearCredential')}
+                    </Button>
+                  </>
+                )}
               </div>
             </ConfigPageRow>
-            <ConfigPageRow label={t('fields.credential.label')} description={t('fields.credential.description')} balanced>
-              <Input
-                type="password"
-                size="sm"
-                autoComplete="off"
-                value={credential}
-                disabled={mutationBusy}
-                placeholder={credentialConfigured
-                  ? t('fields.credential.replacePlaceholder')
-                  : t('fields.credential.placeholder')}
-                onChange={(event) => setCredential(event.target.value)}
-              />
-            </ConfigPageRow>
+            {credentialKnown && (
+              <ConfigPageRow label={t('fields.credential.label')} description={t('fields.credential.description')} balanced>
+                <Input
+                  type="password"
+                  size="sm"
+                  autoComplete="off"
+                  value={credential}
+                  disabled={mutationBusy}
+                  placeholder={credentialConfigured
+                    ? t('fields.credential.replacePlaceholder')
+                    : t('fields.credential.placeholder')}
+                  onChange={(event) => setCredential(event.target.value)}
+                />
+              </ConfigPageRow>
+            )}
           </ConfigPageSection>
         ) : null}
 

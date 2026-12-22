@@ -52,6 +52,7 @@ import {
 import DefaultModelConfig from '@/infrastructure/config/components/DefaultModelConfig';
 import { openChatWithSettingsPrompt } from '../shared/SettingsPage';
 import { useSettingsStore } from '../../settingsStore';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import ModelTagsField from '@/infrastructure/config/components/ModelTagsField';
 import {
   configsNeedingAutoTest,
@@ -172,6 +173,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   COLLAPSED_PROVIDER_COUNT,
   NEW_MODEL_CONTEXT_WINDOW_TOKENS,
+  STREAM_TIMEOUTS,
+  effectiveStreamTimeouts,
   createModelDraft,
   dedupeSelectedModelDraftsByModelName,
   generateProviderInstanceId,
@@ -210,6 +213,18 @@ const ModelSettingsPage: React.FC = () => {
   const [poolCapability, setPoolCapability] = useState<ModelCapability | ''>('');
   const [poolProvider, setPoolProvider] = useState('');
   const [activeModelTab, setActiveModelTab] = useState<'pool' | 'providers' | 'subscriptions'>('pool');
+  const [moreSettingsOpen, setMoreSettingsOpen] = useState(false);
+  const timeoutNavigation = useSettingsStore(state =>
+    state.activeSectionId === 'stream-timeouts' ? state.navigationRequestId : null,
+  );
+  React.useLayoutEffect(() => {
+    if (timeoutNavigation === null) return;
+    setActiveModelTab('pool');
+    setMoreSettingsOpen(true);
+  }, [timeoutNavigation]);
+  const streamTimeoutAnchor = useSettingsSectionAnchor(
+    'stream-timeouts', activeModelTab === 'pool' && moreSettingsOpen,
+  );
   const [showTagSyncNotice, setShowTagSyncNotice] = useState(false);
   const [showSubscriptionManager, setShowSubscriptionManager] = useState(false);
   const [subscriptionDialogMode, setSubscriptionDialogMode] = useState<'import' | 'accounts'>('import');
@@ -240,7 +255,10 @@ const ModelSettingsPage: React.FC = () => {
   const notification = useNotification();
 
   const {
-    timeoutSeed,
+    allowTtftZero,
+    savedStreamTimeouts,
+    isStreamIdleTimeoutInvalid,
+    isStreamTtftTimeoutInvalid,
     streamTimeoutLoadState,
     streamIdleTimeoutInput,
     setStreamIdleTimeoutInput,
@@ -538,10 +556,9 @@ const ModelSettingsPage: React.FC = () => {
     });
     // Independent sections become usable as soon as their own data is ready.
     if (!modelSeed.loaded) void loadConfig();
-    if (!timeoutSeed.loaded) void loadStreamTimeouts();
     void loadModelCatalog();
     return unsubscribeCatalog;
-  }, [loadConfig, loadStreamTimeouts, loadModelCatalog, modelDiscoverySurface, modelSeed, timeoutSeed]);
+  }, [loadConfig, loadModelCatalog, modelDiscoverySurface, modelSeed]);
 
   // Provider options with translations (must be at top level, before any conditional returns)
   const providerTemplates = useMemo(
@@ -3631,37 +3648,6 @@ const ModelSettingsPage: React.FC = () => {
     );
   };
 
-  const streamTtftTimeoutLabel = (
-    <span className="openbitfun-model-settings__inline-header-main">
-      <span>{t('streamTtftTimeout.label')}</span>
-      <Tooltip content={t('streamTtftTimeout.hint')} placement="top">
-        <span
-          className="openbitfun-model-settings__inline-header-info"
-          role="button"
-          tabIndex={0}
-          aria-label={t('streamTtftTimeout.hint')}
-        >
-          <Icon name="info" size="sm" />
-        </span>
-      </Tooltip>
-    </span>
-  );
-
-  const streamIdleTimeoutLabel = (
-    <span className="openbitfun-model-settings__inline-header-main">
-      <span>{t('streamIdleTimeout.label')}</span>
-      <Tooltip content={t('streamIdleTimeout.hint')} placement="top">
-        <span
-          className="openbitfun-model-settings__inline-header-info"
-          role="button"
-          tabIndex={0}
-          aria-label={t('streamIdleTimeout.hint')}
-        >
-          <Icon name="info" size="sm" />
-        </span>
-      </Tooltip>
-    </span>
-  );
   const reasoningPanelDraft = reasoningPanelDraftKey
     ? selectedModelDrafts.find(draft => draft.key === reasoningPanelDraftKey)
     : undefined;
@@ -3735,16 +3721,22 @@ const ModelSettingsPage: React.FC = () => {
   const askAiModelPrompt = isZh
     ? '帮我管理 AI 模型配置：先列出我当前已配置的模型和默认分配，然后告诉我你想添加或调整哪个模型（我会先让你确认再执行）。'
     : 'Help me manage my AI models: list my current configured models and default assignments first, then help me add or update models.';
-  const timeoutSummaryParts: string[] = [];
-  if (streamTtftTimeoutInput.trim()) {
-    timeoutSummaryParts.push(`TTFT ${streamTtftTimeoutInput.trim()}s`);
-  }
-  if (streamIdleTimeoutInput.trim()) {
-    timeoutSummaryParts.push(`${isZh ? '空闲' : 'Idle'} ${streamIdleTimeoutInput.trim()}s`);
-  }
-  const advancedSummary = timeoutSummaryParts.length > 0
-    ? timeoutSummaryParts.join(' · ')
-    : (isZh ? '默认超时 · 代理入口' : 'Default timeouts · Proxy');
+  const timeoutsLocked = streamTimeoutLoadState !== 'ready' || isStreamTimeoutSaving;
+  const effective = savedStreamTimeouts && effectiveStreamTimeouts(savedStreamTimeouts);
+  const advancedSummary = effective
+    ? `TTFT ${effective.ttft}s · ${isZh ? '空闲' : 'Idle'} ${effective.idle}s`
+    : streamTimeoutPlaceholder;
+  const timeoutDefault = (seconds: number) => isZh ? `留空用默认值 ${seconds} 秒` : `Blank: default ${seconds}s`;
+  const timeoutRange = ({ min, max }: { min: number; max: number }) => isZh
+    ? `整数 ${min}–${max} 秒`
+    : `Whole seconds: ${min}–${max}`;
+  const ttftRange = timeoutRange(STREAM_TIMEOUTS.ttft) + (allowTtftZero
+    ? (isZh ? '；0 表示仅按空闲超时计时' : '; 0 uses only the idle timeout')
+    : '');
+  const idleRange = timeoutRange(STREAM_TIMEOUTS.idle);
+  const timeoutValidation = isStreamTtftTimeoutInvalid
+    ? `${t('streamTtftTimeout.label')}: ${ttftRange}`
+    : isStreamIdleTimeoutInvalid ? `${t('streamIdleTimeout.label')}: ${idleRange}` : null;
 
   return (
     <ConfigPageLayout className="openbitfun-model-settings" data-openbitfun-component="model-settings" data-openbitfun-part="root" data-openbitfun-view="settings">
@@ -3869,35 +3861,47 @@ const ModelSettingsPage: React.FC = () => {
           <ConfigDisclosureGroup
             title={t('sections.more')}
             summaryValue={advancedSummary}
+            open={moreSettingsOpen}
+            onOpenChange={setMoreSettingsOpen}
             className="openbitfun-model-settings__more-settings"
           >
             <div className="openbitfun-model-settings__advanced-sections">
               <ConfigPageSection
+                id={streamTimeoutAnchor}
                 title={t('streamIdleTimeout.title')}
+                description={isZh
+                  ? '上方显示已保存设置在新会话中的等待上限。首次响应同时受空闲超时限制。'
+                  : 'The summary shows saved limits for new sessions. The idle timeout also caps the first response.'}
               >
                 <ConfigPageRow
-                  label={streamTtftTimeoutLabel}
+                  label={t('streamTtftTimeout.label')}
+                  description={`${ttftRange} · ${timeoutDefault(STREAM_TIMEOUTS.ttft.fallback)}`}
                   align="center"
                   compact
                 >
                   <Input
                     value={streamTtftTimeoutInput}
                     onChange={(e) => setStreamTtftTimeoutInput(e.target.value)}
-                    placeholder={streamTimeoutPlaceholder ?? t('streamTtftTimeout.placeholder')}
-                    disabled={streamTimeoutLoadState !== 'ready'}
+                    placeholder={streamTimeoutPlaceholder ?? timeoutDefault(STREAM_TIMEOUTS.ttft.fallback)}
+                    inputMode="numeric"
+                    invalid={isStreamTtftTimeoutInvalid}
+                    disabled={timeoutsLocked}
                     size="sm"
                   />
                 </ConfigPageRow>
                 <ConfigPageRow
-                  label={streamIdleTimeoutLabel}
+                  label={t('streamIdleTimeout.label')}
+                  description={`${idleRange} · ${timeoutDefault(STREAM_TIMEOUTS.idle.fallback)}`}
                   align="center"
                   compact
                 >
                   <Input
                     value={streamIdleTimeoutInput}
                     onChange={(e) => setStreamIdleTimeoutInput(e.target.value)}
-                    placeholder={streamTimeoutPlaceholder ?? t('streamIdleTimeout.placeholder')}
-                    disabled={streamTimeoutLoadState !== 'ready'}
+                    placeholder={streamTimeoutPlaceholder ?? timeoutDefault(STREAM_TIMEOUTS.idle.fallback)}
+                    inputMode="numeric"
+                    invalid={isStreamIdleTimeoutInvalid}
+                    disabled={timeoutsLocked}
                     size="sm"
                   />
                 </ConfigPageRow>
@@ -3905,15 +3909,15 @@ const ModelSettingsPage: React.FC = () => {
                 {streamTimeoutLoadState === 'ready' && <ConfigActionBar
                   status={isStreamTimeoutSaving
                     ? 'saving'
-                    : streamTimeoutSaveError
+                    : timeoutValidation || streamTimeoutSaveError
                       ? 'error'
                       : isStreamTimeoutDirty
                         ? 'unsaved'
                         : 'saved'}
-                  statusMessage={streamTimeoutSaveError}
+                  statusMessage={timeoutValidation ?? streamTimeoutSaveError}
                   saving={isStreamTimeoutSaving}
                   saveDisabled={isStreamTimeoutInvalid || !isStreamTimeoutDirty}
-                  discardDisabled={!isStreamTimeoutDirty}
+                  discardDisabled={isStreamTimeoutSaving || !isStreamTimeoutDirty}
                   saveLabel={t('streamIdleTimeout.save')}
                   onSave={() => void handleSaveStreamTimeouts()}
                   onDiscard={discardStreamTimeoutDraft}

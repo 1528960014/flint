@@ -99,7 +99,7 @@ export const HarnessBrandIcon: React.FC<HarnessBrandIconProps> = ({
           flexShrink: 0,
         }}
       >
-        <FlintBrandMark size={size} />
+        <FlintBrandMark size={size} variant="glyph" />
       </span>
     );
   }

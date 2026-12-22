@@ -25,6 +25,12 @@ export function useSettingsSectionAnchor(sectionId: SettingsSectionId, ready = t
     const stop = () => { following = false; observer?.disconnect(); };
     if (content) observer?.observe(content);
     align();
+    // Transfer keyboard focus only on a deliberate navigation, never on a background refresh.
+    const from = document.activeElement;
+    if (from === document.body || from?.closest('.openbitfun-settings-nav, .openbitfun-settings-modal__directory')) {
+      if (!anchor.hasAttribute('tabindex')) anchor.tabIndex = -1;
+      anchor.focus({ preventScroll: true });
+    }
 
     // Gently flash the destination section so search / deep-link jumps are immediately locatable.
     anchor.removeAttribute('data-settings-flash');

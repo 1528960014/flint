@@ -11,6 +11,7 @@ import type { AIModelConfig } from '@/infrastructure/config/types';
 import { i18nService } from '@/infrastructure/i18n';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
+import { useSettingsStore } from '../../settingsStore';
 import ModelSettingsPage from './ModelSettingsPage';
 import * as magpieService from '@/infrastructure/api/service-api/MagpieAPI';
 
@@ -1212,6 +1213,39 @@ describe('ModelSettingsPage loading and provider actions', () => {
     expect(title.contains(roleRow)).toBe(false);
     expect(description.querySelectorAll('.openbitfun-model-settings__pool-tags')).toHaveLength(1);
     expect(badges.every(badge => description.contains(badge))).toBe(true);
+  });
+
+  it('reveals stream timeouts on repeated section navigation without losing edits or saving', async () => {
+    const write = vi.spyOn(configManager, 'setConfig').mockResolvedValue(undefined);
+    const navigate = () => useSettingsStore.getState().openDestination({ pageId: 'ai.models', sectionId: 'stream-timeouts' });
+    const section = () => container.querySelector<HTMLElement>('#settings-section-stream-timeouts')!;
+    const initialStore = useSettingsStore.getState();
+    try {
+      await loadModelPool();
+      const providers = container.querySelector<HTMLButtonElement>('.openbitfun-model-settings__tabs-bar [data-openbitfun-value="providers"]')!;
+      await act(async () => providers.click());
+      expect(button('sections.more').closest<HTMLElement>('[role="tabpanel"]')!.hidden).toBe(true);
+      await act(async () => navigate());
+      expect(section().closest<HTMLElement>('[role="tabpanel"]')!.hidden).toBe(false);
+      expect(button('sections.more').getAttribute('aria-expanded')).toBe('true');
+      expect(section().dataset.settingsFlash).toBe('true');
+      expect(section().querySelector('input')!.disabled).toBe(true);
+      await act(async () => {
+        reads.get('ai.stream_idle_timeout_secs')!.resolve(120);
+        reads.get('ai.stream_ttft_timeout_secs')!.resolve(null);
+      });
+      const first = section().querySelector('input')!;
+      expect(first.placeholder).toContain('90');
+      await inputValue(first, '30');
+      await act(async () => button('sections.more').click());
+      expect(button('sections.more').getAttribute('aria-expanded')).toBe('false');
+      await act(async () => navigate());
+      expect(button('sections.more').getAttribute('aria-expanded')).toBe('true');
+      expect(section().querySelector('input')!.value).toBe('30');
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      act(() => useSettingsStore.setState(initialStore));
+    }
   });
 
   it('isolates a failed model read, keeps network settings usable, and recovers through the section retry', async () => {

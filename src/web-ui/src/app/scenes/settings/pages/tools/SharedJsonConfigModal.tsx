@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -11,6 +11,14 @@ import {
   Textarea,
 } from '@openbitfun/ui';
 import { AlertCircle, RotateCcw, Wand2 } from 'lucide-react';
+import {
+  getSettingsDraftSnapshot,
+  requestSettingsDraftExit,
+  updateSettingsDraft,
+  useSettingsDraft,
+  type SettingsDraftScope,
+} from '@/infrastructure/config/settingsDraftRegistry';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import './SharedJsonConfigModal.scss';
 
 export interface SharedJsonConfigValidationResult {
@@ -25,6 +33,7 @@ export interface SharedJsonConfigExample {
 
 export interface SharedJsonConfigModalProps {
   open: boolean;
+  draftScope: SettingsDraftScope;
   title: string;
   description?: string;
   secretWarning?: string;
@@ -35,6 +44,7 @@ export interface SharedJsonConfigModalProps {
   loadError?: string | null;
   saving?: boolean;
   saveLabel: string;
+  saveFailedLabel?: string;
   cancelLabel: string;
   formatLabel?: string;
   revertLabel?: string;
@@ -92,6 +102,7 @@ function tryFormatJson(input: string): string | null {
 
 export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
   open,
+  draftScope,
   title,
   description,
   secretWarning,
@@ -102,6 +113,7 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
   loadError = null,
   saving = false,
   saveLabel,
+  saveFailedLabel,
   cancelLabel,
   formatLabel = 'Format JSON',
   revertLabel = 'Revert',
@@ -115,6 +127,9 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
   onDirtyChange,
   testIdPrefix = 'shared-json-config',
 }) => {
+  const draftId = `settings-json:${useId()}`;
+  const [surface] = useState(getActiveSurfaceScope);
+  const saveRef = useRef<symbol | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState(initialValue);
   const [baseline, setBaseline] = useState(initialValue);
@@ -125,9 +140,14 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
 
   const isSaving = saving || internalSaving;
 
+  useLayoutEffect(() => {
+    if (!open) setInternalSaving(false);
+    return () => { saveRef.current = null; };
+  }, [open]);
+
   // Sync draft from initialValue only when opening fresh or when async load finishes
   // before the user has typed into the editor. Never overwrite an active user draft!
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
       setDraft(initialValue);
@@ -279,42 +299,80 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
     [draft, handleDraftChange],
   );
 
-  const handleSave = async () => {
-    if (isSaving || loading) return;
+  // The registry commits navigation synchronously, before React necessarily flushes
+  // the new baseline. A return to the previous ACP view must not prompt again.
+  const markClean = () => updateSettingsDraft(draftId, { dirty: false });
+
+  const saveDraft = async (source: 'button' | 'guard'): Promise<boolean> => {
+    if (!open || isSaving || saveRef.current || loading || loadError || !surface.isCurrent()) {
+      return false;
+    }
+    if (source === 'button' && getSettingsDraftSnapshot().pendingNavigation) return false;
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(draft);
     } catch (error) {
       setSubmitError(formatSyntaxError(parseJsonSyntaxError(draft, error)));
-      return;
+      return false;
     }
 
-    if (validateParsed) {
-      const validation = validateParsed(parsed);
-      if (!validation.valid) {
-        setSubmitError(validation.error || 'Invalid JSON configuration.');
-        return;
-      }
+    const validation = validateParsed?.(parsed);
+    if (validation && !validation.valid) {
+      setSubmitError(validation.error || 'Invalid JSON configuration.');
+      return false;
     }
 
+    const request = Symbol();
+    saveRef.current = request;
     setSubmitError(null);
     setInternalSaving(true);
     try {
       const result = await onSave(draft);
+      if (saveRef.current !== request || !surface.isCurrent()) return false;
       if (result === false) {
-        // Caller handled notification/error; preserve user's draft and keep dialog open.
-        return;
+        setSubmitError(saveFailedLabel ?? null);
+        return false;
       }
       setBaseline(draft);
       setHasUserEdited(false);
-      onClose();
+      markClean();
+      // A pending exit owns its destination, including when it started mid-save.
+      if (source === 'button' && !getSettingsDraftSnapshot().pendingNavigation) onClose();
+      return true;
     } catch (error) {
-      // Preserve the user's edited draft when save/validation fails!
-      setSubmitError(error instanceof Error ? error.message : String(error));
+      if (saveRef.current === request && surface.isCurrent()) {
+        setSubmitError(error instanceof Error ? error.message : String(error));
+      }
+      return false;
     } finally {
-      setInternalSaving(false);
+      if (saveRef.current === request) {
+        saveRef.current = null;
+        setInternalSaving(false);
+      }
     }
+  };
+
+  useSettingsDraft({
+    ...draftScope,
+    id: draftId,
+    label: title,
+    enabled: open,
+    dirty,
+    saving: isSaving,
+    save: () => saveDraft('guard'),
+    discard: () => {
+      handleRevert();
+      markClean();
+    },
+  });
+
+  const requestClose = () => {
+    if (isSaving || saveRef.current || !surface.isCurrent()) return;
+    if (getSettingsDraftSnapshot().pendingNavigation) return;
+    requestSettingsDraftExit([draftId], () => {
+      if (surface.isCurrent()) onClose();
+    });
   };
 
   const inlineError = submitError ?? (syntaxError ? formatSyntaxError(syntaxError) : null);
@@ -322,11 +380,9 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
   return (
     <Dialog
       open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !isSaving) {
-          onClose();
-        }
-      }}
+      onOpenChange={(nextOpen) => { if (!nextOpen) requestClose(); }}
+      closeOnEscape={!isSaving}
+      closeOnPointerOutside={!isSaving}
       size="lg"
     >
       <DialogHeader>
@@ -451,7 +507,7 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
         <Button
           variant="fill"
           size="sm"
-          onClick={onClose}
+          onClick={requestClose}
           disabled={isSaving}
           data-testid={`${testIdPrefix}-cancel`}
         >
@@ -460,7 +516,7 @@ export const SharedJsonConfigModal: React.FC<SharedJsonConfigModalProps> = ({
         <Button
           variant="primary"
           size="sm"
-          onClick={() => { void handleSave(); }}
+          onClick={() => { void saveDraft('button'); }}
           loading={isSaving}
           disabled={isSaving || loading || Boolean(loadError) || !dirty}
           data-testid={`${testIdPrefix}-save`}

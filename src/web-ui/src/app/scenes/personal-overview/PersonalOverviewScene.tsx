@@ -902,7 +902,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                     />
                   </article>
 
-                  {/* Right 64%: 1:1 Pixel SVG Three-Mode Trend Chart + Zero-Occlusion Scrubbing */}
+                  {/* Right 64%: 1:1 Pixel SVG Silk Spline Trend Chart + Zero-Occlusion Scrubbing */}
                   <VibeTrendChartCard
                     snapshot={snapshot}
                     range={range}
@@ -969,7 +969,7 @@ const PersonalOverviewScene: React.FC<{ isActive?: boolean }> = ({ isActive = tr
                                 />
                               </div>
                               <span className="vb-model-val">{formatVibeTokens(model.tokens, locale)}</span>
-                              <span className="vb-row-tip" role="tooltip">{tipParts.join(' · ')}</span>
+                              <span className="vb-row-tip" role="tooltip" data-motion="presence">{tipParts.join(' · ')}</span>
                             </div>
                           );
                         })

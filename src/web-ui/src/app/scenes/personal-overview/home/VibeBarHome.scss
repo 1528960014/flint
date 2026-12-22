@@ -373,7 +373,7 @@
 }
 
 /* ==================== 3. SHARED UTILITIES & FOCUS ==================== */
-.vb-home button {
+:where(.vb-home) button {
   font-family: inherit;
   font-size: inherit;
   font-weight: inherit;
@@ -1260,36 +1260,6 @@
   font-weight: var(--openbitfun-type-label-sm-font-weight);
 }
 
-.vb-style-picker {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--vb-radius-sm);
-  background: var(--surface-hover);
-  border: 1px solid var(--hairline);
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.vb-style-btn {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 5px;
-  font-size: var(--openbitfun-type-meta-font-size);
-  font-weight: var(--openbitfun-type-label-sm-font-weight);
-  color: var(--ink-2);
-  white-space: nowrap;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
-
-  &:hover { color: var(--ink-1); }
-  &.is-active {
-    background: var(--surface-elevated);
-    color: var(--ink-1);
-    font-weight: var(--openbitfun-type-label-selected-font-weight);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent), var(--specular);
-  }
-}
-
 .vb-svg-stage-wrap {
   position: relative;
   width: 100%;
@@ -1316,28 +1286,6 @@
 .vb-chart-crosshair { stroke: var(--chart-crosshair); }
 .vb-chart-dot-halo { fill: var(--vb-accent); fill-opacity: 0.18; }
 .vb-chart-dot-core { fill: var(--surface-elevated); stroke: var(--vb-accent); }
-
-.vb-chart-spec-bar {
-  fill: var(--chart-bar-muted);
-
-  &.is-peak,
-  &.is-active { fill: var(--chart-bar-peak); }
-  &.is-mid { fill: var(--chart-bar-mid); }
-}
-
-.vb-chart-pin-stem {
-  stroke: var(--chart-bar-mid);
-
-  &.is-hot,
-  &.is-active { stroke: var(--vb-accent); }
-}
-
-.vb-chart-pin-dot {
-  fill: var(--chart-bar-mid);
-
-  &.is-hot,
-  &.is-active { fill: var(--vb-accent); }
-}
 
 .vb-chart-axis-text {
   font-family: var(--openbitfun-type-body-sm-font-family);
@@ -1487,9 +1435,14 @@
   border-radius: var(--vb-radius-sm);
   transition: background-color var(--vb-dur-fast) var(--vb-ease-std);
 
-  &:hover {
+  &:hover,
+  &:focus-within {
     background: var(--surface-hover);
-    .vb-row-tip { opacity: 1; transform: translateY(0); }
+    .vb-row-tip {
+      visibility: visible;
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 }
 
@@ -1550,11 +1503,24 @@
   font-size: var(--openbitfun-type-meta-font-size);
   color: var(--tip-ink-1);
   white-space: nowrap;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
+  animation: none;
   transform: translateY(3px);
-  transition: opacity var(--vb-dur-fast) var(--vb-ease-out), transform var(--vb-dur-fast) var(--vb-ease-out);
+  transition:
+    opacity var(--vb-dur-fast) var(--vb-ease-out),
+    transform var(--vb-dur-fast) var(--vb-ease-out),
+    visibility 0s linear var(--vb-dur-fast);
   z-index: var(--openbitfun-layer-tooltip);
+}
+
+.vb-model-row:hover .vb-row-tip,
+.vb-model-row:focus-within .vb-row-tip {
+  transition:
+    opacity var(--vb-dur-fast) var(--vb-ease-out),
+    transform var(--vb-dur-fast) var(--vb-ease-out),
+    visibility 0s linear 0s;
 }
 
 /* Full-width adaptive Heatmap Matrix (36 weeks overview / 52 weeks annual) */

@@ -349,8 +349,8 @@ jobs:
           fi
 
           BUNDLED_DAEMON="${APP_BUNDLE}/Contents/Resources/bin/flint-daemon"
-          WEB_UI_INDEX="${APP_BUNDLE}/Contents/Resources/web-ui/dist/index.html"
-          WEB_UI_NEXT_INDEX="${APP_BUNDLE}/Contents/Resources/web-ui-next/dist/index.html"
+          APP_ASAR="${APP_BUNDLE}/Contents/Resources/app.asar"
+          WEB_UI_VERSION_JSON="${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json"
           DSH_PROFILE_DIR="${APP_BUNDLE}/Contents/Resources/resources/dsh-profile"
 
           echo "Inspecting packaged bundle: ${APP_BUNDLE}"
@@ -398,8 +398,30 @@ jobs:
             fi
           done
 
-          test -s "${WEB_UI_INDEX}"
-          test -s "${WEB_UI_NEXT_INDEX}"
+          test -s "${APP_ASAR}"
+          test -s "${WEB_UI_VERSION_JSON}"
+          node -e '
+            const fs = require("node:fs");
+            const fd = fs.openSync(process.argv[1], "r");
+            const prefix = Buffer.alloc(16);
+            fs.readSync(fd, prefix, 0, 16, 0);
+            const jsonSize = prefix.readUInt32LE(12);
+            const headerBuf = Buffer.alloc(jsonSize);
+            fs.readSync(fd, headerBuf, 0, jsonSize, 16);
+            fs.closeSync(fd);
+            const header = JSON.parse(headerBuf.toString("utf8"));
+            const lookup = (rel) => {
+              let node = header;
+              for (const part of rel.split("/")) node = node && node.files && node.files[part];
+              return node;
+            };
+            for (const required of ["dist/main.js", "dist/preload.js", "web-ui/dist/index.html", "web-ui-next/dist/index.html"]) {
+              const entry = lookup(required);
+              if (!entry || typeof entry.size !== "number" || entry.size <= 0) {
+                throw new Error(`Missing or empty entry inside app.asar: ${required}`);
+              }
+            }
+          ' "${APP_ASAR}"
           test -d "${DSH_PROFILE_DIR}"
 
           # Verify macOS Flint icon bundle decodes cleanly via Apple iconutil

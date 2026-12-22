@@ -15,6 +15,18 @@ files:
   - dist/main.js
   - dist/preload.js
   - package.json
+  # Bundle built web-ui and web-ui-next static assets inside app.asar so
+  # Windows NSIS updates replace a single archive instead of ~4,260 loose files.
+  - from: ../../../dist
+    to: web-ui/dist
+    filter:
+      - "**/*"
+      - "!**/*.map"
+  - from: ../../web-ui-next/dist
+    to: web-ui-next/dist
+    filter:
+      - "**/*"
+      - "!**/*.map"
   - "!node_modules/**/*.map"
   - "!node_modules/**/*.d.{ts,cts,mts}"
   - "!node_modules/**/{README*,CHANGELOG*}"
@@ -29,16 +41,12 @@ afterPack: ./stage-daemon.mjs
 afterSign: ./sign-macos-adhoc.mjs
 
 extraResources:
-  # Built web-ui static bundle (vite outDir: ../../dist relative to src/web-ui)
+  # Keep only version.json outside app.asar so Rust flint-daemon can read
+  # installed gitCommit/releaseTag metadata without parsing ASAR archives.
   - from: ../../../dist
     to: web-ui/dist
     filter:
-      - "**/*"
-  # Built web-ui-next static bundle (vite outDir: dist relative to src/web-ui-next)
-  - from: ../../web-ui-next/dist
-    to: web-ui-next/dist
-    filter:
-      - "**/*"
+      - "version.json"
   # Tray & app icon assets
   - from: ../desktop/icons
     to: icons
@@ -79,6 +87,8 @@ extraResources:
     to: resources/dsh-profile
     filter:
       - "**/*"
+      - "!**/*.d.ts"
+      - "!**/*.map"
 
 win:
   icon: ../desktop/icons/openbitfun-app-icon.ico

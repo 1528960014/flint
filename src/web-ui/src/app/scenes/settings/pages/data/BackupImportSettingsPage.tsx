@@ -14,13 +14,17 @@ import type { ConfigExport } from '@/infrastructure/config/types';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
+import { inspectConfigHealth, type ConfigHealth } from './configHealth';
+import { settingsCopy } from '../shared/settingsCopy';
 import { SettingsPage } from '../shared/SettingsPage';
 import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 const log = createLogger('BackupImportSettingsPage');
 
 const BackupImportSettingsPage: React.FC = () => {
-  const { t } = useTranslation('settings');
+  const { t, i18n } = useTranslation('settings');
+  const [health, setHealth] = useState<ConfigHealth | null>(null);
+  const copy = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
   const notification = useNotification();
   const backupAnchor = useSettingsSectionAnchor('backup');
   const importAnchor = useSettingsSectionAnchor('external-import');
@@ -63,6 +67,7 @@ const BackupImportSettingsPage: React.FC = () => {
       }),
     );
     if (!confirmed) return;
+    setHealth(null);
     setBusy('import');
     try {
       const text = await file.text();
@@ -79,17 +84,14 @@ const BackupImportSettingsPage: React.FC = () => {
   }, [notification, t]);
 
   const handleValidate = useCallback(async () => {
+    const scope = getActiveSurfaceScope();
     setBusy('validate');
+    setHealth(null);
     try {
-      const result = await configManager.validateConfig();
-      if (result.valid) {
-        notification.success(t('backupImport.validateSuccess', { defaultValue: '当前配置文件校验通过，未发现错误' }));
-      } else {
-        notification.error(t('backupImport.validateIssues', { count: result.errors.length, defaultValue: `配置校验发现 ${result.errors.length} 个问题` }));
-      }
-    } catch (error) {
-      log.error('Failed to validate config', error);
-      notification.error(t('backupImport.validateFailed', { defaultValue: '配置校验失败' }));
+      const report = await inspectConfigHealth();
+      if (scope.isCurrent()) setHealth(report);
+    } catch {
+      if (scope.isCurrent()) notification.error(t('backupImport.validateFailed'));
     } finally {
       setBusy(null);
     }
@@ -102,6 +104,7 @@ const BackupImportSettingsPage: React.FC = () => {
       t('backupImport.resetConfirmMessage'),
     );
     if (!ok || !scope.isCurrent()) return;
+    setHealth(null);
     setBusy('reset');
     try {
       // Never fall back to a host's unguarded full reset, or replay a reset
@@ -177,8 +180,8 @@ const BackupImportSettingsPage: React.FC = () => {
             </>
           </ConfigPageRow>
           <ConfigPageRow
-            label={t('backupImport.validateLabel', { defaultValue: '校验当前配置完整性' })}
-            description={t('backupImport.validateDesc', { defaultValue: '检查配置文件是否存在损坏或冲突字段' })}
+            label={copy('Check configuration', '校验配置', '檢查設定')}
+            description={copy('Check runtime structure and file health separately.', '分别检查运行配置结构和磁盘文件健康状态。', '分別檢查執行中設定結構與磁碟檔案健康狀態。')}
             align="center"
           >
             <Button
@@ -192,6 +195,34 @@ const BackupImportSettingsPage: React.FC = () => {
               {t('backupImport.validateBtn', { defaultValue: '立即校验' })}
             </Button>
           </ConfigPageRow>
+          {health && (
+            <div role="status" aria-live="polite">
+              {(['runtime', 'file'] as const).map(key => {
+                const { ok, issues, legacyBool } = health[key];
+                const verdict = ok === null ? copy('Unavailable', '无法检查', '無法檢查')
+                  : key === 'file' && legacyBool
+                    ? (ok
+                      ? copy('Initialized (legacy host does not report disk diagnostics)', '配置已初始化（旧宿主不提供磁盘诊断）', '設定已初始化（舊主機不提供磁碟診斷）')
+                      : copy('Not initialized (legacy host does not report disk diagnostics)', '配置未初始化（旧宿主不提供磁盘诊断）', '設定未初始化（舊主機不提供磁碟診斷）'))
+                    : !ok ? copy('Failed', '未通过', '未通過')
+                      : issues.length ? copy('Warnings', '有警告', '有警告') : copy('Passed', '通过', '通過');
+                return (
+                  <ConfigPageRow key={key} label={key === 'runtime'
+                    ? copy('Runtime structure', '运行配置结构', '執行中設定結構')
+                    : copy('File health', '文件健康', '檔案健康')}
+                    description={issues.length > 0 && issues.map((issue, index) => (
+                      <span key={index}>
+                        {issue.severity === 'warning' ? copy('Warning', '警告', '警告') : copy('Error', '错误', '錯誤')}
+                        {issue.path ? ` · ${issue.path}` : ''}: {issue.message}<br />
+                      </span>
+                    ))}
+                  >
+                    <span>{verdict}</span>
+                  </ConfigPageRow>
+                );
+              })}
+            </div>
+          )}
           <ConfigPageRow
             label={t('backupImport.resetLabel', { defaultValue: '重置所有设置为默认' })}
             description={t('backupImport.resetDesc', { defaultValue: '恢复全部全局配置为出厂默认值' })}

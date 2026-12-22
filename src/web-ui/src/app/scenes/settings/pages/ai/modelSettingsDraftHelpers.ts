@@ -195,22 +195,40 @@ export function normalizeProviderModelNameList(
   return out;
 }
 
-export function parseOptionalPositiveIntegerInput(value: string): number | null | undefined {
+// Flint daemon new-session overrides (kernel/manager.rs), not schema seed values.
+export const STREAM_TIMEOUTS = {
+  idle: { path: 'ai.stream_idle_timeout_secs', min: 10, max: 3600, fallback: 120 },
+  ttft: { path: 'ai.stream_ttft_timeout_secs', min: 5, max: 1800, fallback: 90 },
+} as const;
+
+export type StreamTimeoutField = keyof typeof STREAM_TIMEOUTS;
+export type StreamTimeouts = Record<StreamTimeoutField, number | null>;
+
+/** null removes the override; undefined is invalid and must never be written. */
+export function parseStreamTimeoutInput(
+  field: StreamTimeoutField,
+  value: string,
+  allowTtftZero: boolean,
+): number | null | undefined {
   const trimmed = value.trim();
-  if (trimmed === '') {
-    return null;
-  }
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const seconds = Number(trimmed);
+  if (field === 'ttft' && allowTtftZero && seconds === 0) return 0;
+  const { min, max } = STREAM_TIMEOUTS[field];
+  return seconds >= min && seconds <= max ? seconds : undefined;
+}
 
-  if (!/^\d+$/.test(trimmed)) {
-    return undefined;
-  }
-
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    return undefined;
-  }
-
-  return parsed;
+/** Mirror the watchdog for existing overrides, including older out-of-range values. */
+export function effectiveStreamTimeouts({ idle, ttft }: StreamTimeouts) {
+  const clamp = (field: StreamTimeoutField, value: number) => {
+    const { min, max } = STREAM_TIMEOUTS[field];
+    return Math.max(min, Math.min(max, value));
+  };
+  const idleSeconds = idle ? clamp('idle', idle) : STREAM_TIMEOUTS.idle.fallback;
+  // Before the first event both guards run. Zero disables only the TTFT guard.
+  const firstSeconds = ttft === 0 ? idleSeconds : clamp('ttft', ttft ?? STREAM_TIMEOUTS.ttft.fallback);
+  return { idle: idleSeconds, ttft: Math.min(firstSeconds, idleSeconds) };
 }
 
 export function generateProviderInstanceId(): string {

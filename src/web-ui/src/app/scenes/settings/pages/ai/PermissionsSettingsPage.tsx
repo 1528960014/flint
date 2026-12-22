@@ -11,7 +11,6 @@ import { GlobalPermissionRulesDialog } from '@/infrastructure/config/components/
 import { useModelSelectPresentation, type ModelSelectOption } from '@/infrastructure/config/components/ModelSelectPresentation';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import {
-  DEFAULT_TOOL_PERMISSION_CONFIG,
   normalizeToolPermissionConfig,
   permissionConfigService,
 } from '@/infrastructure/config/services/PermissionConfigService';
@@ -22,6 +21,8 @@ import type {
   ToolPermissionConfig
 } from '@/infrastructure/config/types';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
+import { globalEventBus } from '@/infrastructure/event-bus';
+import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { Save, Trash2 } from 'lucide-react';
@@ -34,8 +35,9 @@ import {
   Select,
   Switch
 } from '@openbitfun/ui';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { settingsCopy } from '../shared/settingsCopy';
 import { SettingsPage } from '../shared/SettingsPage';
 const log = createLogger('PermissionsSettingsPage');
 
@@ -45,10 +47,44 @@ const DEFAULT_DECISION_MODEL_NAME = 'jev-latest';
 
 const SHOW_PERMISSION_MODE_CONTROL_CONFIG_PATH = 'app.flow_chat.show_permission_mode_control';
 
-function resolveToolPermissionMode(config: ToolPermissionConfig): ToolPermissionMode {
-  if (config.policy.preset === 'full_access') return 'full_access';
-  if (config.approval?.strategy === 'model' || config.approval?.strategy === 'immediate_allow') return 'auto';
-  return config.interaction.auto_approve_ask ? 'auto' : 'ask';
+interface PermissionSnapshot {
+  config: ToolPermissionConfig;
+  mode: ToolPermissionMode | 'unset' | 'unrecognized';
+}
+
+// Read the preset before normalization: the shared service fills an absent one with
+// full_access. Match the daemon's new-session defaults, not a session override.
+function readPermissionSnapshot(value: unknown): PermissionSnapshot {
+  const raw = value && typeof value === 'object'
+    ? value as { policy?: { preset?: unknown }; approval?: { strategy?: unknown } }
+    : undefined;
+  const stored = raw?.policy?.preset;
+  const preset = typeof stored === 'string' ? stored.trim().toLowerCase() : '';
+  const fullAccess = ['full_access', 'full-access', 'allow', 'auto_allow', 'auto-allow'].includes(preset);
+  const config = normalizeToolPermissionConfig({
+    ...raw,
+    policy: { ...raw?.policy, preset: fullAccess ? 'full_access' : 'ask' },
+  });
+  // The chat selector also consumes this projection after a rules-only save.
+  // Inactive legacy flags must not turn a fallback into automatic approval.
+  if (config.approval?.strategy === 'immediate_allow') config.approval.strategy = 'interactive';
+  if (fullAccess) return { config, mode: 'full_access' };
+  if (['auto_approve', 'auto-approve', 'auto', 'smart'].includes(preset)) {
+    config.interaction.auto_approve_ask = true;
+    return { config, mode: 'auto' };
+  }
+  if (!['ask', 'always_ask', 'always-ask'].includes(preset)) {
+    config.interaction.auto_approve_ask = false;
+    if (config.approval) config.approval.strategy = 'interactive';
+    const unset = stored == null || (typeof stored === 'string' && !preset);
+    return { config, mode: unset ? 'unset' : 'unrecognized' };
+  }
+  const strategy = raw?.approval?.strategy;
+  if (config.approval && typeof strategy === 'string' && strategy.toLowerCase() === 'model') {
+    config.approval.strategy = 'model';
+  }
+  const auto = config.approval?.strategy === 'model' || config.interaction.auto_approve_ask;
+  return { config, mode: auto ? 'auto' : 'ask' };
 }
 
 function normalizeSelectValue(value: string | number | (string | number)[]): string {
@@ -56,36 +92,65 @@ function normalizeSelectValue(value: string | number | (string | number)[]): str
 }
 
 const PermissionsSettingsPage: React.FC = () => {
-  const { t } = useTranslation('settings/runtime');
+  const { t, i18n } = useTranslation('settings/runtime');
+  const language = i18n?.language;
+  const copy = useMemo(() => ({
+    unset: settingsCopy(language, 'Not set', '未设置', '未設定'),
+    unrecognized: settingsCopy(language, 'Unrecognized preset', '无法识别的预设', '無法辨識的預設'),
+    fallback: settingsCopy(
+      language,
+      'New sessions without a permission override default to asking for confirmation.',
+      '新会话未单独指定权限模式时，默认需要确认。',
+      '新工作階段未另行指定權限模式時，預設需要確認。',
+    ),
+    credential: settingsCopy(
+      language,
+      'Saving replaces the API key on the execution host. Only save keys on a host you trust.',
+      '保存新值会替换执行主机上的 API Key。请只在可信主机上保存密钥。',
+      '儲存新值會取代執行主機上的 API Key。請只在信任的主機上儲存金鑰。',
+    ),
+    checking: settingsCopy(language, 'Checking API key status…', '正在查询 API Key 状态…', '正在查詢 API Key 狀態…'),
+    failed: settingsCopy(language, 'Could not check API key status.', '无法查询 API Key 状态。', '無法查詢 API Key 狀態。'),
+  }), [language]);
   const { buildModelOption } = useModelSelectPresentation();
+  const subscribeSurface = useCallback(
+    (listener: () => void) => (typeof onSurfaceActivated === 'function' ? onSurfaceActivated(listener) : () => {}),
+    [],
+  );
+  const surfaceScope = useSyncExternalStore(subscribeSurface, getActiveSurfaceScope, getActiveSurfaceScope);
 
   const seed = useConfigSeed(['tool_permissions', 'ai.models', 'ai.default_models', 'ai.decision_model', SHOW_PERMISSION_MODE_CONTROL_CONFIG_PATH]);
   const [isLoading, setIsLoading] = useState(!seed.loaded);
 
   const [loadError, setLoadError] = useState(false);
 
-  const hasLoadedPageDataRef = useRef(seed.loaded);
-
+  const pageRequestRef = useRef(0);
+  const credentialRequestRef = useRef(0);
+  const decisionEndpointRequestRef = useRef(0);
+  const decisionNameRequestRef = useRef(0);
+  const decisionEndpointSavingRef = useRef(false);
+  const decisionNameSavingRef = useRef(false);
   const toolPermissionSaveInFlightRef = useRef(false);
-
-  const [toolPermissionConfig, setToolPermissionConfig] = useState<ToolPermissionConfig>(() => normalizeToolPermissionConfig(seed.get('tool_permissions', DEFAULT_TOOL_PERMISSION_CONFIG)));
+  const [permissions, setPermissions] = useState(() => readPermissionSnapshot(seed.get('tool_permissions', undefined)));
+  const { config: toolPermissionConfig, mode } = permissions;
+  const fallbackMode = mode === 'unset' || mode === 'unrecognized';
+  const approvalModelId = toolPermissionConfig.approval?.model_kind === 'chat'
+    ? toolPermissionConfig.approval.chat_model_id.trim() || DEFAULT_APPROVAL_MODEL_ID
+    : DEFAULT_APPROVAL_MODEL_ID;
 
   const [configuredModels, setConfiguredModels] = useState<AIModelConfig[]>(() => seed.get<AIModelConfig[] | null>('ai.models', null) ?? []);
   const [defaultModels, setDefaultModels] = useState<DefaultModelsConfig>(() => seed.get<DefaultModelsConfig | null>('ai.default_models', null) ?? {});
-  const [approvalModelId, setApprovalModelId] = useState(() => {
-    const approval = normalizeToolPermissionConfig(seed.get('tool_permissions', DEFAULT_TOOL_PERMISSION_CONFIG)).approval;
-    return approval?.model_kind === 'chat' ? approval.chat_model_id.trim() || DEFAULT_APPROVAL_MODEL_ID : DEFAULT_APPROVAL_MODEL_ID;
-  });
-  const [decisionModelName, setDecisionModelName] = useState(() => {
-    const value = seed.get<{ model_name?: string } | null>('ai.decision_model', null);
-    return value?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME;
-  });
-  const [decisionModelEndpoint, setDecisionModelEndpoint] = useState(() => {
-    const value = seed.get<{ endpoint?: string } | null>('ai.decision_model', null);
-    return value?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone';
-  });
+  const initialDecisionModelName = seed.get<{ model_name?: string } | null>('ai.decision_model', null)?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME;
+  const initialDecisionModelEndpoint = seed.get<{ endpoint?: string } | null>('ai.decision_model', null)?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone';
+  const [decisionModelName, setDecisionModelName] = useState(initialDecisionModelName);
+  const [decisionModelEndpoint, setDecisionModelEndpoint] = useState(initialDecisionModelEndpoint);
+  const committedDecisionModelNameRef = useRef(initialDecisionModelName);
+  const committedDecisionModelEndpointRef = useRef(initialDecisionModelEndpoint);
+  const [decisionModelNameSaving, setDecisionModelNameSaving] = useState(false);
+  const [decisionModelEndpointSaving, setDecisionModelEndpointSaving] = useState(false);
   const [decisionModelApiKey, setDecisionModelApiKey] = useState('');
-  const [decisionModelApiKeyConfigured, setDecisionModelApiKeyConfigured] = useState(false);
+  const [credentialStatus, setCredentialStatus] = useState<boolean | 'checking' | 'error'>('checking');
+  const [credentialRetry, setCredentialRetry] = useState(0);
   const [decisionModelCredentialSaving, setDecisionModelCredentialSaving] = useState(false);
 
   const [permissionConfigSaving, setPermissionConfigSaving] = useState(false);
@@ -128,19 +193,25 @@ const PermissionsSettingsPage: React.FC = () => {
 
   const saveToolPermissionConfig = async (
     nextConfig: ToolPermissionConfig,
-    previousConfig: ToolPermissionConfig,
+    target: 'settings' | 'rules' = 'settings',
   ): Promise<boolean> => {
     if (toolPermissionSaveInFlightRef.current) return false;
     toolPermissionSaveInFlightRef.current = true;
-    setToolPermissionConfig(nextConfig);
     setPermissionConfigSaving(true);
     try {
-      await permissionConfigService.saveConfig(nextConfig);
+      if (target === 'rules') {
+        // Editing rules must not persist a projected preset or legacy approval flags.
+        await configManager.setConfig('tool_permissions.policy.rules', nextConfig.policy.rules);
+        setPermissions(previous => ({ ...previous, config: nextConfig }));
+        globalEventBus.emit('permission:config:updated', nextConfig);
+      } else {
+        await permissionConfigService.saveConfig(nextConfig);
+        setPermissions(readPermissionSnapshot(nextConfig));
+      }
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
       return true;
     } catch (error) {
       log.error('Failed to save tool permission config', error);
-      setToolPermissionConfig(previousConfig);
       notificationService.error(t('messages.saveFailed'));
       return false;
     } finally {
@@ -150,17 +221,13 @@ const PermissionsSettingsPage: React.FC = () => {
   };
 
   const handlePermissionModeChange = async (value: string | number | (string | number)[]) => {
-    const nextModeValue = String(Array.isArray(value) ? value[0] : value);
-    const nextMode: ToolPermissionMode = nextModeValue === 'full_access'
-      ? 'full_access'
-      : nextModeValue === 'auto'
-        ? 'auto'
-        : 'ask';
+    const nextMode = normalizeSelectValue(value);
+    if (nextMode !== 'full_access' && nextMode !== 'auto' && nextMode !== 'ask') return;
+    if (nextMode === mode) return;
     const previousConfig = toolPermissionConfig;
-    const currentMode = resolveToolPermissionMode(previousConfig);
-    if (nextMode === currentMode) return;
 
     if (nextMode === 'full_access') {
+      const scope = getActiveSurfaceScope();
       const confirmed = await confirmDanger(
         t('permissionPolicy.fullAccessWarningTitle'),
         t('permissionPolicy.fullAccessWarningMessage'),
@@ -169,7 +236,7 @@ const PermissionsSettingsPage: React.FC = () => {
           cancelText: t('permissionPolicy.cancel'),
         },
       );
-      if (!confirmed) return;
+      if (!confirmed || !scope.isCurrent()) return;
     }
 
     await saveToolPermissionConfig(
@@ -198,7 +265,6 @@ const PermissionsSettingsPage: React.FC = () => {
             : (previousConfig.approval?.chat_model_id ?? ''),
         },
       },
-      previousConfig,
     );
   };
 
@@ -206,7 +272,7 @@ const PermissionsSettingsPage: React.FC = () => {
     const previousConfig = toolPermissionConfig;
     return saveToolPermissionConfig(
       { ...previousConfig, policy: { ...previousConfig.policy, rules } },
-      previousConfig,
+      'rules',
     );
   };
 
@@ -228,8 +294,6 @@ const PermissionsSettingsPage: React.FC = () => {
 
   const handleApprovalModelChange = (value: string | number | (string | number)[]) => {
     const nextModelId = normalizeSelectValue(value);
-    const previousModelId = approvalModelId;
-    setApprovalModelId(nextModelId);
     const previousConfig = toolPermissionConfig;
     const approval = previousConfig.approval ?? {
       strategy: 'model' as const,
@@ -247,103 +311,184 @@ const PermissionsSettingsPage: React.FC = () => {
         model_kind: 'chat',
         chat_model_id: nextModelId,
       },
-    }, previousConfig).then(saved => {
-      if (!saved) setApprovalModelId(previousModelId);
     });
   };
 
   const handleDecisionModelEndpointBlur = async () => {
+    if (decisionEndpointSavingRef.current) return;
+    const previous = committedDecisionModelEndpointRef.current;
     const endpoint = decisionModelEndpoint.trim();
-    if (!endpoint) return;
+    if (!endpoint) {
+      setDecisionModelEndpoint(previous);
+      return;
+    }
+    if (endpoint === previous) {
+      if (decisionModelEndpoint !== previous) setDecisionModelEndpoint(previous);
+      return;
+    }
+    const scope = getActiveSurfaceScope();
+    const requestId = ++decisionEndpointRequestRef.current;
+    decisionEndpointSavingRef.current = true;
+    setDecisionModelEndpointSaving(true);
     try {
       await configManager.setConfig('ai.decision_model.endpoint', endpoint);
+      if (!scope.isCurrent() || requestId !== decisionEndpointRequestRef.current) return;
+      committedDecisionModelEndpointRef.current = endpoint;
       setDecisionModelEndpoint(endpoint);
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
     } catch (error) {
+      if (!scope.isCurrent() || requestId !== decisionEndpointRequestRef.current) return;
+      setDecisionModelEndpoint(previous);
       log.error('Failed to save decision-model endpoint', error);
       notificationService.error(t('messages.saveFailed'));
+    } finally {
+      decisionEndpointSavingRef.current = false;
+      if (scope.isCurrent()) setDecisionModelEndpointSaving(false);
     }
   };
 
   const handleDecisionModelNameBlur = async () => {
+    if (decisionNameSavingRef.current) return;
+    const previous = committedDecisionModelNameRef.current;
     const modelName = decisionModelName.trim();
-    if (!modelName) return;
+    if (!modelName) {
+      setDecisionModelName(previous);
+      return;
+    }
+    if (modelName === previous) {
+      if (decisionModelName !== previous) setDecisionModelName(previous);
+      return;
+    }
+    const scope = getActiveSurfaceScope();
+    const requestId = ++decisionNameRequestRef.current;
+    decisionNameSavingRef.current = true;
+    setDecisionModelNameSaving(true);
     try {
       await configManager.setConfig('ai.decision_model.model_name', modelName);
+      if (!scope.isCurrent() || requestId !== decisionNameRequestRef.current) return;
+      committedDecisionModelNameRef.current = modelName;
       setDecisionModelName(modelName);
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
     } catch (error) {
+      if (!scope.isCurrent() || requestId !== decisionNameRequestRef.current) return;
+      setDecisionModelName(previous);
       log.error('Failed to save decision-model name', error);
       notificationService.error(t('messages.saveFailed'));
+    } finally {
+      decisionNameSavingRef.current = false;
+      if (scope.isCurrent()) setDecisionModelNameSaving(false);
     }
   };
 
   const handleDecisionModelApiKeySave = async () => {
-    if (!decisionModelApiKey.trim()) return;
+    if (typeof credentialStatus !== 'boolean' || decisionModelCredentialSaving || !decisionModelApiKey.trim()) return;
+    const scope = getActiveSurfaceScope();
+    const requestId = ++credentialRequestRef.current;
     setDecisionModelCredentialSaving(true);
     try {
       const status = await configAPI.saveDecisionModelCredential(decisionModelApiKey);
+      if (!scope.isCurrent() || requestId !== credentialRequestRef.current) return;
+      if (status?.configured !== true) {
+        setCredentialStatus('error');
+        throw new Error('Unconfirmed decision-model credential save');
+      }
       setDecisionModelApiKey('');
-      setDecisionModelApiKeyConfigured(status.configured);
+      setCredentialStatus(status.configured);
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
-    } catch (error) {
-      log.error('Failed to save decision-model API key', error);
+    } catch {
+      if (!scope.isCurrent() || requestId !== credentialRequestRef.current) return;
+      // Save error or lost ack leaves host credential state unknown; force recheck.
+      setCredentialStatus('error');
+      log.error('Failed to save decision-model API key');
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      setDecisionModelCredentialSaving(false);
+      if (scope.isCurrent()) setDecisionModelCredentialSaving(false);
     }
   };
 
   const handleDecisionModelApiKeyClear = async () => {
+    if (credentialStatus !== true || decisionModelCredentialSaving) return;
+    const scope = getActiveSurfaceScope();
+    const requestId = ++credentialRequestRef.current;
     setDecisionModelCredentialSaving(true);
     try {
       const status = await configAPI.clearDecisionModelCredential();
-      setDecisionModelApiKeyConfigured(status.configured);
+      if (!scope.isCurrent() || requestId !== credentialRequestRef.current) return;
+      if (status?.configured !== false) {
+        setCredentialStatus('error');
+        throw new Error('Unconfirmed decision-model credential clear');
+      }
+      setCredentialStatus(status.configured);
       setDecisionModelApiKey('');
       notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
-    } catch (error) {
-      log.error('Failed to clear decision-model API key', error);
+    } catch {
+      if (!scope.isCurrent() || requestId !== credentialRequestRef.current) return;
+      setCredentialStatus('error');
+      log.error('Failed to clear decision-model API key');
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      setDecisionModelCredentialSaving(false);
+      if (scope.isCurrent()) setDecisionModelCredentialSaving(false);
     }
   };
 
   const loadPageData = useCallback(async () => {
-    const isInitialLoad = !hasLoadedPageDataRef.current;
-    if (isInitialLoad) { setIsLoading(true); setLoadError(false); }
+    const scope = getActiveSurfaceScope();
+    const requestId = ++pageRequestRef.current;
+    setIsLoading(true);
+    setLoadError(false);
     try {
-      const [permissionConfig, models, loadedDefaultModels, decisionModel, decisionCredentialStatus, permissionModeVisible] = await Promise.all([
-        permissionConfigService.getConfig({ requireLoaded: true }),
+      const [permissionConfig, models, loadedDefaultModels, decisionModel, permissionModeVisible] = await Promise.all([
+        configManager.getOptionalConfig<unknown>('tool_permissions'),
         configManager.getOptionalConfig<AIModelConfig[]>('ai.models'),
         configManager.getOptionalConfig<DefaultModelsConfig>('ai.default_models'),
         configManager.getOptionalConfig<{ endpoint?: string; model_name?: string }>('ai.decision_model'),
-        configAPI.getDecisionModelCredentialStatus(),
         configManager.getOptionalConfig<boolean>(SHOW_PERMISSION_MODE_CONTROL_CONFIG_PATH),
       ]);
-      setToolPermissionConfig(normalizeToolPermissionConfig(permissionConfig));
-      const loadedApproval = normalizeToolPermissionConfig(permissionConfig).approval;
-      setApprovalModelId(loadedApproval?.model_kind === 'chat'
-        ? loadedApproval.chat_model_id.trim() || DEFAULT_APPROVAL_MODEL_ID
-        : DEFAULT_APPROVAL_MODEL_ID);
+      if (requestId !== pageRequestRef.current || !scope.isCurrent()) return;
+      setPermissions(readPermissionSnapshot(permissionConfig));
       setConfiguredModels(models ?? []);
       setDefaultModels(loadedDefaultModels ?? {});
-      setDecisionModelName(decisionModel?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME);
-      setDecisionModelEndpoint(decisionModel?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone');
-      setDecisionModelApiKeyConfigured(decisionCredentialStatus.configured);
+      const nextName = decisionModel?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME;
+      const nextEndpoint = decisionModel?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone';
+      committedDecisionModelNameRef.current = nextName;
+      committedDecisionModelEndpointRef.current = nextEndpoint;
+      setDecisionModelName(nextName);
+      setDecisionModelEndpoint(nextEndpoint);
       setShowPermissionModeControl(permissionModeVisible !== false);
-      hasLoadedPageDataRef.current = true;
     } catch (error) {
+      if (requestId !== pageRequestRef.current || !scope.isCurrent()) return;
       log.error('Failed to load settings page data', { error });
-      if (isInitialLoad) setLoadError(true);
+      setLoadError(true);
     } finally {
-      if (isInitialLoad) setIsLoading(false);
+      if (requestId === pageRequestRef.current && scope.isCurrent()) setIsLoading(false);
     }
   }, []);
   useEffect(() => {
-
     if (!seed.loaded) void loadPageData();
+    return () => { pageRequestRef.current += 1; };
   }, [loadPageData, seed.loaded]);
+
+  // Credential presence is not part of the five ordinary configuration snapshots.
+  useEffect(() => {
+    const scope = surfaceScope;
+    const requestId = ++credentialRequestRef.current;
+    let cancelled = false;
+    const readStatus = async () => {
+      setCredentialStatus('checking');
+      try {
+        const status = await configAPI.getDecisionModelCredentialStatus();
+        if (cancelled || requestId !== credentialRequestRef.current || !scope.isCurrent()) return;
+        setCredentialStatus(typeof status?.configured === 'boolean' ? status.configured : 'error');
+      } catch {
+        if (!cancelled && requestId === credentialRequestRef.current && scope.isCurrent()) setCredentialStatus('error');
+      }
+    };
+    void readStatus();
+    return () => {
+      cancelled = true;
+      credentialRequestRef.current += 1;
+    };
+  }, [credentialRetry, surfaceScope]);
 
   return (
     <SettingsPage pageId="ai.permissions" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="permissions">
@@ -358,9 +503,9 @@ const PermissionsSettingsPage: React.FC = () => {
         >
           <ConfigPageRow
             label={t('permissionPolicy.mode')}
-            description={`${resolveToolPermissionMode(toolPermissionConfig) === 'full_access'
+            description={fallbackMode ? copy.fallback : `${mode === 'full_access'
               ? t('permissionPolicy.fullAccessDescription')
-              : resolveToolPermissionMode(toolPermissionConfig) === 'auto'
+              : mode === 'auto'
                 ? t('permissionPolicy.autoApproveDescription')
                 : t('permissionPolicy.askDescription')} ${t('permissionPolicy.modeDescription')}`}
             align="center"
@@ -368,7 +513,8 @@ const PermissionsSettingsPage: React.FC = () => {
             <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
               <Select
                 size="sm"
-                value={resolveToolPermissionMode(toolPermissionConfig)}
+                value={fallbackMode ? '' : mode}
+                placeholder={mode === 'unrecognized' ? copy.unrecognized : copy.unset}
                 options={[
                   { value: 'ask', label: t('permissionPolicy.ask') },
                   { value: 'auto', label: t('permissionPolicy.autoApprove') },
@@ -411,7 +557,7 @@ const PermissionsSettingsPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        {resolveToolPermissionMode(toolPermissionConfig) === 'auto' && (
+        {mode === 'auto' && (
         <ConfigPageSection
           title={t('permissionPolicy.automaticApprovalSectionTitle')}
           description={t('permissionPolicy.automaticApprovalSectionDescription')}
@@ -428,7 +574,7 @@ const PermissionsSettingsPage: React.FC = () => {
                   { value: 'chat', label: t('permissionPolicy.chatModel') },
                   { value: 'decision', label: t('permissionPolicy.decisionModel') },
                 ]}
-                disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+                disabled={permissionConfigSaving}
                 onValueChange={(value) => {
                   const kind = String(Array.isArray(value) ? value[0] : value) === 'decision' ? 'decision' : 'chat';
                   const approval = toolPermissionConfig.approval ?? {
@@ -446,7 +592,7 @@ const PermissionsSettingsPage: React.FC = () => {
                       strategy: 'model',
                       model_kind: kind,
                     },
-                  }, toolPermissionConfig);
+                  });
                 }}
               />
             </div>
@@ -462,7 +608,7 @@ const PermissionsSettingsPage: React.FC = () => {
                   value={approvalModelId}
                   placeholder={t('permissionPolicy.approvalModelPlaceholder')}
                   options={approvalModelOptions}
-                  disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto' || approvalModelOptions.length === 0}
+                  disabled={permissionConfigSaving || approvalModelOptions.length === 0}
                   onValueChange={handleApprovalModelChange}
                 />
               </div>
@@ -477,7 +623,7 @@ const PermissionsSettingsPage: React.FC = () => {
                   <Input
                     size="sm"
                     value={decisionModelName}
-                    disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+                    disabled={permissionConfigSaving || decisionModelNameSaving}
                     onChange={event => setDecisionModelName(event.target.value)}
                     onBlur={() => void handleDecisionModelNameBlur()}
                   />
@@ -492,7 +638,7 @@ const PermissionsSettingsPage: React.FC = () => {
                   <Input
                     size="sm"
                     value={decisionModelEndpoint}
-                    disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+                    disabled={permissionConfigSaving || decisionModelEndpointSaving}
                     onChange={event => setDecisionModelEndpoint(event.target.value)}
                     onBlur={() => void handleDecisionModelEndpointBlur()}
                   />
@@ -500,45 +646,59 @@ const PermissionsSettingsPage: React.FC = () => {
               </ConfigPageRow>
               <ConfigPageRow
                 label={t('permissionPolicy.decisionModelApiKey')}
-                description={t('permissionPolicy.decisionModelApiKeyDescription')}
+                description={copy.credential}
                 align="center"
                 className="openbitfun-runtime-settings__decision-model-credential-row"
               >
                 <div className="openbitfun-runtime-settings__row-control openbitfun-runtime-settings__decision-model-credential">
-                  <div className="openbitfun-runtime-settings__decision-model-credential-input">
-                    <Input
-                      size="sm"
-                      type="password"
-                      value={decisionModelApiKey}
-                      placeholder={decisionModelApiKeyConfigured
-                        ? t('permissionPolicy.decisionModelApiKeyConfigured')
-                        : t('permissionPolicy.decisionModelApiKeyPlaceholder')}
-                      disabled={permissionConfigSaving || decisionModelCredentialSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
-                      onChange={event => setDecisionModelApiKey(event.target.value)}
-                    />
-                  </div>
-                  <IconButton
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    icon={<Save size={15} />}
-                    aria-label={t('permissionPolicy.saveDecisionModelApiKey')}
-                    title={t('permissionPolicy.saveDecisionModelApiKey')}
-                    disabled={decisionModelCredentialSaving || !decisionModelApiKey.trim()}
-                    onClick={() => void handleDecisionModelApiKeySave()}
-                  />
-                  {decisionModelApiKeyConfigured && (
-                    <IconButton
-                      type="button"
-                      size="sm"
-                      variant="quiet"
-                      tone="danger"
-                      icon={<Trash2 size={15} />}
-                      aria-label={t('permissionPolicy.clearDecisionModelApiKey')}
-                      title={t('permissionPolicy.clearDecisionModelApiKey')}
-                      disabled={decisionModelCredentialSaving}
-                      onClick={() => void handleDecisionModelApiKeyClear()}
-                    />
+                  {credentialStatus === 'checking' ? (
+                    <span role="status">{copy.checking}</span>
+                  ) : credentialStatus === 'error' ? (
+                    <>
+                      <span role="alert">{copy.failed}</span>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setCredentialRetry(count => count + 1)}>
+                        {t('loading.retry')}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="openbitfun-runtime-settings__decision-model-credential-input">
+                        <Input
+                          size="sm"
+                          type="password"
+                          autoComplete="off"
+                          value={decisionModelApiKey}
+                          placeholder={credentialStatus
+                            ? t('permissionPolicy.decisionModelApiKeyConfigured')
+                            : `${t('permissionPolicy.approvalModelNotConfigured')} · ${t('permissionPolicy.decisionModelApiKeyPlaceholder')}`}
+                          disabled={permissionConfigSaving || decisionModelCredentialSaving}
+                          onChange={event => setDecisionModelApiKey(event.target.value)}
+                        />
+                      </div>
+                      <IconButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        icon={<Save size={15} />}
+                        aria-label={t('permissionPolicy.saveDecisionModelApiKey')}
+                        title={t('permissionPolicy.saveDecisionModelApiKey')}
+                        disabled={permissionConfigSaving || decisionModelCredentialSaving || !decisionModelApiKey.trim()}
+                        onClick={() => void handleDecisionModelApiKeySave()}
+                      />
+                      {credentialStatus && (
+                        <IconButton
+                          type="button"
+                          size="sm"
+                          variant="quiet"
+                          tone="danger"
+                          icon={<Trash2 size={15} />}
+                          aria-label={t('permissionPolicy.clearDecisionModelApiKey')}
+                          title={t('permissionPolicy.clearDecisionModelApiKey')}
+                          disabled={permissionConfigSaving || decisionModelCredentialSaving}
+                          onClick={() => void handleDecisionModelApiKeyClear()}
+                        />
+                      )}
+                    </>
                   )}
                 </div>
               </ConfigPageRow>
@@ -558,11 +718,11 @@ const PermissionsSettingsPage: React.FC = () => {
                 max={300}
                 step={1}
                 unit={t('permissionPolicy.seconds')}
-                disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+                disabled={permissionConfigSaving}
                 onValueChange={(value) => {
                   const approval = toolPermissionConfig.approval;
                   if (!approval) return;
-                  void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, timeout_ms: value * 1000 } }, toolPermissionConfig);
+                  void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, timeout_ms: value * 1000 } });
                 }}
               />
             </div>
@@ -579,12 +739,12 @@ const PermissionsSettingsPage: React.FC = () => {
                 { value: 'user', label: t('permissionPolicy.askUser') },
                 { value: 'reject', label: t('permissionPolicy.reject') },
               ]}
-              disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+              disabled={permissionConfigSaving}
               onValueChange={(value) => {
                 const approval = toolPermissionConfig.approval;
                 if (!approval) return;
                 const onAsk = String(Array.isArray(value) ? value[0] : value) === 'reject' ? 'reject' : 'user';
-                void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, on_ask: onAsk } }, toolPermissionConfig);
+                void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, on_ask: onAsk } });
               }}
             />
           </ConfigPageRow>
@@ -600,12 +760,12 @@ const PermissionsSettingsPage: React.FC = () => {
                 { value: 'ask', label: t('permissionPolicy.askUser') },
                 { value: 'reject', label: t('permissionPolicy.reject') },
               ]}
-              disabled={permissionConfigSaving || resolveToolPermissionMode(toolPermissionConfig) !== 'auto'}
+              disabled={permissionConfigSaving}
               onValueChange={(value) => {
                 const approval = toolPermissionConfig.approval;
                 if (!approval) return;
                 const onError = String(Array.isArray(value) ? value[0] : value) === 'reject' ? 'reject' : 'ask';
-                void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, on_error: onError } }, toolPermissionConfig);
+                void saveToolPermissionConfig({ ...toolPermissionConfig, approval: { ...approval, on_error: onError } });
               }}
             />
           </ConfigPageRow>

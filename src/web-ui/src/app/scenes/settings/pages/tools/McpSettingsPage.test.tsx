@@ -64,6 +64,13 @@ vi.mock('@/infrastructure/config/components/MCPServerConfigDialog', () => ({
   MCPServerConfigDialog: () => <div data-testid="visual-server-dialog" />,
 }));
 
+import {
+  cancelPendingSettingsNavigation,
+  getSettingsDraftSnapshot,
+  requestSettingsNavigation,
+  resetSettingsDraftRegistryForTests,
+  saveAndContinueSettingsNavigation,
+} from '@/infrastructure/config/settingsDraftRegistry';
 import McpSettingsPage from './McpSettingsPage';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -142,6 +149,7 @@ describe('McpSettingsPage', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    resetSettingsDraftRegistryForTests();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
@@ -234,5 +242,40 @@ describe('McpSettingsPage', () => {
     expect(mcpApiMock.saveMCPJsonConfig).toHaveBeenCalledWith(emptyDraft, 'fp-1');
     expect(document.querySelectorAll('[data-testid="mcp-server-item"]')).toHaveLength(0);
     expect(document.querySelector('[data-testid="mcp-empty-state"]')).not.toBeNull();
+  });
+
+  it('closes cleanly without a prompt and blocks leaving MCP until validation and save succeed', async () => {
+    await act(async () => root.render(<McpSettingsPage />));
+    const open = document.querySelector<HTMLButtonElement>('[data-testid="mcp-json-toggle"]')!;
+    act(() => open.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-testid="mcp-json-cancel"]')!.click());
+    expect(getSettingsDraftSnapshot()).toMatchObject({ resources: [], pendingNavigation: null });
+    act(() => open.click());
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="mcp-json-input"]')!;
+    const commit = vi.fn();
+    const leave = () => requestSettingsNavigation(
+      { pageId: 'tools.mcp' }, { kind: 'settings', pageId: 'application.general' }, commit,
+    );
+    act(() => setTextareaValue(input, '{"mcpServers":{"broken":{}}}'));
+    expect(leave()).toBe(false);
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(false); });
+    expect(mcpApiMock.saveMCPJsonConfig).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    act(() => cancelPendingSettingsNavigation());
+
+    const draft = '{"mcpServers":{}}';
+    act(() => setTextareaValue(input, draft));
+    mcpApiMock.saveMCPJsonConfig.mockRejectedValueOnce(new Error('conflict'))
+      .mockResolvedValueOnce({ runtimeApplied: true });
+    expect(leave()).toBe(false);
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(false); });
+    expect(commit).not.toHaveBeenCalled();
+    expect(input.value).toBe(draft);
+    expect(getSettingsDraftSnapshot().pendingNavigation?.failed).toBe(true);
+    expect(document.querySelector('[data-testid="mcp-json-error"]')?.textContent).toContain('conflict');
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(true); });
+    expect(mcpApiMock.saveMCPJsonConfig).toHaveBeenLastCalledWith(draft, 'fp-1');
+    expect(commit).toHaveBeenCalledOnce();
+    expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
   });
 });

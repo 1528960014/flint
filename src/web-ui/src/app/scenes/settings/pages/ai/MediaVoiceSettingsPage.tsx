@@ -10,19 +10,21 @@ import {
   ImageGenerationDialogs,
 } from '@/infrastructure/config/components/image-generation/ImageGenerationSection';
 import { useImageGenerationSettings } from '@/infrastructure/config/components/image-generation/useImageGenerationSettings';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 import { VoiceInputSettingsSection } from './VoiceInputSettingsSection';
 
 const MediaVoiceSettingsPage: React.FC = () => {
   const { t: tMedia } = useTranslation('settings/media');
+  const imageAnchor = useSettingsSectionAnchor('image-generation');
   const imageSettings = useImageGenerationSettings();
 
   return (
-    <SettingsPage pageId="ai.media">
+    <SettingsPage pageId="ai.media" hideSubtitle>
       <ConfigPageSectionStack>
         <VoiceInputSettingsSection />
 
-        <ConfigPageSection title={tMedia('title')} description={tMedia('subtitle')}>
+        <ConfigPageSection id={imageAnchor} title={tMedia('title')} description={tMedia('subtitle')}>
           <ImageGenerationAcquisitionRow settings={imageSettings} />
           <ImageGenerationDefaultSlot settings={imageSettings} />
         </ConfigPageSection>

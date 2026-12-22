@@ -212,7 +212,7 @@ describe('workspace sidebar recovery', () => {
     expect(part('navDivider')).not.toBeNull();
   });
 
-  it.each(['personal-overview', 'super-agent', 'sparks', 'agents', 'assistant', 'skills'] as const)(
+  it.each(['personal-overview', 'super-agent', 'collab-room', 'sparks', 'agents', 'assistant', 'skills'] as const)(
     'keeps the control outside the %s return action', id => {
       useSceneStore.getState().openScene('git');
       useSceneStore.getState().openScene(id);

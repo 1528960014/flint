@@ -9,13 +9,22 @@ const acpApiMock = vi.hoisted(() => ({
   saveJsonConfig: vi.fn(),
 }));
 
-const setActiveViewMock = vi.hoisted(() => vi.fn());
 const notifySuccessMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/app/scenes/settings/settingsStore', () => ({
-  useSettingsStore: (selector: (state: { setActiveView: typeof setActiveViewMock }) => unknown) =>
-    selector({ setActiveView: setActiveViewMock }),
+// Exercise the real guarded store and the scene's single nested ConfirmDialog.
+vi.mock('@/app/scenes/settings/settingsRegistry', () => ({
+  DEFAULT_SETTINGS_PAGE_ID: 'tools.external-agents',
+  getSettingsPageManifest: () => ({ component: ExternalAgentsSettingsPage }),
+  isSettingsPageId: (id: string) => id === 'tools.external-agents',
+  isSettingsPageReady: () => true,
+  preloadSettingsPage: vi.fn(),
 }));
+vi.mock('@/app/scenes/settings/pages/shared/SettingsPage', () => ({ SettingsPage: () => null }));
+vi.mock('@/infrastructure/config/components/common', () => ({
+  ConfigLoadingState: () => null,
+  ConfigRetryState: () => null,
+}));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 vi.mock('@/infrastructure/api/service-api/ACPClientAPI', () => ({
   ACPClientAPI: acpApiMock,
@@ -58,6 +67,14 @@ vi.mock('@/infrastructure/config/components/AcpAgentsConfig', () => ({
   ),
 }));
 
+import SettingsScene from '../../SettingsScene';
+import { useSettingsStore } from '../../settingsStore';
+import {
+  abandonSettingsDraftsForContextSwitch,
+  getSettingsDraftSnapshot,
+  resetSettingsDraftRegistryForTests,
+} from '@/infrastructure/config/settingsDraftRegistry';
+import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import ExternalAgentsSettingsPage from './ExternalAgentsSettingsPage';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,6 +86,14 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   )?.set;
   nativeSetter?.call(textarea, value);
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function guardAction(action: 'keepEditing' | 'discardAndLeave' | 'saveAndLeave') {
+  const dialog = document.querySelector('[data-testid="settings-unsaved-navigation-dialog"]');
+  const button = Array.from(dialog!.querySelectorAll('button')).find((candidate) =>
+    candidate.textContent?.includes(`changeGuard.${action}`),
+  );
+  button!.click();
 }
 
 describe('ExternalAgentsSettingsPage shared JSON modal', () => {
@@ -84,6 +109,8 @@ describe('ExternalAgentsSettingsPage shared JSON modal', () => {
       removeEventListener: vi.fn(),
     }));
     root = createRoot(container);
+    resetSettingsDraftRegistryForTests();
+    useSettingsStore.setState({ activeViewId: 'local', navigationRequestId: 1 });
 
     acpApiMock.loadJsonConfig.mockResolvedValue(
       JSON.stringify({ acpClients: { omp: { command: 'omp', args: ['acp'] } } }, null, 2),
@@ -94,6 +121,8 @@ describe('ExternalAgentsSettingsPage shared JSON modal', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    resetSettingsDraftRegistryForTests();
+    activateSurface('local');
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
@@ -103,7 +132,7 @@ describe('ExternalAgentsSettingsPage shared JSON modal', () => {
     window.addEventListener('openbitfun:acp-clients-changed', changedListener);
 
     act(() => {
-      root.render(<ExternalAgentsSettingsPage viewId="local" navigationRequestId={1} />);
+      root.render(<SettingsScene />);
     });
 
     const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-acp-json"]')!;
@@ -142,8 +171,85 @@ describe('ExternalAgentsSettingsPage shared JSON modal', () => {
     expect(acpApiMock.saveJsonConfig).toHaveBeenCalledWith(emptyDraft);
     expect(changedListener).toHaveBeenCalledOnce();
     expect(notifySuccessMock).toHaveBeenCalledWith('notifications.saveSuccess');
-    expect(setActiveViewMock).toHaveBeenLastCalledWith('local');
+    expect(useSettingsStore.getState().activeViewId).toBe('local');
+    expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
 
     window.removeEventListener('openbitfun:acp-clients-changed', changedListener);
+  });
+
+  it.each(['discardAndLeave', 'saveAndLeave'] as const)(
+    'guards Escape, header close and Cancel; %s returns to SSH without a second prompt',
+    async (action) => {
+      useSettingsStore.setState({ activeViewId: 'ssh' });
+      act(() => root.render(<SettingsScene />));
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="open-acp-json"]')!.click());
+      const input = document.querySelector<HTMLTextAreaElement>('[data-testid="acp-json-input"]')!;
+      const draft = '{"acpClients":{}}';
+      act(() => setTextareaValue(input, draft));
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(getSettingsDraftSnapshot().pendingNavigation?.resourceLabels).toEqual(['json.title']);
+      expect(document.querySelectorAll('[role="alertdialog"][data-state="open"]')).toHaveLength(1);
+      // Even a synthetic click through the confirmation cannot save the underlying editor.
+      act(() => document.querySelector<HTMLButtonElement>('[data-testid="acp-json-save"]')!.click());
+      expect(acpApiMock.saveJsonConfig).not.toHaveBeenCalled();
+      act(() => guardAction('keepEditing'));
+      expect(input.value).toBe(draft);
+      expect(useSettingsStore.getState().activeViewId).toBe('json');
+
+      act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] [data-openbitfun-part="close"]')!.click());
+      expect(getSettingsDraftSnapshot().pendingNavigation).not.toBeNull();
+      act(() => guardAction('keepEditing'));
+      act(() => document.querySelector<HTMLButtonElement>('[data-testid="acp-json-cancel"]')!.click());
+      expect(useSettingsStore.getState().activeViewId).toBe('json');
+      await act(async () => guardAction(action));
+      expect(acpApiMock.saveJsonConfig).toHaveBeenCalledTimes(action === 'saveAndLeave' ? 1 : 0);
+      expect(useSettingsStore.getState().activeViewId).toBe('ssh');
+      expect(getSettingsDraftSnapshot()).toMatchObject({ pendingNavigation: null, resources: [] });
+    },
+  );
+
+  it('keeps the JSON view on failure and commits only the requested outer view after retry', async () => {
+    useSettingsStore.setState({ activeViewId: 'json' });
+    await act(async () => root.render(<SettingsScene />));
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="acp-json-input"]')!;
+    const draft = '{"acpClients":{}}';
+    act(() => setTextareaValue(input, draft));
+    act(() => useSettingsStore.getState().setActiveView('json'));
+    expect(acpApiMock.loadJsonConfig).toHaveBeenCalledOnce();
+    expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
+    acpApiMock.saveJsonConfig.mockRejectedValueOnce(new Error('write refused'));
+    act(() => useSettingsStore.getState().setActiveView('accounts'));
+    await act(async () => guardAction('saveAndLeave'));
+    expect(getSettingsDraftSnapshot().pendingNavigation?.failed).toBe(true);
+    expect(useSettingsStore.getState().activeViewId).toBe('json');
+    expect(input.value).toBe(draft);
+    expect(document.querySelector('[data-testid="acp-json-error"]')?.textContent).toContain('write refused');
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+    await act(async () => guardAction('saveAndLeave'));
+    expect(useSettingsStore.getState()).toMatchObject({ activeViewId: 'accounts', navigationRequestId: 3 });
+    expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
+    expect(notifySuccessMock).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a pending save from a previous simulated activation', async () => {
+    let finish!: () => void;
+    acpApiMock.saveJsonConfig.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    useSettingsStore.setState({ activeViewId: 'json' });
+    await act(async () => root.render(<SettingsScene />));
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="acp-json-input"]')!;
+    act(() => setTextareaValue(input, '{"acpClients":{}}'));
+    act(() => document.querySelector<HTMLButtonElement>('[data-testid="acp-json-save"]')!.click());
+    expect(acpApiMock.saveJsonConfig).toHaveBeenCalledOnce();
+    acpApiMock.loadJsonConfig.mockResolvedValueOnce('{"acpClients":{"next":{"command":"demo"}}}');
+    await act(async () => {
+      abandonSettingsDraftsForContextSwitch();
+      activateSurface('simulated-peer');
+    });
+    await act(async () => finish());
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState().activeViewId).toBe('json');
+    expect(document.querySelector<HTMLTextAreaElement>('[data-testid="acp-json-input"]')!.value).toContain('next');
   });
 });

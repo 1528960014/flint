@@ -21,6 +21,19 @@ describe('Runtime settings information architecture', () => {
     expect(source).not.toContain('ReviewCapacitySection');
   });
 
+  it('keeps the current subagent contract: 1-16 clamp, visible gear, and save status', () => {
+    const source = readSource('../ai/ExecutionSettingsPage.tsx');
+    const styles = readSource('./RuntimeSettings.scss');
+    expect(source).toContain('const DEFAULT_SUBAGENT_MAX_CONCURRENCY = 4;');
+    expect(source).toContain('Math.min(SUBAGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, Math.round(input)))');
+    expect(source).toContain('min={1}');
+    expect(source).toContain('aria-label={tTools(\'config.subagentModelSettings\')}');
+    expect(source).toContain("useSceneStore.getState().openScene('agents')");
+    expect(source).toContain('<span role="status">');
+    expect(styles).not.toContain('&__subagent-model-settings {\n      opacity: 0;');
+    expect(styles).not.toContain('pointer-events: none;');
+  });
+
   it('gives permissions and execution independent owners without nested views', () => {
     const execution = readSource('../ai/ExecutionSettingsPage.tsx');
     const permissions = readSource('../ai/PermissionsSettingsPage.tsx');

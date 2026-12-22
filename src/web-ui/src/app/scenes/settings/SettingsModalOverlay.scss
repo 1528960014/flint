@@ -84,6 +84,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
     }
   }
 
+  &__directory { display: none; }
+
   &__close {
     position: absolute;
     inset-block-start: var(--openbitfun-space-4);
@@ -174,10 +176,44 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
       height: calc(100% - 32px);
     }
 
+    &__body {
+      padding-block-start: 48px;
+      box-sizing: border-box;
+      .openbitfun-config-page-header__inner { padding-inline-end: var(--openbitfun-space-4); }
+    }
+
+    &__close { inset-block-start: 10px; }
+    &__directory {
+      position: absolute;
+      inset-block-start: 10px;
+      inset-inline-start: var(--openbitfun-space-4);
+      display: inline-flex;
+      align-items: center;
+      gap: var(--openbitfun-space-2);
+      min-height: 28px;
+      background: transparent;
+      border: 0;
+      color: var(--openbitfun-color-content-primary);
+      font: inherit;
+      cursor: pointer;
+      &:focus-visible { outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring); }
+    }
+
     &__sidebar {
-      flex: 0 0 200px;
-      width: 200px;
-      min-width: 200px;
+      display: none;
+      position: absolute;
+      inset: 48px 0 0;
+      width: auto;
+      height: auto;
+      min-width: 0;
+      z-index: 3;
+      border-inline-end: 0;
+    }
+
+    &__surface[data-directory='true'] {
+      .openbitfun-settings-modal__sidebar { display: flex; }
+      // Preserve the mounted editor, its scroll position and registered drafts.
+      .openbitfun-settings-scene { visibility: hidden; }
     }
   }
 }

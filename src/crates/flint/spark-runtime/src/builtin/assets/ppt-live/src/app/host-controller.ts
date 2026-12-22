@@ -70,6 +70,13 @@ async function clearFocusedDeckAgentSession(): Promise<void> {
   }
 }
 
+function isUnresolvableSessionError(error: unknown): boolean {
+  const message = String((error as any)?.message || error || '');
+  return /unknown\s+(?:spark|miniapp\s+agent)\s+session|unknown\s+session\s+for\s+this\s+spark|invalid\s+spark\s+session|workspace\s+mismatch/i.test(
+    message,
+  );
+}
+
 export async function ensureDeckAgentSession(): Promise<string | null> {
   const host = runtime();
   if (!host.backend?.ensureSession) return null;
@@ -82,25 +89,55 @@ export async function ensureDeckAgentSession(): Promise<string | null> {
 
   const initPromise = (async () => {
     try {
-      const result = await host.backend.ensureSession({
-        sessionId: existingSessionId,
-        appDataWorkspace: project.workspaceSubdir,
-      });
+      let activeProject = project;
+      let result: any;
+      let reboundFresh = false;
+      try {
+        result = await host.backend.ensureSession({
+          sessionId: existingSessionId,
+          appDataWorkspace: activeProject.workspaceSubdir,
+        });
+      } catch (firstError) {
+        if (epoch !== deckEpoch) return null;
+        if (!existingSessionId || !isUnresolvableSessionError(firstError)) {
+          throw firstError;
+        }
+        // Historical session pointer came from an earlier runtime/device or was
+        // purged on the host. Keep the saved deck and slides intact, and bind a
+        // fresh valid Spark session to the same project workspace.
+        if (/workspace\s+mismatch/i.test(String((firstError as any)?.message || firstError || ''))) {
+          activeProject = newDeckProject();
+        }
+        host.log?.warn?.('PPT Live stale agent session rebound', {
+          staleSessionId: existingSessionId,
+          error: String(firstError),
+        });
+        result = await host.backend.ensureSession({
+          sessionId: undefined,
+          appDataWorkspace: activeProject.workspaceSubdir,
+        });
+        reboundFresh = true;
+      }
       if (epoch !== deckEpoch) return null;
       const nextSessionId = String(result?.sessionId || '');
       if (!nextSessionId) {
         throw new Error('Missing sessionId from ensureSession');
       }
-      if (existingSessionId && result?.created && nextSessionId !== existingSessionId) {
-        // Never silently replace a saved topic's historical session pointer!
-        throw new Error('Historical session was unexpectedly replaced');
+      if (!reboundFresh) {
+        if (existingSessionId && result?.created && nextSessionId !== existingSessionId) {
+          // Never silently replace a saved topic's historical session pointer!
+          throw new Error('Historical session was unexpectedly replaced');
+        }
       }
       useDeckStore.getState().setAgentSession({
         id: nextSessionId,
-        workspaceSubdir: project.workspaceSubdir,
-        runId: project.runId,
+        workspaceSubdir: activeProject.workspaceSubdir,
+        runId: activeProject.runId,
         skillKey: PPT_DESIGN_SKILL_KEY,
       });
+      if (reboundFresh) {
+        void useDeckStore.getState().persistNow('session-rebind', true);
+      }
       await host.chat?.focusSession?.(nextSessionId);
       return nextSessionId;
     } catch (error) {

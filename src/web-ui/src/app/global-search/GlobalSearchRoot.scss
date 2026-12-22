@@ -501,15 +501,15 @@ $chevron-box-slack: 5px;
   align-items: center;
   gap: var(--openbitfun-space-2);
   width: 100%;
-  min-height: 34px;
-  height: 34px;
-  padding: 0 var(--openbitfun-space-2);
+  min-height: 32px;
+  height: 32px;
+  padding: 0 7px 0 9px;
   border: none;
-  border-radius: var(--openbitfun-radius-pill);
+  border-radius: var(--openbitfun-radius-md);
   @include shell-surfaces.sidebar-overlay(var(--openbitfun-color-surface-scene));
   box-shadow: inset 0 0 0 1px var(--openbitfun-color-border-subtle);
-  cursor: text;
-  color: var(--openbitfun-color-content-primary);
+  cursor: pointer;
+  color: var(--openbitfun-color-content-muted);
   font-size: var(--openbitfun-type-label-md-font-size);
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   text-align: left;
@@ -518,6 +518,7 @@ $chevron-box-slack: 5px;
   &:active {
     @include shell-surfaces.sidebar-overlay(var(--openbitfun-color-surface-scene), 28%);
     box-shadow: inset 0 0 0 1px var(--openbitfun-color-field-border-hover);
+    color: var(--openbitfun-color-content-primary);
   }
 
   &:focus-visible {
@@ -526,11 +527,11 @@ $chevron-box-slack: 5px;
 
   &__icon {
     display: inline-flex;
-    flex: 0 0 22px;
+    flex: 0 0 16px;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 16px;
+    height: 16px;
     color: var(--openbitfun-color-content-muted);
   }
 

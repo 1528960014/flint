@@ -1,0 +1,13 @@
+.darkOnly {
+  display: none;
+}
+
+:global([data-color-scheme='dark']) {
+  .lightOnly {
+    display: none;
+  }
+
+  .darkOnly {
+    display: inline;
+  }
+}

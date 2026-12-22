@@ -102,6 +102,27 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('switches the narrow directory without unmounting detail and returns focus on Escape', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const onClose = vi.fn();
+    try {
+      await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
+      const toggle = container.querySelector<HTMLButtonElement>('[aria-controls="settings-modal-sidebar"]')!;
+      const detail = container.querySelector('[data-testid="settings-scene-content"]');
+      const search = container.querySelector<HTMLInputElement>('[data-testid="settings-search-input"]')!;
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(search);
+      await act(async () => {
+        search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('[data-testid="settings-scene-content"]')).toBe(detail);
+      expect(document.activeElement).toBe(toggle);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('closes on backdrop scrim pointer-down but ignores pointer-downs inside the floating modal card', async () => {
     const onClose = vi.fn();
     await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));

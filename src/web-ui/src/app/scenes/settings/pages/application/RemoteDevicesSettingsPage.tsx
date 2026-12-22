@@ -29,6 +29,7 @@ import {
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 import MobileGatewaySection from './MobileGatewaySection';
 import WeixinConnectSection from './WeixinConnectSection';
@@ -39,6 +40,7 @@ type SimpleAuthKind = 'Agent' | 'PrivateKey' | 'Password';
 
 const RemoteDevicesSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings');
+  const weixinAnchor = useSettingsSectionAnchor('weixin');
   const notification = useNotification();
   const [connections, setConnections] = useState<SavedConnection[]>([]);
   const [portForwards, setPortForwards] = useState<PortForward[]>([]);
@@ -310,7 +312,7 @@ const RemoteDevicesSettingsPage: React.FC = () => {
           </ConfigPageSection>
         )}
 
-        <WeixinConnectSection />
+        <div id={weixinAnchor}><WeixinConnectSection /></div>
 
         <MobileGatewaySection
           onRefreshExtra={loadAll}

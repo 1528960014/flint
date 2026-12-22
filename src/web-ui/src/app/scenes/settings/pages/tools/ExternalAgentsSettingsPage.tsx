@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
 import type { SettingsPageProps } from '@/app/scenes/settings/settingsTypes';
-import AcpAgentsConfig, { type AcpConfigView } from '@/infrastructure/config/components/AcpAgentsConfig';
+import AcpAgentsConfig from '@/infrastructure/config/components/AcpAgentsConfig';
 import { ACPClientAPI } from '@/infrastructure/api/service-api/ACPClientAPI';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { Disclosure } from '@openbitfun/ui';
 import { AntigravityAccountsSection } from '@/features/antigravity';
 import { useI18n } from '@/infrastructure/i18n';
@@ -82,61 +83,44 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
   const [lastNonJsonView, setLastNonJsonView] = useState<'local' | 'ssh'>(
     viewId === 'ssh' ? 'ssh' : 'local',
   );
-  const [jsonModalOpen, setJsonModalOpen] = useState(viewId === 'json');
+  // Only the committed route opens/closes the dialog. A requested view change
+  // can still be cancelled by the settings draft guard.
+  const jsonModalOpen = viewId === 'json';
+  const configView = jsonModalOpen ? lastNonJsonView : viewId === 'ssh' ? 'ssh' : 'local';
+  const [surface] = useState(getActiveSurfaceScope);
   const [jsonInitialValue, setJsonInitialValue] = useState('');
-  const [jsonLoading, setJsonLoading] = useState(false);
+  const [jsonLoading, setJsonLoading] = useState(true);
   const [jsonLoadError, setJsonLoadError] = useState<string | null>(null);
-  const [jsonSaving, setJsonSaving] = useState(false);
   const loadSeqRef = useRef(0);
 
   const loadAcpJson = useCallback(async () => {
+    if (!surface.isCurrent()) return;
     const seq = ++loadSeqRef.current;
+    const isCurrent = () => seq === loadSeqRef.current && surface.isCurrent();
     setJsonLoading(true);
     setJsonLoadError(null);
     try {
       const raw = await ACPClientAPI.loadJsonConfig();
-      if (seq !== loadSeqRef.current) return;
+      if (!isCurrent()) return;
       setJsonInitialValue(formatAcpJsonText(raw));
     } catch (error) {
-      if (seq !== loadSeqRef.current) return;
+      if (!isCurrent()) return;
       setJsonLoadError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (isCurrent()) {
         setJsonLoading(false);
       }
     }
-  }, []);
+  }, [surface]);
 
-  useEffect(() => {
-    if (viewId === 'json') {
-      setJsonModalOpen(true);
-      void loadAcpJson();
+  useLayoutEffect(() => {
+    if (!jsonModalOpen) {
+      setLastNonJsonView(configView);
       return;
     }
-    const nextView: 'local' | 'ssh' = viewId === 'ssh' ? 'ssh' : 'local';
-    setLastNonJsonView(nextView);
-    setJsonModalOpen(false);
-  }, [viewId, navigationRequestId, loadAcpJson]);
-
-  const handleViewChange = useCallback(
-    (nextView: AcpConfigView) => {
-      if (nextView === 'json') {
-        setJsonModalOpen(true);
-        void loadAcpJson();
-        setActiveView('json');
-        return;
-      }
-      setLastNonJsonView(nextView);
-      setJsonModalOpen(false);
-      setActiveView(nextView);
-    },
-    [loadAcpJson, setActiveView],
-  );
-
-  const handleCloseJsonModal = useCallback(() => {
-    setJsonModalOpen(false);
-    setActiveView(lastNonJsonView);
-  }, [lastNonJsonView, setActiveView]);
+    void loadAcpJson();
+    return () => { loadSeqRef.current += 1; };
+  }, [configView, jsonModalOpen, loadAcpJson]);
 
   const handleSaveAcpJson = useCallback(
     async (nextJson: string): Promise<boolean> => {
@@ -146,29 +130,26 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
         throw new Error(validation.error || t('notifications.invalidJson'));
       }
 
-      setJsonSaving(true);
-      try {
-        const formatted = JSON.stringify(parsed, null, 2);
-        await ACPClientAPI.saveJsonConfig(formatted);
-        setJsonInitialValue(formatted);
-        // Ensure AcpAgentsConfig refreshes immediately, including when deleting the last entry.
-        window.dispatchEvent(new Event('openbitfun:acp-clients-changed'));
-        notifySuccess(t('notifications.saveSuccess'));
-        return true;
-      } finally {
-        setJsonSaving(false);
-      }
+      const seq = loadSeqRef.current;
+      const formatted = JSON.stringify(parsed, null, 2);
+      await ACPClientAPI.saveJsonConfig(formatted);
+      if (seq !== loadSeqRef.current || !surface.isCurrent()) return false;
+      setJsonInitialValue(formatted);
+      // Ensure AcpAgentsConfig refreshes immediately, including when deleting the last entry.
+      window.dispatchEvent(new Event('openbitfun:acp-clients-changed'));
+      notifySuccess(t('notifications.saveSuccess'));
+      return true;
     },
-    [notifySuccess, t],
+    [notifySuccess, surface, t],
   );
 
   return (
     <>
       <AcpAgentsConfig
         navigationRequestId={navigationRequestId}
-        onViewChange={handleViewChange}
+        onViewChange={setActiveView}
         settingsDraftEnabled
-        viewId={lastNonJsonView}
+        viewId={configView}
         localTopSlot={(
           <Disclosure
             key={viewId === 'accounts' ? 'accounts-open' : 'accounts'}
@@ -181,6 +162,7 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
       />
       <SharedJsonConfigModal
         open={jsonModalOpen}
+        draftScope={{ pageId: 'tools.external-agents', viewId: 'json' }}
         title={t('json.title')}
         description={t('json.description')}
         secretWarning={t('security.secretWarning')}
@@ -188,8 +170,8 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
         loading={jsonLoading}
         loadingLabel={t('clients.loading')}
         loadError={jsonLoadError}
-        saving={jsonSaving}
         saveLabel={t('actions.saveJson')}
+        saveFailedLabel={t('notifications.saveFailed')}
         cancelLabel={t('actions.cancel')}
         formatLabel={t('actions.formatJson')}
         revertLabel={t('actions.revert')}
@@ -197,7 +179,7 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
         placeholder={`{\n  "acpClients": {\n    "antigravity": {\n      "command": "agy",\n      "args": ["acp"],\n      "env": {}\n    }\n  }\n}`}
         validateParsed={(parsed) => validateAcpJsonSchema(parsed, t)}
         onSave={handleSaveAcpJson}
-        onClose={handleCloseJsonModal}
+        onClose={() => setActiveView(lastNonJsonView)}
         onRetryLoad={() => void loadAcpJson()}
         testIdPrefix="acp-json"
       />

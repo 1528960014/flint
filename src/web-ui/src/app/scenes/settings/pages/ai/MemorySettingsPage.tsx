@@ -9,6 +9,10 @@ import {
 } from '@/infrastructure/config/components/common';
 import { useNotification } from '@/shared/notification-system';
 import type { SettingsPageProps } from '../../settingsTypes';
+import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { settingsCopy } from '../shared/settingsCopy';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 import MemorySettingsSection from './MemorySettingsSection';
 
@@ -29,8 +33,13 @@ type VectorForm = Pick<VectorModelConfig, 'enabled' | 'providerKind' | 'endpoint
   apiKey: string;
 };
 
-function UnifiedChiefVectorSection() {
-  const { t } = useTranslation('settings');
+function UnifiedChiefVectorSection({ sectionId, navigationRequestId }: SettingsPageProps) {
+  const { t, i18n } = useTranslation('settings');
+  const [open, setOpen] = useState(sectionId === 'vector');
+  const anchor = useSettingsSectionAnchor('vector', open);
+  useEffect(() => {
+    if (sectionId === 'vector') setOpen(true);
+  }, [navigationRequestId, sectionId]);
   const notification = useNotification();
   const vector = useSuperAgentStore((s) => s.overview?.vectorConfig);
   const ensureSubscribed = useSuperAgentStore((s) => s.ensureSubscribed);
@@ -50,6 +59,9 @@ function UnifiedChiefVectorSection() {
   const [saving, setSaving] = useState(false);
   const { enabled, providerKind, endpoint, model, dimensions, apiKey } = draft?.values ?? saved;
   const locked = saving || !vector;
+  const dimension = dimensions.trim();
+  const invalid = !!dimension && (!/^\d+$/.test(dimension) || !Number.isSafeInteger(Number(dimension)) || Number(dimension) < 1);
+  const dimensionError = settingsCopy(i18n?.language, 'Enter a positive integer or leave blank.', '请输入正整数或留空。', '請輸入正整數或留空。');
 
   function edit(patch: Partial<VectorForm>) {
     // Pin the whole form on first edit, not each field to a different overview revision.
@@ -62,6 +74,9 @@ function UnifiedChiefVectorSection() {
   }
 
   const handleSave = useCallback(async () => {
+    if (locked || invalid) return false;
+    if (!draft) return true;
+    const scope = getActiveSurfaceScope();
     setSaving(true);
     try {
       await updateVectorConfig({
@@ -69,21 +84,30 @@ function UnifiedChiefVectorSection() {
         providerKind,
         endpoint: endpoint.trim() || defaultEndpoint(providerKind),
         model: model.trim(),
-        dimensions: dimensions.trim() ? Number.parseInt(dimensions, 10) || null : null,
-        apiKey: apiKey.trim() || null,
+        dimensions: dimension ? Number(dimension) : null,
+        apiKey: providerKind === 'cloud_open_ai' ? apiKey.trim() || null : null,
       });
+      if (!scope.isCurrent()) return false;
       setDraft(null);
       notification.success(t('memoryExtra.chiefVectorSaved', { defaultValue: '已保存 Chief 混合语义检索配置' }));
+      return true;
     } catch {
-      notification.error(t('memoryExtra.chiefVectorSaveFailed', { defaultValue: '保存混合语义检索配置失败' }));
+      if (scope.isCurrent()) notification.error(t('memoryExtra.chiefVectorSaveFailed'));
+      return false;
     } finally {
-      setSaving(false);
+      if (scope.isCurrent()) setSaving(false);
     }
-  }, [apiKey, dimensions, enabled, endpoint, model, notification, providerKind, t, updateVectorConfig]);
+  }, [apiKey, dimension, draft, enabled, endpoint, invalid, locked, model, notification, providerKind, t, updateVectorConfig]);
+
+  useSettingsDraft({
+    id: 'ai.memory.vector', pageId: 'ai.memory', label: t('memoryExtra.chiefVectorTitle'),
+    dirty: !!draft, saving, save: handleSave, discard: () => { if (!saving) setDraft(null); },
+  });
 
   return (
-    <Disclosure summary={t('memoryExtra.chiefVectorDisclosure', { defaultValue: 'Super-Agent Chief 向量检索（支持本地 Ollama / OpenAI 兼容）' })}>
+    <Disclosure open={open} onOpenChange={setOpen} summary={t('memoryExtra.chiefVectorDisclosure', { defaultValue: 'Super-Agent Chief 向量检索（支持本地 Ollama / OpenAI 兼容）' })}>
       <ConfigPageSection
+        id={anchor}
         title={t('memoryExtra.chiefVectorTitle', { defaultValue: 'Chief 混合检索（FTS5 + Vector RRF）' })}
         description={t('memoryExtra.chiefVectorDesc', { defaultValue: '统一管理 Chief 语义向量检索服务与索引维度' })}
       >
@@ -127,11 +151,15 @@ function UnifiedChiefVectorSection() {
         <ConfigPageRow label={t('memoryExtra.chiefVectorDimensions', { defaultValue: '向量维度（可选）' })} align="center">
           <Input
             size="sm"
+            inputMode="numeric"
+            aria-invalid={invalid}
+            aria-describedby={invalid ? 'vector-dimension-error' : undefined}
             value={dimensions}
             disabled={locked}
             placeholder="1024"
             onChange={(e) => edit({ dimensions: e.target.value })}
           />
+          {invalid && <span id="vector-dimension-error" role="alert">{dimensionError}</span>}
         </ConfigPageRow>
         {providerKind === 'cloud_open_ai' && (
           <ConfigPageRow label={t('memoryExtra.chiefVectorApiKey', { defaultValue: 'API Key（留空保持不变）' })} align="center">
@@ -151,7 +179,7 @@ function UnifiedChiefVectorSection() {
               {t('changeActions.discard')}
             </Button>
           )}
-          <Button size="sm" variant="primary" disabled={locked || !draft} loading={saving} onClick={() => void handleSave()}>
+          <Button size="sm" variant="primary" disabled={locked || invalid || !draft} loading={saving} onClick={() => void handleSave()}>
             {t('memoryExtra.chiefVectorSaveBtn', { defaultValue: '保存配置' })}
           </Button>
         </ConfigPageRow>
@@ -160,12 +188,12 @@ function UnifiedChiefVectorSection() {
   );
 }
 
-export default function MemorySettingsPage({ sectionId }: SettingsPageProps) {
+export default function MemorySettingsPage({ sectionId, navigationRequestId }: SettingsPageProps) {
   return (
     <SettingsPage pageId="ai.memory">
       <ConfigPageSectionStack>
         <MemorySettingsSection initialWorkbenchOpen={sectionId === 'memory-workbench'} />
-        <UnifiedChiefVectorSection />
+        <UnifiedChiefVectorSection sectionId={sectionId} navigationRequestId={navigationRequestId} />
       </ConfigPageSectionStack>
     </SettingsPage>
   );

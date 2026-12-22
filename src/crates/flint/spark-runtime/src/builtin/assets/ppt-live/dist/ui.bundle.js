@@ -44770,8 +44770,20 @@ var useDeckStore = create((set, get) => ({
   showToast: (message, tone = "info") => set({ toast: { id: Date.now(), message, tone } }),
   clearToast: () => set({ toast: null })
 }));
+var orderedSlidesCache = /* @__PURE__ */ new WeakMap();
 function selectOrderedSlides(state) {
-  return getOrderedSlides(state.deck);
+  const deck = state.deck;
+  const cached = orderedSlidesCache.get(deck);
+  if (cached && cached.slides === deck.slides && cached.slide_order === deck.slide_order) {
+    return cached.result;
+  }
+  const result = getOrderedSlides(deck);
+  orderedSlidesCache.set(deck, {
+    slides: deck.slides,
+    slide_order: deck.slide_order,
+    result
+  });
+  return result;
 }
 
 // src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/src/app/host-controller.ts
@@ -44816,6 +44828,12 @@ async function clearFocusedDeckAgentSession() {
   } catch {
   }
 }
+function isUnresolvableSessionError(error2) {
+  const message = String(error2?.message || error2 || "");
+  return /unknown\s+(?:spark|miniapp\s+agent)\s+session|unknown\s+session\s+for\s+this\s+spark|invalid\s+spark\s+session|workspace\s+mismatch/i.test(
+    message
+  );
+}
 async function ensureDeckAgentSession() {
   const host = runtime();
   if (!host.backend?.ensureSession) return null;
@@ -44826,24 +44844,51 @@ async function ensureDeckAgentSession() {
   const project = currentDeckProject() || newDeckProject();
   const initPromise = (async () => {
     try {
-      const result = await host.backend.ensureSession({
-        sessionId: existingSessionId,
-        appDataWorkspace: project.workspaceSubdir
-      });
+      let activeProject = project;
+      let result;
+      let reboundFresh = false;
+      try {
+        result = await host.backend.ensureSession({
+          sessionId: existingSessionId,
+          appDataWorkspace: activeProject.workspaceSubdir
+        });
+      } catch (firstError) {
+        if (epoch !== deckEpoch) return null;
+        if (!existingSessionId || !isUnresolvableSessionError(firstError)) {
+          throw firstError;
+        }
+        if (/workspace\s+mismatch/i.test(String(firstError?.message || firstError || ""))) {
+          activeProject = newDeckProject();
+        }
+        host.log?.warn?.("PPT Live stale agent session rebound", {
+          staleSessionId: existingSessionId,
+          error: String(firstError)
+        });
+        result = await host.backend.ensureSession({
+          sessionId: void 0,
+          appDataWorkspace: activeProject.workspaceSubdir
+        });
+        reboundFresh = true;
+      }
       if (epoch !== deckEpoch) return null;
       const nextSessionId = String(result?.sessionId || "");
       if (!nextSessionId) {
         throw new Error("Missing sessionId from ensureSession");
       }
-      if (existingSessionId && result?.created && nextSessionId !== existingSessionId) {
-        throw new Error("Historical session was unexpectedly replaced");
+      if (!reboundFresh) {
+        if (existingSessionId && result?.created && nextSessionId !== existingSessionId) {
+          throw new Error("Historical session was unexpectedly replaced");
+        }
       }
       useDeckStore.getState().setAgentSession({
         id: nextSessionId,
-        workspaceSubdir: project.workspaceSubdir,
-        runId: project.runId,
+        workspaceSubdir: activeProject.workspaceSubdir,
+        runId: activeProject.runId,
         skillKey: PPT_DESIGN_SKILL_KEY
       });
+      if (reboundFresh) {
+        void useDeckStore.getState().persistNow("session-rebind", true);
+      }
       await host.chat?.focusSession?.(nextSessionId);
       return nextSessionId;
     } catch (error2) {
@@ -48262,7 +48307,46 @@ var TopBar = () => {
 
 // src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/src/app/App.tsx
 var import_jsx_runtime16 = __toESM(require_jsx_runtime(), 1);
-var App = () => {
+var StudioErrorBoundary = class extends import_react14.default.Component {
+  state = { error: null };
+  static getDerivedStateFromError(error2) {
+    return { error: error2 };
+  }
+  componentDidCatch(error2) {
+    const host = typeof window !== "undefined" ? window.app : null;
+    host?.log?.error?.("PPT Live render crashed", { error: String(error2?.message || error2) });
+  }
+  render() {
+    if (this.state.error) {
+      return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "ppt-error-boundary", role: "alert", children: /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { className: "ppt-error-boundary__card", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("h2", { children: "PPT \u5DE5\u4F5C\u53F0\u6E32\u67D3\u5F02\u5E38" }),
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("p", { children: this.state.error.message || "\u754C\u9762\u9047\u5230\u672A\u9884\u671F\u9519\u8BEF\uFF0C\u5DF2\u963B\u6B62\u767D\u5C4F\u5D29\u6E83\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { className: "ppt-error-boundary__actions", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "ppt-btn ppt-btn--primary",
+              onClick: () => this.setState({ error: null }),
+              children: "\u91CD\u8BD5\u6E32\u67D3"
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
+            "button",
+            {
+              type: "button",
+              className: "ppt-btn ppt-btn--secondary",
+              onClick: () => window.location.reload(),
+              children: "\u91CD\u65B0\u52A0\u8F7D\u5DE5\u4F5C\u53F0"
+            }
+          )
+        ] })
+      ] }) });
+    }
+    return this.props.children;
+  }
+};
+var AppContent = () => {
   const deck = useDeckStore((s) => s.deck);
   const slides = useDeckStore(selectOrderedSlides);
   const viewMode = useDeckStore((s) => s.viewMode);
@@ -48345,6 +48429,7 @@ var App = () => {
     toast && /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: `ppt-toast is-${toast.tone || "info"}`, role: "status", children: toast.message })
   ] });
 };
+var App = () => /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(StudioErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(AppContent, {}) });
 
 // src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/ui.js
 var runtime2 = () => window.app || {};
@@ -48361,6 +48446,8 @@ var pptLiveHostContract = {
   exportDeckByFormat,
   submitInstruction,
   registerHostBindings,
+  selectOrderedSlides,
+  useDeckStore,
   composerPlaceholder: () => ({
     title: translate("title"),
     composer: { placeholder: translate("bubblePlaceholder") }

@@ -4,11 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { HarnessBrandIcon } from './HarnessBrandIcon';
 
 describe('HarnessBrandIcon', () => {
-  it('renders the real Flint brand mark for built-in, freehand, and kernel presets', () => {
+  it('renders the box-free Flint brand glyph for built-in, freehand, and kernel presets', () => {
     for (const harnessKey of ['builtin', 'standard', 'freehand', 'kernel:code', 'flint:custom', undefined]) {
       const html = renderToStaticMarkup(<HarnessBrandIcon harnessKey={harnessKey} size={15} />);
       expect(html).toContain('data-harness-icon="flint"');
       expect(html).toContain('<svg');
+      expect(html).toContain('data-flint-brand-variant="glyph"');
+      expect(html).not.toContain('<rect');
     }
   });
 

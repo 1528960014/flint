@@ -141,6 +141,7 @@ export function getSceneDef(id: SceneTabId): SceneTabDef | undefined {
 const GLOBAL_OVERLAY_SCENE_IDS = new Set<string>([
   'personal-overview',
   'super-agent',
+  'collab-room',
   'agents',
   'assistant',
   'skills',

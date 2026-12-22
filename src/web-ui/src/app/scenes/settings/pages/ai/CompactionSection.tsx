@@ -6,6 +6,8 @@ import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { notificationService } from '@/shared/notification-system';
 
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+
 interface Budget {
   enabled?: boolean;
   threshold_tokens?: number | null;
@@ -14,6 +16,7 @@ interface Budget {
 }
 
 export default function CompactionSection() {
+  const anchor = useSettingsSectionAnchor('compaction');
   const { t } = useI18n('settings/models');
   const [budget, setBudget] = useState<Budget>();
   const [failed, setFailed] = useState(false);
@@ -46,7 +49,7 @@ export default function CompactionSection() {
       if (scope.isCurrent()) setSaving(false);
     }
   }
-  return <ConfigPageSection title={t('compaction.title')}>
+  return <ConfigPageSection id={anchor} title={t('compaction.title')}>
     {!budget ? failed
       ? <ConfigRetryState message={t('promptSuggestion.loadFailedLocked')} retryLabel={t('promptSuggestion.retry')} onRetry={() => retry(i => i + 1)} />
       : <ConfigLoadingState label={t('promptSuggestion.loading')} />

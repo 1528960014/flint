@@ -4312,12 +4312,23 @@ impl RemoteSparkVoiceStore {
                 Some(_) => Err(format!("Expected a regular Spark file: '{rel}'")),
             }
         };
-        let raw = match read("spark.json")? {
-            Some(record) => record,
-            None => read("meta.json")?.ok_or_else(|| format!("Spark '{spark_id}' not found"))?,
+        let mut record: SparkRecord = match (read("spark.json")?, read("meta.json")?) {
+            (Some(spark_raw), Some(meta_raw)) => {
+                let spark_rec: SparkRecord = serde_json::from_str(&spark_raw)
+                    .map_err(|err| format!("Failed to parse spark '{spark_id}': {err}"))?;
+                match serde_json::from_str::<SparkRecord>(&meta_raw) {
+                    Ok(meta_rec)
+                        if meta_rec.id == spark_id && meta_rec.version > spark_rec.version =>
+                    {
+                        meta_rec
+                    }
+                    _ => spark_rec,
+                }
+            }
+            (Some(raw), None) | (None, Some(raw)) => serde_json::from_str(&raw)
+                .map_err(|err| format!("Failed to parse spark '{spark_id}': {err}"))?,
+            (None, None) => return Err(format!("Spark '{spark_id}' not found")),
         };
-        let mut record: SparkRecord = serde_json::from_str(&raw)
-            .map_err(|err| format!("Failed to parse spark '{spark_id}': {err}"))?;
         if record.id != spark_id {
             return Err(format!(
                 "Spark '{spark_id}' has inconsistent record identity"
@@ -4325,7 +4336,6 @@ impl RemoteSparkVoiceStore {
         }
         for (target, rel) in [
             (&mut record.source.html, "source/index.html"),
-            (&mut record.source.css, "source/styles.css"),
             (&mut record.source.ui_js, "source/ui.js"),
             (&mut record.source.worker_js, "source/worker.js"),
         ] {
@@ -4333,6 +4343,13 @@ impl RemoteSparkVoiceStore {
                 if let Some(text) = read(rel)? {
                     *target = text;
                 }
+            }
+        }
+        if record.source.css.is_empty() {
+            if let Some(text) = read("source/style.css")?.filter(|s| !s.is_empty()) {
+                record.source.css = text;
+            } else if let Some(text) = read("source/styles.css")?.filter(|s| !s.is_empty()) {
+                record.source.css = text;
             }
         }
         if record.compiled_html.is_empty() {
@@ -4355,12 +4372,18 @@ impl RemoteSparkVoiceStore {
         })?;
         fs::write(source_dir.join("index.html"), &record.source.html)
             .map_err(|err| format!("Failed to write spark index.html: {err}"))?;
+        fs::write(source_dir.join("style.css"), &record.source.css)
+            .map_err(|err| format!("Failed to write spark style.css: {err}"))?;
         fs::write(source_dir.join("styles.css"), &record.source.css)
             .map_err(|err| format!("Failed to write spark styles.css: {err}"))?;
         fs::write(source_dir.join("ui.js"), &record.source.ui_js)
             .map_err(|err| format!("Failed to write spark ui.js: {err}"))?;
         fs::write(source_dir.join("worker.js"), &record.source.worker_js)
             .map_err(|err| format!("Failed to write spark worker.js: {err}"))?;
+        if !record.compiled_html.is_empty() {
+            fs::write(dir.join("compiled.html"), &record.compiled_html)
+                .map_err(|err| format!("Failed to write spark compiled.html: {err}"))?;
+        }
         save_json_struct(&dir.join("spark.json"), record)?;
         save_json_struct(&dir.join("meta.json"), &record.to_meta_value())?;
 
@@ -9134,7 +9157,9 @@ fn register_spark_commands(router: &mut DaemonRouter, store: Arc<RemoteSparkVoic
                         if let Ok(html) = fs::read_to_string(src_dir.join("index.html")) {
                             record.source.html = html;
                         }
-                        if let Ok(css) = fs::read_to_string(src_dir.join("styles.css")) {
+                        if let Ok(css) = fs::read_to_string(src_dir.join("style.css"))
+                            .or_else(|_| fs::read_to_string(src_dir.join("styles.css")))
+                        {
                             record.source.css = css;
                         }
                         if let Ok(ui_js) = fs::read_to_string(src_dir.join("ui.js")) {
@@ -14451,5 +14476,68 @@ Host *
         assert!(compiled.contains("id=\"openbitfun-appearance-default\""));
         assert!(compiled.contains("id=\"flint-spark-ui\""));
         assert!(compiled.contains("openbitfun/request-appearance"));
+    }
+
+    #[test]
+    fn load_spark_record_prefers_newer_builtin_meta_and_reads_style_css() {
+        let (dir, store, _router, _bus) = setup_router("spark-load-newer-meta");
+        let spark_dir = store.sparks_root_dir().join("builtin-ppt-live");
+        let source_dir = spark_dir.join("source");
+        fs::create_dir_all(&source_dir).unwrap();
+
+        // Simulate a stale daemon-rpc spark.json left over from an older version (v262)
+        // alongside freshly seeded v264 meta.json + source/style.css + compiled.html.
+        fs::write(
+            spark_dir.join("spark.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "builtin-ppt-live",
+                "name": "PPT Live",
+                "version": 262,
+                "created_at": 1000,
+                "updated_at": 1000,
+                "source": {
+                    "html": "<div class=\"old-v1\"></div>",
+                    "css": "",
+                    "ui_js": "// old v1",
+                    "worker_js": ""
+                },
+                "compiled_html": "<html><body>old v1</body></html>"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            spark_dir.join("meta.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "builtin-ppt-live",
+                "name": "PPT Live",
+                "version": 264,
+                "created_at": 1000,
+                "updated_at": 2000
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(source_dir.join("index.html"), "<div id=\"root\"></div>").unwrap();
+        fs::write(source_dir.join("style.css"), ".ppt-studio-root { height: 100%; }").unwrap();
+        fs::write(source_dir.join("styles.css"), "").unwrap();
+        fs::write(source_dir.join("ui.js"), "// new v2").unwrap();
+        fs::write(source_dir.join("worker.js"), "").unwrap();
+        fs::write(
+            spark_dir.join("compiled.html"),
+            "<!DOCTYPE html><html><body><div id=\"root\"></div></body></html>",
+        )
+        .unwrap();
+
+        let loaded = store
+            .load_spark_record("builtin-ppt-live")
+            .expect("should load newer meta.json over stale spark.json");
+        assert_eq!(loaded.version, 264);
+        assert_eq!(loaded.source.html, "<div id=\"root\"></div>");
+        assert_eq!(loaded.source.css, ".ppt-studio-root { height: 100%; }");
+        assert_eq!(loaded.source.ui_js, "// new v2");
+        assert!(loaded.compiled_html.contains("id=\"root\""));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

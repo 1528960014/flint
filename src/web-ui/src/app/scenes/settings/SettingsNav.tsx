@@ -47,6 +47,7 @@ export interface SettingsSearchRow {
   targetLabel?: string;
   description: string;
   haystack: string;
+  keywords: readonly string[];
 }
 
 function translateString(t: SettingsT, key: string, fallback: string): string {
@@ -63,7 +64,7 @@ function resolvePhrases(i18n: I18nApi, phrases: readonly SettingsSearchPhrase[])
   return parts.join(' ');
 }
 
-function buildSettingsSearchIndex(t: SettingsT, i18n: I18nApi): SettingsSearchRow[] {
+export function buildSettingsSearchIndex(t: SettingsT, i18n: I18nApi): SettingsSearchRow[] {
   const categoryLabels = new Map(SETTINGS_CATEGORIES.map((category) => [
     category.id,
     translateString(t, category.labelKey, category.id),
@@ -87,6 +88,7 @@ function buildSettingsSearchIndex(t: SettingsT, i18n: I18nApi): SettingsSearchRo
         categoryLabel,
         pageLabel,
         description,
+        keywords: page.keywords,
         haystack: base.join(' ').toLowerCase(),
       },
       ...targets.map((target) => {
@@ -98,6 +100,7 @@ function buildSettingsSearchIndex(t: SettingsT, i18n: I18nApi): SettingsSearchRo
           pageLabel,
           targetLabel,
           description,
+          keywords: target.keywords,
           haystack: [
             targetLabel,
             target.id,
@@ -167,7 +170,37 @@ function highlightFirstMatch(text: string, query: string): React.ReactNode {
   );
 }
 
-const SettingsNav: React.FC = () => {
+export function findSettingsResults(index: SettingsSearchRow[], input: string): SettingsSearchRow[] {
+  const query = input.trim().toLowerCase();
+  if (!query) return [];
+  // Match Latin word starts (including after a hyphen), not e.g. Edge in knowledge.
+  const latin = /^[a-z0-9]/.test(query);
+  const matches = index.filter(row => {
+    let at = row.haystack.indexOf(query);
+    while (at !== -1) {
+      if (!latin || !at || !/[a-z0-9]/.test(row.haystack[at - 1])) return true;
+      at = row.haystack.indexOf(query, at + 1);
+    }
+    return false;
+  });
+  const matchedSections = new Set(matches.filter(row => row.targetLabel).map(row => row.destination.pageId));
+  const score = (row: SettingsSearchRow) => {
+    const label = (row.targetLabel || row.pageLabel).toLowerCase();
+    if (label === query) return 5;
+    if (row.keywords.some(keyword => keyword.toLowerCase() === query)) return row.targetLabel ? 4 : 3;
+    if (label.includes(query)) return 2;
+    return row.targetLabel ? 1 : 0;
+  };
+  return matches.filter(row => row.targetLabel || !matchedSections.has(row.destination.pageId))
+    .sort((a, b) => score(b) - score(a));
+}
+
+interface SettingsNavProps {
+  revealSearch?: () => void;
+  onNavigate?: () => void;
+}
+
+const SettingsNav: React.FC<SettingsNavProps> = ({ revealSearch, onNavigate }) => {
   const { t, i18n } = useTranslation('settings');
   const { t: tComponents } = useI18n('components');
   const activePageId = useSettingsStore((state) => state.activePageId);
@@ -207,12 +240,15 @@ const SettingsNav: React.FC = () => {
         .some(layer => !layer.contains(input));
       if (nestedModalLayer) return;
       event.preventDefault();
-      input.focus();
-      input.select();
+      if (revealSearch) revealSearch();
+      else {
+        input.focus();
+        input.select();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [revealSearch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -228,15 +264,7 @@ const SettingsNav: React.FC = () => {
   }, [draftQuery, setSearchQuery]);
 
   const searchIndex = useSettingsSearchIndex(t, i18n, hasSearched);
-  const results = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    if (!query) return [];
-    const matches = searchIndex.filter((row) => row.haystack.includes(query));
-    const matchedSections = new Set(matches
-      .filter((row) => row.targetLabel)
-      .map((row) => row.destination.pageId));
-    return matches.filter((row) => row.targetLabel || !matchedSections.has(row.destination.pageId));
-  }, [searchIndex, searchQuery]);
+  const results = useMemo(() => findSettingsResults(searchIndex, searchQuery), [searchIndex, searchQuery]);
   const isSearchMode = draftQuery.trim().length > 0;
   const dirtyPageIds = useMemo(() => new Set(
     draftResources.filter(resource => resource.dirty).map(resource => resource.pageId),
@@ -285,20 +313,21 @@ const SettingsNav: React.FC = () => {
       committed = true;
       window.clearTimeout(activationTimerRef.current);
       setPendingPageId(null);
+      onNavigate?.();
       openDestination(destination, motion);
       if (clear) clearSearch();
     };
     // Keep the current page during fast preparation; slow loads get a titled skeleton.
     activationTimerRef.current = window.setTimeout(commit, 180);
     void preloadSettingsPage(destination.pageId).then(commit, commit);
-  }, [clearSearch, openDestination]);
+  }, [clearSearch, onNavigate, openDestination]);
 
   const preload = useCallback((pageId: SettingsPageId) => {
     void preloadSettingsPage(pageId).catch(() => undefined);
   }, []);
 
   const handleSearchKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       if (draftQuery) {

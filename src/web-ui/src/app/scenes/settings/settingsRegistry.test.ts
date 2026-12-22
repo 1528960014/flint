@@ -32,8 +32,8 @@ describe('settings information architecture', () => {
     expect(SETTINGS_PAGE_MANIFESTS.filter(page => page.views?.length).map(page => page.id)).toEqual(['tools.external-agents']);
     expect(getSettingsPageManifest('tools.external-agents').views?.map(view => view.id)).toEqual(['local', 'accounts', 'ssh', 'json']);
     expect(getSettingsPageManifest('application.input').sections?.map(section => section.id)).toEqual(['message-sending', 'text-selection', 'shortcuts']);
-    expect(getSettingsPageManifest('ai.session').sections?.map(section => section.id)).toEqual(['session', 'btw']);
-    expect(getSettingsPageManifest('ai.memory').sections?.map(section => section.id)).toEqual(['memory', 'memory-workbench']);
+    expect(getSettingsPageManifest('ai.session').sections?.map(section => section.id)).toEqual(['session', 'compaction', 'btw']);
+    expect(getSettingsPageManifest('ai.memory').sections?.map(section => section.id)).toEqual(['memory', 'vector', 'memory-workbench']);
     expect(getSettingsPageManifest('tools.modules')).toBeDefined();
     expect(resolveSettingsDestination({ pageId: 'application.appearance', sectionId: 'sidebar-navigation' }))
       .toEqual({ pageId: 'application.appearance', sectionId: 'sidebar-navigation' });

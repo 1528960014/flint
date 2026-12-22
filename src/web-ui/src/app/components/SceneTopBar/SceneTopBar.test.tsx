@@ -36,14 +36,12 @@ vi.mock('../SceneBar/SceneBar', async () => {
     />,
   };
 });
-vi.mock('./SuperAgentShellCapsule', () => ({
-  default: () => <div role="dialog"><p>Delivery details</p></div>,
-}));
 vi.mock('./SceneChrome', () => ({
   SceneChromeHost: (props: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>
     <button><svg><path d="M0 0L1 1" /></svg>Scene action</button>
     <input aria-label="Scene search" />
     <div contentEditable suppressContentEditableWarning><span>Editable title</span></div>
+    <div role="dialog"><p>Delivery details</p></div>
   </div>,
 }));
 
@@ -94,6 +92,7 @@ describe('SceneTopBar', () => {
       expect(divider.nextElementSibling).toBe(controls);
       expect(controls.querySelector('button')).not.toBeNull();
       expect(trailing.querySelector('[data-openbitfun-part="sceneActions"]')).toBeNull();
+      expect(trailing.querySelector('[data-testid="sa-shell-capsule-wrap"]')).toBeNull();
       act(() => toolbar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
       expect(maximize).toHaveBeenCalledOnce();
       act(() => toolbar.querySelector('[data-openbitfun-part="sceneActions"] button')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));

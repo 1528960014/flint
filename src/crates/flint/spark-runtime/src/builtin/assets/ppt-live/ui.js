@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { translate as t } from './src/i18n.js';
 import { installOpenBitFunBackendAdapter } from './src/openbitfun-backend-adapter.js';
 import { App } from './src/app/App';
+import { selectOrderedSlides, useDeckStore } from './src/app/store';
 import {
   HOST_CONTRACT_EXPORTS,
   ensureDeckAgentSession,
@@ -35,6 +36,8 @@ export const pptLiveHostContract = {
   exportDeckByFormat,
   submitInstruction,
   registerHostBindings,
+  selectOrderedSlides,
+  useDeckStore,
   composerPlaceholder: () => ({
     title: t('title'),
     composer: { placeholder: t('bubblePlaceholder') },

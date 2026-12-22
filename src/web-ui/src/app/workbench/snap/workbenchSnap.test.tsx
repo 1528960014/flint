@@ -131,6 +131,7 @@ describe('workbenchSnapStore and sceneStore global-page coordination', () => {
     expect(isGlobalOverlaySceneId('settings')).toBe(true);
     expect(isGlobalOverlaySceneId('skills')).toBe(true);
     expect(isGlobalOverlaySceneId('super-agent')).toBe(true);
+    expect(isGlobalOverlaySceneId('collab-room')).toBe(true);
     expect(isGlobalOverlaySceneId('browser')).toBe(false);
     expect(isGlobalOverlaySceneId('terminal')).toBe(false);
     expect(isGlobalOverlaySceneId('git')).toBe(false);

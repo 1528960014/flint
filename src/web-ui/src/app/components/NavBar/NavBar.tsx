@@ -19,6 +19,7 @@ import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer
 import { createLogger } from '@/shared/utils/logger';
 import { isMacOSDesktopRuntime, startNativeWindowDragging, supportsNativeWindowDragging } from '@/infrastructure/runtime';
 import './NavBar.scss';
+import FlintBrandMark from '../../../shared/brand/FlintBrandMark';
 import { Icon, OverflowText, Tooltip } from '@openbitfun/ui';
 
 const log = createLogger('NavBar');
@@ -133,6 +134,9 @@ const NavBar: React.FC<NavBarProps> = ({
           data-openbitfun-component="nav-bar"
           data-openbitfun-part="brand"
         >
+          <span className="openbitfun-nav-bar__brand-mark" aria-hidden="true">
+            <FlintBrandMark size={18} variant="glyph" />
+          </span>
           <span className="openbitfun-nav-bar__brand-name">Flint</span>
         </span>
       )}

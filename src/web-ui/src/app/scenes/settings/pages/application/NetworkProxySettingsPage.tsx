@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Disclosure, Input, Switch } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import {
@@ -10,10 +10,13 @@ import {
 } from '@/infrastructure/config/components/common';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
 import type { ProxyConfig } from '@/infrastructure/config/types';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
+import type { SettingsPageProps } from '../../settingsTypes';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 
 const log = createLogger('NetworkProxySettingsPage');
@@ -59,7 +62,7 @@ function sameProxy(a: ProxyConfig, b: ProxyConfig): boolean {
   );
 }
 
-const NetworkProxySettingsPage: React.FC = () => {
+const NetworkProxySettingsPage = ({ sectionId, navigationRequestId }: Partial<SettingsPageProps>) => {
   const { t } = useTranslation('settings/models');
   const { t: tDefault } = useTranslation('settings/default-model');
   const { t: tSettings } = useTranslation('settings');
@@ -74,11 +77,19 @@ const NetworkProxySettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const [authOpen, setAuthOpen] = useState(sectionId === 'proxy-auth');
+  const authAnchor = useSettingsSectionAnchor('proxy-auth', authOpen && !loading && !loadFailed);
+  useEffect(() => {
+    if (sectionId === 'proxy-auth') setAuthOpen(true);
+  }, [navigationRequestId, sectionId]);
+
   const loadProxy = useCallback(async () => {
+    const scope = getActiveSurfaceScope();
     setLoading(true);
     setLoadFailed(false);
     try {
       const value = await configManager.getOptionalConfig<ProxyConfig>('ai.proxy');
+      if (!scope.isCurrent()) return;
       const next = normalizeProxy(value);
       setCommitted(next);
       setDraft(next);
@@ -102,8 +113,9 @@ const NetworkProxySettingsPage: React.FC = () => {
   const isInvalid = draft.enabled && (!trimmedUrl || isUrlMalformed);
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    if (isInvalid) return false;
+    if (saving || isInvalid) return false;
     if (!isDirty) return true;
+    const scope = getActiveSurfaceScope();
     setSaving(true);
     setSaveError(null);
     const payload: ProxyConfig = {
@@ -114,29 +126,33 @@ const NetworkProxySettingsPage: React.FC = () => {
     };
     try {
       await configManager.setConfig('ai.proxy', payload);
+      if (!scope.isCurrent()) return false;
       const saved = normalizeProxy(payload);
       setCommitted(saved);
-      setDraft(saved);
+      // Confirm only the submitted snapshot. A newer edit still belongs to the user.
+      setDraft(current => current === draft ? saved : current);
       notification.success(t('proxy.saveSuccess'));
       return true;
     } catch (error) {
+      if (!scope.isCurrent()) return false;
       const msg = error instanceof Error ? error.message : t('messages.saveFailed');
       log.error('Failed to save proxy settings', error);
       setSaveError(msg);
       return false;
     } finally {
-      setSaving(false);
+      if (scope.isCurrent()) setSaving(false);
     }
-  }, [draft, isDirty, isInvalid, notification, t]);
+  }, [draft, isDirty, isInvalid, notification, saving, t]);
 
   useSettingsDraft({
     id: 'application.network.proxy',
     pageId: 'application.network',
     label: tDefault('sections.proxy'),
-    dirty: isDirty,
+    dirty: isDirty || saving,
     saving,
     save: handleSave,
     discard: () => {
+      if (saving) return;
       setDraft(committed);
       setSaveError(null);
     },
@@ -199,14 +215,17 @@ const NetworkProxySettingsPage: React.FC = () => {
               />
             </ConfigPageRow>
 
-            <Disclosure summary={tSettings('networkProxy.authDisclosure', { defaultValue: '高级：代理认证凭据（仅企业内网代理需要）' })}>
+            <Disclosure id={authAnchor} open={authOpen} onOpenChange={setAuthOpen} summary={tSettings('networkProxy.authDisclosure', { defaultValue: '高级：代理认证凭据（仅企业内网代理需要）' })}>
               <ConfigPageRow label={t('proxy.username')} align="center">
                 <Input
                   size="sm"
                   value={draft.username ?? ''}
                   placeholder={t('proxy.usernamePlaceholder')}
                   disabled={!draft.enabled}
-                  onChange={(event) => setDraft((prev) => ({ ...prev, username: event.target.value }))}
+                  onChange={(event) => {
+                    setSaveError(null);
+                    setDraft((prev) => ({ ...prev, username: event.target.value }));
+                  }}
                 />
               </ConfigPageRow>
               <ConfigPageRow label={t('proxy.password')} align="center">
@@ -216,7 +235,10 @@ const NetworkProxySettingsPage: React.FC = () => {
                   value={draft.password ?? ''}
                   placeholder={t('proxy.passwordPlaceholder')}
                   disabled={!draft.enabled}
-                  onChange={(event) => setDraft((prev) => ({ ...prev, password: event.target.value }))}
+                  onChange={(event) => {
+                    setSaveError(null);
+                    setDraft((prev) => ({ ...prev, password: event.target.value }));
+                  }}
                 />
               </ConfigPageRow>
             </Disclosure>
@@ -226,7 +248,7 @@ const NetworkProxySettingsPage: React.FC = () => {
               statusMessage={saveError ?? undefined}
               saving={saving}
               saveDisabled={isInvalid || !isDirty}
-              discardDisabled={!isDirty}
+              discardDisabled={saving || !isDirty}
               saveLabel={t('proxy.save')}
               onSave={() => void handleSave()}
               onDiscard={() => {

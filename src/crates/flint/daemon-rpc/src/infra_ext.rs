@@ -2173,8 +2173,21 @@ impl AppUpdateRuntimeState {
     }
 }
 
-async fn publisher_digest(client: &reqwest::Client, release: &RemoteReleaseInfoDto) -> Result<String,String> {
-    publisher_digest_with_mirror(client, release, None).await
+async fn refetch_staged_publisher_digest_with_mirror(
+    api_base: &str,
+    repo: &str,
+    version: &str,
+    tag: &str,
+    asset_name: &str,
+    portable: bool,
+    mirror_base: Option<&str>,
+) -> Result<String, String> {
+    let release = fetch_github_release_for_tag(api_base, repo, version, Some(tag), portable)
+        .await?
+        .filter(|r| r.asset_name == asset_name)
+        .ok_or_else(|| "Publisher package unavailable".to_string())?;
+    let client = build_updater_http_client(version, Some(Duration::from_secs(12)))?;
+    publisher_digest_with_mirror(&client, &release, mirror_base).await
 }
 
 async fn publisher_digest_with_mirror(
@@ -10328,12 +10341,17 @@ fn register_config_system_preview_control_commands(
                 if !cached {
                     // After daemon restart the manifest on disk is not a trust anchor.
                     let tag = staged["releaseTag"].as_str().ok_or("Missing staged release tag")?;
-                    let digest = async {
-                        let release = fetch_github_release_for_tag(&api_base, &repo, &version, Some(tag), portable).await?
-                            .filter(|r| r.asset_name == name).ok_or("Publisher package unavailable")?;
-                        let client = build_updater_http_client(&version, Some(Duration::from_secs(12)))?;
-                        publisher_digest(&client, &release).await
-                    }.await;
+                    let mirror_base = resolve_update_mirror_base(&api_base, &repo);
+                    let digest = refetch_staged_publisher_digest_with_mirror(
+                        &api_base,
+                        &repo,
+                        &version,
+                        tag,
+                        name,
+                        portable,
+                        mirror_base.as_deref(),
+                    )
+                    .await;
                     let Ok(sha) = digest else {
                         // A persisted verification bit or a network failure is
                         // not authorization. Offer the publisher page, not a path.
@@ -14485,6 +14503,104 @@ mod tests {
         assert_eq!(staged["binaryBytes"].as_u64(), Some(payload.len() as u64));
         store.shutdown_all().await;
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn apply_restart_recheck_falls_back_to_mirror_checksums_when_github_fails() {
+        let tag = "v1.2.0-preview.20261223-1";
+        let asset_name = if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "Flint-1.2.0-mac-arm64.dmg"
+            } else {
+                "Flint-1.2.0-mac-x64.dmg"
+            }
+        } else if cfg!(target_os = "linux") {
+            if cfg!(target_arch = "aarch64") {
+                "Flint-Electron-linux-arm64-20261223-1.AppImage"
+            } else {
+                "Flint-Electron-linux-x64-20261223-1.AppImage"
+            }
+        } else {
+            "Flint-Electron-win-x64-20261223-1-setup.exe"
+        };
+        let expected_sha = "b".repeat(64);
+        let sums_body = format!("{expected_sha}  {asset_name}\n");
+        let checksum_file = if cfg!(target_os = "macos") {
+            "Flint-macOS-SHA256SUMS.txt"
+        } else {
+            "SHA256SUMS.txt"
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let releases_payload = serde_json::json!([
+            {
+                "tag_name": tag,
+                "name": format!("Flint {tag}"),
+                "body": "",
+                "html_url": format!("https://github.com/{DEFAULT_APP_UPDATE_REPO}/releases/tag/{tag}"),
+                "prerelease": true,
+                "draft": false,
+                "assets": [
+                    {
+                        "name": asset_name,
+                        "size": 1024,
+                        "browser_download_url": format!("{base_url}/gh/{tag}/{asset_name}")
+                    },
+                    {
+                        "name": checksum_file,
+                        "size": sums_body.len(),
+                        "browser_download_url": format!("{base_url}/gh/{tag}/{checksum_file}")
+                    }
+                ]
+            }
+        ]);
+
+        let app = axum::Router::new()
+            .route(
+                &format!("/repos/{DEFAULT_APP_UPDATE_REPO}/releases"),
+                axum::routing::get({
+                    let releases_payload = releases_payload.clone();
+                    move || {
+                        let releases_payload = releases_payload.clone();
+                        async move { axum::Json(releases_payload) }
+                    }
+                }),
+            )
+            .route(
+                &format!("/gh/{tag}/{checksum_file}"),
+                axum::routing::get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            )
+            .route(
+                &format!("/dl/{tag}/{checksum_file}"),
+                axum::routing::get({
+                    let sums_body = sums_body.clone();
+                    move || {
+                        let sums_body = sums_body.clone();
+                        async move { sums_body }
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mirror_base = format!("{base_url}/dl");
+        let digest = refetch_staged_publisher_digest_with_mirror(
+            &base_url,
+            DEFAULT_APP_UPDATE_REPO,
+            "1.2.0",
+            tag,
+            asset_name,
+            false,
+            Some(&mirror_base),
+        )
+        .await
+        .expect("restart recheck should fall back to mirror checksums when GitHub returns 502");
+        server.abort();
+
+        assert_eq!(digest, expected_sha);
     }
 
     #[test]

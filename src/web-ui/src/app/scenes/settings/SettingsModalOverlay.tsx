@@ -1,9 +1,10 @@
-import React, { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronLeft, Menu, X } from 'lucide-react';
 import { OverlayLayer } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getSettingsDraftSnapshot } from '@/infrastructure/config/settingsDraftRegistry';
+import { settingsCopy } from './pages/shared/settingsCopy';
 import SettingsNav from './SettingsNav';
 import SettingsScene from './SettingsScene';
 import { preloadSettingsShell } from './settingsRegistry';
@@ -35,9 +36,37 @@ function isEscapeConsumedByInnerControl(event: KeyboardEvent): boolean {
 }
 
 const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onClose }) => {
-  const { t } = useTranslation('settings');
+  const { t, i18n } = useTranslation('settings');
   const { t: tCommon } = useI18n('common');
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const directoryRef = useRef<HTMLButtonElement>(null);
+  const [directory, setDirectory] = useState(false);
+  const focusSearch = useCallback(() => {
+    const search = surfaceRef.current?.querySelector<HTMLInputElement>('.openbitfun-settings-modal__sidebar input');
+    search?.focus();
+    search?.select();
+  }, []);
+  const showDirectory = useCallback(() => {
+    if (!directory && window.matchMedia?.('(max-width: 760px)').matches) setDirectory(true);
+    else focusSearch();
+  }, [directory, focusSearch]);
+  // Focus after the directory is visible, without queuing a frame that could
+  // steal focus back after a quick Escape or a section navigation.
+  useLayoutEffect(() => {
+    if (isOpen && directory) focusSearch();
+  }, [directory, focusSearch, isOpen]);
+  const showDetail = useCallback(() => {
+    if (!directory) return;
+    setDirectory(false);
+    directoryRef.current?.focus();
+  }, [directory]);
+  useEffect(() => {
+    if (!isOpen) setDirectory(false);
+    const narrow = window.matchMedia?.('(max-width: 760px)');
+    const reset = () => setDirectory(false);
+    narrow?.addEventListener?.('change', reset);
+    return () => narrow?.removeEventListener?.('change', reset);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -50,16 +79,24 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
 
     const guardConsumedEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (isEscapeConsumedByInnerControl(event)) event.preventDefault();
+      const target = event.target;
+      if (directory && target instanceof HTMLInputElement && !target.value && !event.isComposing
+        && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+        && target.closest('.openbitfun-settings-modal__sidebar') && !getSettingsDraftSnapshot().pendingNavigation) {
+        event.preventDefault();
+        event.stopPropagation();
+        showDetail();
+      } else if (isEscapeConsumedByInnerControl(event)) event.preventDefault();
     };
 
     window.addEventListener('keydown', guardConsumedEscape, true);
     return () => window.removeEventListener('keydown', guardConsumedEscape, true);
-  }, [isOpen]);
+  }, [directory, isOpen, showDetail]);
 
   const handleDismiss = () => {
     if (getSettingsDraftSnapshot().pendingNavigation !== null) return;
-    onClose();
+    if (directory) showDetail();
+    else onClose();
   };
 
   if (!isOpen) return null;
@@ -94,17 +131,19 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
         role="dialog"
         aria-modal="true"
         aria-label={t('shared:features.settings')}
+        data-directory={directory}
         data-testid="settings-modal-dialog"
         data-openbitfun-scene="settings"
         data-openbitfun-part="modalSurface"
       >
         <div
           className="openbitfun-settings-modal__sidebar"
+          id="settings-modal-sidebar"
           data-testid="settings-modal-sidebar"
           data-openbitfun-scene="settings"
           data-openbitfun-part="modalSidebar"
         >
-          <SettingsNav />
+          <SettingsNav revealSearch={showDirectory} onNavigate={showDetail} />
         </div>
         <div
           className="openbitfun-settings-modal__body"
@@ -114,12 +153,24 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
         >
           <button
             type="button"
+            ref={directoryRef}
+            className="openbitfun-settings-modal__directory"
+            aria-expanded={directory}
+            aria-controls="settings-modal-sidebar"
+            onClick={directory ? showDetail : showDirectory}
+          >
+            {directory ? <ChevronLeft size={16} /> : <Menu size={16} />}
+            {directory ? settingsCopy(i18n?.language, 'Back', '返回', '返回')
+              : settingsCopy(i18n?.language, 'All settings', '设置目录', '設定目錄')}
+          </button>
+          <button
+            type="button"
             className="openbitfun-settings-modal__close"
             data-testid="settings-modal-close"
             data-openbitfun-scene="settings"
             data-openbitfun-part="modalClose"
             aria-label={tCommon('actions.close')}
-            onClick={handleDismiss}
+            onClick={() => { if (!getSettingsDraftSnapshot().pendingNavigation) onClose(); }}
           >
             <kbd className="openbitfun-settings-modal__close-hint" aria-hidden="true">Esc</kbd>
             <span className="openbitfun-settings-modal__close-icon" aria-hidden="true">

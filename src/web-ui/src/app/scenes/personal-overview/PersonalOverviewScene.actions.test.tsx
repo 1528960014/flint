@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -354,7 +356,7 @@ afterEach(() => {
 });
 
 describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
-  it('renders hairline filter rail, assistants with stableKey, Smartisan VU meter, LED bank, and 3-mode trend chart', async () => {
+  it('renders hairline filter rail, assistants with stableKey, Smartisan VU meter, LED bank, silk spline trend chart, and hover-only model tooltips', async () => {
     await render();
     expect(container.querySelector('[data-testid="flint-home-root"]')?.getAttribute('data-home-mode')).toBe('dark');
     expect(container.querySelector('[data-testid="flint-home-total-tokens"]')?.textContent).toContain('1.20亿');
@@ -367,22 +369,24 @@ describe('PersonalOverviewScene VibeBar Bento dashboard', () => {
     expect(container.querySelector('[data-testid="flint-home-led-bank"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spline');
 
-    // Switch trend chart style across all 3 modes and verify localStorage persistence
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-spectrum"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spectrum');
-    expect(window.localStorage.getItem('flint.home.trendChartStyle')).toBe('spectrum');
+    // Only silk spline chart is rendered — no multi-mode style picker
+    expect(container.querySelector('.vb-style-picker')).toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-chart-style-spline"]')).toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-chart-style-spectrum"]')).toBeNull();
+    expect(container.querySelector('[data-testid="flint-home-chart-style-pin"]')).toBeNull();
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-pin"]')?.click();
+    // Model row tooltips opt out of global motion.scss popup-enter forwards fill so they stay hidden at rest
+    const rowTips = container.querySelectorAll('.vb-row-tip[role="tooltip"]');
+    expect(rowTips.length).toBeGreaterThan(0);
+    rowTips.forEach((tip) => {
+      expect(tip.getAttribute('data-motion')).toBe('presence');
     });
-    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('pin');
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="flint-home-chart-style-spline"]')?.click();
-    });
-    expect(container.querySelector('[data-testid="flint-home-chart-stage"]')?.getAttribute('data-chart-style')).toBe('spline');
+    // Guard against CSS regressions: low-specificity button reset & non-animated hidden row tooltips
+    const scss = fs.readFileSync(path.resolve(__dirname, 'home/VibeBarHome.scss'), 'utf8');
+    expect(scss).toContain(':where(.vb-home) button {');
+    expect(scss).not.toMatch(/^\.vb-home button\s*\{/m);
+    expect(scss).toMatch(/\.vb-row-tip\s*\{[\s\S]*?visibility:\s*hidden;[\s\S]*?animation:\s*none;/);
 
     // Clicking VU meter bezel triggers calibration + quota refresh
     await act(async () => {

@@ -90,8 +90,10 @@ const {
   DISPLAY_FRAME_INTERVAL_MIN_MS,
   desktopDaemonArgs,
   applyStartupCloseBehavior,
+  armUpdateWaiterBeforeQuit,
   attachMainWindowReveal,
   createQuitLifecycle,
+  formatWindowsUpdateHandoffErrorDialog,
   handleDesktopHtmlPreview,
   handleHostEventSideEffects,
   minimizeMainWindowToTray,
@@ -1626,4 +1628,71 @@ test('a hung or crashed renderer cannot hold quit hostage: bounded retry then de
   lifecycle3.onUnloadVeto({ preventDefault: mock.fn() }, () => false);
   t.mock.timers.tick(stageMs * 10);
   assert.deepEqual(stages3, []);
+});
+
+test('armUpdateWaiterBeforeQuit aborts loudly on failure and deduplicates concurrent triggers', async () => {
+  // 1) Failure must NOT quit the app; it shows an error dialog, resets in-flight state, and broadcasts abort.
+  let inFlight = false;
+  let armedPid: number | null = null;
+  let quitCalls = 0;
+  const abortedReasons: string[] = [];
+  const dialogErrors: string[] = [];
+
+  const failedOk = await armUpdateWaiterBeforeQuit({
+    isInFlight: () => inFlight,
+    setInFlight: active => { inFlight = active; },
+    setArmedWaiterPid: pid => { armedPid = pid; },
+    armWaiter: async () => { throw new Error('receipt timeout'); },
+    requestQuit: () => { quitCalls += 1; },
+    showErrorDialog: async err => { dialogErrors.push(err instanceof Error ? err.message : String(err)); },
+    broadcastAborted: reason => { abortedReasons.push(reason); },
+  });
+  assert.equal(failedOk, false);
+  assert.equal(inFlight, false, 'in-flight flag must reset after failure so user can retry');
+  assert.equal(armedPid, null);
+  assert.equal(quitCalls, 0, 'handoff failure must not silently quit the app');
+  assert.deepEqual(dialogErrors, ['receipt timeout']);
+  assert.deepEqual(abortedReasons, ['handoff-failed']);
+
+  // 2) Success arms PID and requests quit; duplicate calls while in-flight are ignored.
+  let armCalls = 0;
+  const okFirst = await armUpdateWaiterBeforeQuit({
+    isInFlight: () => inFlight,
+    setInFlight: active => { inFlight = active; },
+    setArmedWaiterPid: pid => { armedPid = pid; },
+    armWaiter: async () => {
+      armCalls += 1;
+      return 4242;
+    },
+    requestQuit: () => { quitCalls += 1; },
+    showErrorDialog: async () => { throw new Error('should not show dialog on success'); },
+    broadcastAborted: reason => { abortedReasons.push(reason); },
+  });
+  assert.equal(okFirst, true);
+  assert.equal(inFlight, true);
+  assert.equal(armedPid, 4242);
+  assert.equal(quitCalls, 1);
+
+  const okDuplicate = await armUpdateWaiterBeforeQuit({
+    isInFlight: () => inFlight,
+    setInFlight: active => { inFlight = active; },
+    setArmedWaiterPid: pid => { armedPid = pid; },
+    armWaiter: async () => {
+      armCalls += 1;
+      return 9999;
+    },
+    requestQuit: () => { quitCalls += 1; },
+    showErrorDialog: async () => {},
+    broadcastAborted: reason => { abortedReasons.push(reason); },
+  });
+  assert.equal(okDuplicate, false);
+  assert.equal(armCalls, 1, 'duplicate update trigger must not spawn a second waiter');
+  assert.equal(armedPid, 4242);
+  assert.equal(quitCalls, 1);
+
+  // 3) Localized error dialog copy preserves diagnostic details and log path.
+  const zhCopy = formatWindowsUpdateHandoffErrorDialog(new Error('boom'), 'C:\\logs\\update-handoff.log', 'zh-CN');
+  assert.ok(zhCopy.detail.includes('boom') && zhCopy.detail.includes('C:\\logs\\update-handoff.log'));
+  const enCopy = formatWindowsUpdateHandoffErrorDialog('boom-en', 'C:\\logs\\update-handoff.log', 'en-US');
+  assert.ok(enCopy.detail.includes('boom-en') && enCopy.detail.includes('C:\\logs\\update-handoff.log'));
 });

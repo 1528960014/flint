@@ -551,17 +551,31 @@ export function resolveRendererDistIndexPath(uiTrack: UiTrack = 'legacy'): strin
   if (cached) {
     return cached;
   }
+  const devFallback =
+    uiTrack === 'next'
+      ? path.resolve(__dirname, '..', '..', 'web-ui-next', 'dist', 'index.html')
+      : path.resolve(__dirname, '..', '..', '..', '..', 'dist', 'index.html');
   const candidates =
     uiTrack === 'next'
       ? [
           ...(process.resourcesPath
-            ? [path.join(process.resourcesPath, 'web-ui-next', 'dist', 'index.html')]
+            ? [
+                path.join(process.resourcesPath, 'app.asar', 'web-ui-next', 'dist', 'index.html'),
+                path.join(process.resourcesPath, 'web-ui-next', 'dist', 'index.html'),
+              ]
             : []),
+          path.resolve(__dirname, '..', 'web-ui-next', 'dist', 'index.html'),
           path.resolve(__dirname, '..', '..', '..', 'web-ui-next', 'dist', 'index.html'),
           path.resolve(__dirname, '..', '..', 'web-ui-next', 'dist', 'index.html'),
         ]
       : [
-          path.join(process.resourcesPath ?? '', 'web-ui', 'dist', 'index.html'),
+          ...(process.resourcesPath
+            ? [
+                path.join(process.resourcesPath, 'app.asar', 'web-ui', 'dist', 'index.html'),
+                path.join(process.resourcesPath, 'web-ui', 'dist', 'index.html'),
+              ]
+            : []),
+          path.resolve(__dirname, '..', 'web-ui', 'dist', 'index.html'),
           path.resolve(__dirname, '..', '..', '..', '..', 'dist', 'index.html'),
           path.resolve(__dirname, '..', '..', '..', 'web-ui', 'dist', 'index.html'),
           path.resolve(__dirname, '..', '..', 'web-ui', 'dist', 'index.html'),
@@ -572,9 +586,8 @@ export function resolveRendererDistIndexPath(uiTrack: UiTrack = 'legacy'): strin
       return candidate;
     }
   }
-  const fallback = uiTrack === 'next' ? candidates[candidates.length - 1] : candidates[1];
-  cachedDistIndexPaths.set(uiTrack, fallback);
-  return fallback;
+  cachedDistIndexPaths.set(uiTrack, devFallback);
+  return devFallback;
 }
 
 export function registerFlintAppSchemePrivileges(): void {
@@ -645,6 +658,83 @@ export function sameLocalFileIdentity(
   return lstatInfo.dev === openedInfo.dev;
 }
 
+/**
+ * 识别路径中是否包含 `.asar` 归档段，拆分出归档本体路径与归档内相对路径（POSIX 斜杠）。
+ * 用于将 Electron 打包态的 ASAR 虚拟只读资源与普通磁盘目录分流处理。
+ */
+export function splitAsarArchivePath(
+  targetPath: string,
+  pathMod: typeof path.win32 | typeof path.posix = path,
+): { archivePath: string; innerPath: string } | null {
+  const resolved = pathMod.resolve(targetPath);
+  const parsed = pathMod.parse(resolved);
+  const tail = resolved.slice(parsed.root.length);
+  if (!tail) return null;
+  const parts = tail.split(pathMod.sep).filter(Boolean);
+  const asarIndex = parts.findIndex(seg => seg.length > 5 && seg.toLowerCase().endsWith('.asar'));
+  if (asarIndex < 0) return null;
+  const archivePath = pathMod.join(parsed.root, ...parts.slice(0, asarIndex + 1));
+  const innerPath = parts.slice(asarIndex + 1).join('/');
+  return { archivePath, innerPath };
+}
+
+async function readAsarLocalResource(
+  root: string,
+  rootAsar: { archivePath: string; innerPath: string },
+  relativePath: string,
+  metadataOnly: boolean,
+): Promise<Buffer<ArrayBuffer> | null> {
+  const candidate = resolveSafeChildPath(root, relativePath);
+  if (!candidate) {
+    throw new UnsafeLocalResource();
+  }
+  const candidateAsar = splitAsarArchivePath(candidate);
+  const normArchive = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (
+    !candidateAsar ||
+    normArchive(candidateAsar.archivePath) !== normArchive(rootAsar.archivePath)
+  ) {
+    throw new UnsafeLocalResource();
+  }
+  const expectedPrefix = rootAsar.innerPath ? `${rootAsar.innerPath}/` : '';
+  if (
+    expectedPrefix &&
+    normArchive(candidateAsar.innerPath) !== normArchive(rootAsar.innerPath) &&
+    !normArchive(candidateAsar.innerPath).startsWith(normArchive(expectedPrefix))
+  ) {
+    throw new UnsafeLocalResource();
+  }
+
+  try {
+    // 校验 `.asar` 归档所在的真实磁盘父目录（位于 ASAR 外部），并拒绝符号链接归档。
+    const archiveParent = path.dirname(rootAsar.archivePath);
+    const realParent = await fsPromises.realpath(archiveParent);
+    const expectedArchive = path.join(realParent, path.basename(rootAsar.archivePath));
+    const archiveStat = await fsPromises.lstat(expectedArchive);
+    if (archiveStat.isSymbolicLink()) {
+      throw new UnsafeLocalResource();
+    }
+
+    const targetPath = candidateAsar.innerPath
+      ? path.join(expectedArchive, ...candidateAsar.innerPath.split('/'))
+      : expectedArchive;
+    const stat = await fsPromises.stat(targetPath);
+    if (!stat.isFile()) {
+      return null;
+    }
+    if (metadataOnly) {
+      return Buffer.alloc(0);
+    }
+    return (await fsPromises.readFile(targetPath)) as Buffer<ArrayBuffer>;
+  } catch (error) {
+    if (error instanceof UnsafeLocalResource) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP' || code === 'ENOTDIR') throw new UnsafeLocalResource();
+    throw error;
+  }
+}
+
 async function readLocalResource(
   rootDir: string,
   relativePath: string,
@@ -656,6 +746,14 @@ async function readLocalResource(
     !part || part === '.' || (process.platform === 'win32' &&
       (/[.: ]$|[:<>|?*"]/u.test(part) || /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))))) {
     throw new UnsafeLocalResource();
+  }
+
+  // Electron 打包态的 `.asar` 虚拟路径不支持 `open(O_NOFOLLOW)` 与底层 `handle.stat()`，
+  // 改走严格限定在同归档与同子前缀内的只读 `stat + readFile` 路径；
+  // 普通磁盘目录（开发态、workbench revisions、Spark 目录）继续走原有严格 TOCTOU 校验。
+  const rootAsar = splitAsarArchivePath(root);
+  if (rootAsar) {
+    return readAsarLocalResource(root, rootAsar, relativePath, metadataOnly);
   }
 
   try {

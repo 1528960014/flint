@@ -10,10 +10,12 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
+  FLINT_GUARD_EXIT_CODE,
   armInstallerWaiter,
   armPortableReplaceWaiter,
   buildNsisInteractiveFallbackArgs,
   buildNsisSilentUpdateArgs,
+  buildWindowsUpdateMutexName,
   normalizeNsisDirArg,
   resolveWritableMacOsAppBundle,
   resolveWritablePortableExecutable,
@@ -35,6 +37,17 @@ test('NSIS argument builders format silent auto-update and interactive fallback 
     '--updated /D=D:\\Apps\\Flint',
   );
   assert.equal(buildNsisInteractiveFallbackArgs(undefined), '--updated');
+
+  assert.equal(FLINT_GUARD_EXIT_CODE, 101);
+  assert.equal(
+    buildWindowsUpdateMutexName('C:\\Program Files\\Flint\\'),
+    buildWindowsUpdateMutexName('c:\\program files\\flint'),
+  );
+  assert.notEqual(
+    buildWindowsUpdateMutexName('C:\\Program Files\\Flint'),
+    buildWindowsUpdateMutexName('D:\\Apps\\Flint'),
+  );
+  assert.equal(buildWindowsUpdateMutexName(null), 'Local\\FlintUpdateHandoff-default');
 });
 
 test('platform target resolvers guard writable portable and macOS app bundle paths', () => {
@@ -101,7 +114,7 @@ test('platform target resolvers guard writable portable and macOS app bundle pat
 // Exercise the real PowerShell/FileShare/ProcessStartInfo boundary. The target
 // is a temporary receipt writer, never a downloaded package or an installer.
 test('Windows waiter runs silent installer after exit, verifies args, relaunches app, falls back on failure, and rejects changed digest',
-  { skip: process.platform !== 'win32', timeout: 45_000 }, async t => {
+  { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flint update waiter '));
     t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     const installDir = path.join(root, 'Install Dir');
@@ -126,7 +139,15 @@ class InstallerFixture {
     string line = mode + "|" + string.Join(" ", args) + Environment.NewLine;
     File.AppendAllText(file + ".receipt", line);
     if (File.Exists(file + ".fail-silent") && Array.IndexOf(args, "/S") >= 0) {
-      return 7;
+      int code = 7;
+      int.TryParse(File.ReadAllText(file + ".fail-silent").Trim(), out code);
+      return code == 0 ? 7 : code;
+    }
+    if (File.Exists(file + ".hold-ms")) {
+      int holdMs = 0;
+      if (int.TryParse(File.ReadAllText(file + ".hold-ms").Trim(), out holdMs) && holdMs > 0) {
+        System.Threading.Thread.Sleep(holdMs);
+      }
     }
     return 0;
   }
@@ -156,11 +177,15 @@ class AppFixture {
         installDir: process.argv[4],
         appExePath: process.argv[5],
         logPath: process.argv[6],
+        relaunchCheckTimeoutSec: 2,
       });
       console.log(pid);
       process.stdin.resume();
     `;
     const logPath = path.join(root, 'handoff.log');
+    const nsisLogPath = path.join(root, 'nsis-update.log');
+    const guardFlagPath = path.join(root, 'nsis-guard-abort.flag');
+    const armStartedAt = Date.now();
     const parent = spawn(
       process.execPath,
       [
@@ -177,6 +202,8 @@ class AppFixture {
     const lines = createInterface({ input: parent.stdout! });
     const armed = await lines[Symbol.asyncIterator]().next();
     assert.match(armed.value ?? '', /^[1-9]\d*$/);
+    // 确认断 stdio + 临时 .ps1 彻底消除 15s 死锁（应在 8s 内返回回执）。
+    assert.ok(Date.now() - armStartedAt < 8_000, 'armInstallerWaiter must not stall on stdio pipe');
     await assert.rejects(fs.access(installerExe + '.receipt'), { code: 'ENOENT' });
     parent.stdin!.end();
     assert.equal((await exited)[0], 0);
@@ -190,16 +217,24 @@ class AppFixture {
     assert.ok(receipt.includes(installDir), `expected installDir in args: ${receipt}`);
 
     let launched = '';
-    for (let i = 0; i < 180 && !launched; ++i) {
+    for (let i = 0; i < 240 && !launched; ++i) {
       launched = await fs.readFile(appExe + '.launched', 'utf8').catch(() => '');
       if (!launched) await delay(50);
     }
     assert.equal(launched.trim(), '--updated');
 
-    // 2) Failure fallback: when silent install exits non-zero, waiter retries interactive installer (--updated /D=...)
+    // 2) Exit code 2 (NSIS uninstallFailed) must NOT be misclassified as guard abort:
+    //    it must log NSIS log tail and fall back to interactive installer (--updated /D=...).
     await fs.unlink(installerExe + '.receipt');
-    await fs.writeFile(installerExe + '.fail-silent', '1');
-    await armInstallerWaiter(installerExe, hash, pid, { installDir, logPath });
+    await fs.writeFile(nsisLogPath, 'uninstaller: file_busy path=C:\\Fake\\flashgrep.exe\r\n');
+    await fs.writeFile(installerExe + '.fail-silent', '2');
+    await armInstallerWaiter(installerExe, hash, pid, {
+      installDir,
+      logPath,
+      nsisLogPath,
+      guardFlagPath,
+      relaunchCheckTimeoutSec: 2,
+    });
     let fallbackReceipt = '';
     for (let i = 0; i < 160; ++i) {
       fallbackReceipt = await fs.readFile(installerExe + '.receipt', 'utf8').catch(() => '');
@@ -208,25 +243,97 @@ class AppFixture {
       await delay(50);
     }
     const fallbackLines = fallbackReceipt.trim().split(/\r?\n/).filter(Boolean);
-    assert.equal(fallbackLines.length, 2, `expected silent + fallback invocations, got: ${fallbackReceipt}`);
+    assert.equal(fallbackLines.length, 2, `expected silent + fallback invocations on exit 2, got: ${fallbackReceipt}`);
     assert.match(fallbackLines[0], /^after exit\|\/S --updated --force-run \/D=/);
     assert.match(fallbackLines[1], /^after exit\|--updated \/D=/);
+    const logAfterExit2 = await fs.readFile(logPath, 'utf8');
+    assert.ok(logAfterExit2.includes('file_busy path=C:\\Fake\\flashgrep.exe'), 'NSIS log tail should be captured');
 
-    // 3) Digest mismatch must be refused without launching installer
+    // 3) Dedicated guard exit code 101 aborts cleanly without interactive fallback and relaunches existing app.
     await fs.unlink(installerExe + '.receipt');
-    await fs.unlink(installerExe + '.fail-silent');
-    const refused = await armInstallerWaiter(installerExe, '0'.repeat(64), pid, { logPath });
-    const running = () => {
+    await fs.unlink(appExe + '.launched').catch(() => {});
+    await fs.writeFile(installerExe + '.fail-silent', String(FLINT_GUARD_EXIT_CODE));
+    const guardWaiterPid = await armInstallerWaiter(installerExe, hash, pid, {
+      installDir,
+      appExePath: appExe,
+      logPath,
+      nsisLogPath,
+      guardFlagPath,
+      relaunchCheckTimeoutSec: 2,
+    });
+    const isAlive = (targetPid: number) => {
       try {
-        process.kill(refused, 0);
+        process.kill(targetPid, 0);
         return true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
         return false;
       }
     };
-    for (let i = 0; i < 100 && running(); ++i) await delay(50);
-    assert.equal(running(), false, 'mismatch decision did not settle');
+    for (let i = 0; i < 160 && isAlive(guardWaiterPid); ++i) await delay(50);
+    const guardReceiptLines = (await fs.readFile(installerExe + '.receipt', 'utf8')).trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(guardReceiptLines.length, 1, 'guard abort must not fall back to interactive installer');
+    const relaunchedAfterGuard = await fs.readFile(appExe + '.launched', 'utf8');
+    assert.equal(relaunchedAfterGuard.trim(), '--updated');
+
+    // 4) Named mutex prevents overlapping waiters from launching duplicate installers.
+    await fs.unlink(installerExe + '.receipt');
+    await fs.unlink(installerExe + '.fail-silent');
+    await fs.writeFile(installerExe + '.hold-ms', '2500');
+    const firstMutexWaiter = await armInstallerWaiter(installerExe, hash, pid, {
+      installDir,
+      logPath,
+      nsisLogPath,
+      guardFlagPath,
+      relaunchCheckTimeoutSec: 1,
+    });
+    await delay(400);
+    const secondMutexWaiter = await armInstallerWaiter(installerExe, hash, pid, {
+      installDir,
+      logPath,
+      nsisLogPath,
+      guardFlagPath,
+      relaunchCheckTimeoutSec: 1,
+    });
+    for (let i = 0; i < 200 && (isAlive(firstMutexWaiter) || isAlive(secondMutexWaiter)); ++i) await delay(50);
+    await fs.unlink(installerExe + '.hold-ms').catch(() => {});
+    const mutexReceiptLines = (await fs.readFile(installerExe + '.receipt', 'utf8')).trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(mutexReceiptLines.length, 1, 'second concurrent waiter must exit via mutex without spawning installer');
+    const mutexLog = await fs.readFile(logPath, 'utf8');
+    assert.ok(mutexLog.includes('already holds mutex'), 'mutex contention should be logged');
+
+    // 5) Non-Flint process inside installDir (e.g. flashgrep) blocks NSIS launch and logs offender.
+    await fs.unlink(installerExe + '.receipt');
+    const lockerExe = path.join(installDir, 'flashgrep-locker.exe');
+    const compileLocker = `$ErrorActionPreference = 'Stop'
+Add-Type -Language CSharp -OutputAssembly $env:FLINT_TEST_LOCKER_EXE -OutputType WindowsApplication -TypeDefinition @'
+class Locker { static void Main() { System.Threading.Thread.Sleep(60000); } }
+'@`;
+    await promisify(execFile)(ps, ['-NoProfile', '-NonInteractive', '-Command', compileLocker], {
+      windowsHide: true,
+      env: { ...process.env, FLINT_TEST_LOCKER_EXE: lockerExe },
+    });
+    const lockerProc = spawn(lockerExe, [], { windowsHide: true, stdio: 'ignore' });
+    t.after(() => { if (lockerProc.exitCode === null && !lockerProc.killed) lockerProc.kill(); });
+    await delay(200);
+    const lockedWaiter = await armInstallerWaiter(installerExe, hash, pid, {
+      installDir,
+      logPath,
+      nsisLogPath,
+      guardFlagPath,
+      processWaitTimeoutSec: 1,
+      relaunchCheckTimeoutSec: 1,
+    });
+    for (let i = 0; i < 160 && isAlive(lockedWaiter); ++i) await delay(50);
+    lockerProc.kill();
+    await assert.rejects(fs.access(installerExe + '.receipt'), { code: 'ENOENT' });
+    const lockLog = await fs.readFile(logPath, 'utf8');
+    assert.ok(lockLog.includes('Install directory still locked') && lockLog.includes('flashgrep-locker'), 'offending process should be logged');
+
+    // 6) Digest mismatch must be refused without launching installer
+    const refused = await armInstallerWaiter(installerExe, '0'.repeat(64), pid, { logPath, nsisLogPath, guardFlagPath });
+    for (let i = 0; i < 100 && isAlive(refused); ++i) await delay(50);
+    assert.equal(isAlive(refused), false, 'mismatch decision did not settle');
     await assert.rejects(fs.access(installerExe + '.receipt'), { code: 'ENOENT' });
   });
 

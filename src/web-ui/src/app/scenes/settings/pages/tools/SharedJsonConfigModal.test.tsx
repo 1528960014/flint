@@ -3,6 +3,12 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  cancelPendingSettingsNavigation,
+  getSettingsDraftSnapshot,
+  resetSettingsDraftRegistryForTests,
+  saveAndContinueSettingsNavigation,
+} from '@/infrastructure/config/settingsDraftRegistry';
 import { SharedJsonConfigModal } from './SharedJsonConfigModal';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,8 +40,52 @@ describe('SharedJsonConfigModal', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    resetSettingsDraftRegistryForTests();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('does not commit a guarded close on invalid JSON or a false result, and retries once', async () => {
+    const onSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
+    const onClose = vi.fn();
+    act(() => root.render(
+      <SharedJsonConfigModal
+        open
+        draftScope={{ pageId: 'tools.mcp' }}
+        title="JSON Config"
+        initialValue="{}"
+        saveLabel="Save"
+        saveFailedLabel="Save failed"
+        cancelLabel="Cancel"
+        onSave={onSave}
+        onClose={onClose}
+        testIdPrefix="test-json"
+      />,
+    ));
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="test-json-input"]')!;
+    const cancel = document.querySelector<HTMLButtonElement>('[data-testid="test-json-cancel"]')!;
+    act(() => setTextareaValue(input, '{'));
+    act(() => cancel.click());
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(false); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(input.value).toBe('{');
+    expect(getSettingsDraftSnapshot().pendingNavigation?.failed).toBe(true);
+    act(() => cancelPendingSettingsNavigation());
+
+    const draft = '{"demo":1}';
+    act(() => setTextareaValue(input, draft));
+    act(() => cancel.click());
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(false); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(input.value).toBe(draft);
+    expect(document.querySelector('[data-testid="test-json-error"]')?.textContent).toContain('Save failed');
+    expect(getSettingsDraftSnapshot().resources[0].dirty).toBe(true);
+    await act(async () => { expect(await saveAndContinueSettingsNavigation()).toBe(true); });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
+    expect(getSettingsDraftSnapshot().resources[0].dirty).toBe(false);
   });
 
   it('preserves user draft when JSON syntax or schema validation fails', async () => {
@@ -52,6 +102,7 @@ describe('SharedJsonConfigModal', () => {
       root.render(
         <SharedJsonConfigModal
           open
+          draftScope={{ pageId: 'tools.mcp' }}
           title="JSON Config"
           initialValue={'{\n  "mcpServers": {}\n}'}
           saveLabel="Save"
@@ -106,6 +157,7 @@ describe('SharedJsonConfigModal', () => {
       root.render(
         <SharedJsonConfigModal
           open
+          draftScope={{ pageId: 'tools.mcp' }}
           title="JSON Config"
           initialValue={'{\n  "mcpServers": {}\n}'}
           saveLabel="Save"
@@ -143,6 +195,7 @@ describe('SharedJsonConfigModal', () => {
       root.render(
         <SharedJsonConfigModal
           open
+          draftScope={{ pageId: 'tools.mcp' }}
           title="JSON Config"
           initialValue={'{\n  "mcpServers": {\n    "one": { "url": "https://a.test" }\n  }\n}'}
           saveLabel="Save"

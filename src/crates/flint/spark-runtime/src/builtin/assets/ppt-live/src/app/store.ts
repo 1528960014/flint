@@ -1030,6 +1030,22 @@ export const useDeckStore = create<DeckStudioStore>((set, get) => ({
   clearToast: () => set({ toast: null }),
 }));
 
+const orderedSlidesCache = new WeakMap<
+  DeckSnapshot,
+  { slides: SlideNode[]; slide_order: string[]; result: SlideNode[] }
+>();
+
 export function selectOrderedSlides(state: DeckStudioStore): SlideNode[] {
-  return getOrderedSlides(state.deck);
+  const deck = state.deck;
+  const cached = orderedSlidesCache.get(deck);
+  if (cached && cached.slides === deck.slides && cached.slide_order === deck.slide_order) {
+    return cached.result;
+  }
+  const result = getOrderedSlides(deck);
+  orderedSlidesCache.set(deck, {
+    slides: deck.slides,
+    slide_order: deck.slide_order,
+    result,
+  });
+  return result;
 }

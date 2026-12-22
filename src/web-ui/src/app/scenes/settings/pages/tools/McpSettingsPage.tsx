@@ -1537,6 +1537,7 @@ const McpSettingsPage: React.FC = () => {
       {desktopConfigAvailable && (
         <SharedJsonConfigModal
           open={jsonModalOpen}
+          draftScope={{ pageId: 'tools.mcp' }}
           title={tMcp('jsonEditor.title')}
           description={`${tMcp('jsonEditor.hint1')} ${tMcp('jsonEditor.hint2')}`}
           secretWarning={tMcp('jsonEditor.secretWarning')}
@@ -1546,6 +1547,7 @@ const McpSettingsPage: React.FC = () => {
           loadError={jsonLoadFailed ? tMcp('jsonEditor.loadFailed') : null}
           saving={mcpSaving}
           saveLabel={tMcp('actions.saveConfig')}
+          saveFailedLabel={tMcp('notifications.saveFailed')}
           cancelLabel={tMcp('actions.cancel')}
           formatLabel={tMcp('actions.formatJson')}
           revertLabel={tMcp('actions.revert')}

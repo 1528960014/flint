@@ -1,33 +1,65 @@
 <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="flint-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#2B2624"/>
-      <stop offset="55%" stop-color="#181615"/>
-      <stop offset="100%" stop-color="#0E0C0B"/>
+    <linearGradient id="flint-shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#F3F4F6"/>
+      <stop offset="100%" stop-color="#DBDDE3"/>
     </linearGradient>
-    <radialGradient id="flint-heat" cx="72%" cy="62%" r="55%">
-      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.28"/>
-      <stop offset="55%" stop-color="#EA580C" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    <linearGradient id="flint-dial" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#272A30"/>
+      <stop offset="52%" stop-color="#30343C"/>
+      <stop offset="100%" stop-color="#1E2127"/>
+    </linearGradient>
+    <linearGradient id="flint-dial-top-shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.54"/>
+      <stop offset="10%" stop-color="#000000" stop-opacity="0.16"/>
+      <stop offset="22%" stop-color="#000000" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="flint-warmth" cx="60%" cy="54%" r="38%">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#F97316" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#F97316" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="flint-rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="rgba(255,247,237,0.28)"/>
-      <stop offset="50%" stop-color="rgba(255,247,237,0.06)"/>
-      <stop offset="100%" stop-color="rgba(251,146,60,0.20)"/>
+    <linearGradient id="flint-stem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#F3F5F7"/>
+      <stop offset="100%" stop-color="#E0E3E8"/>
     </linearGradient>
-    <linearGradient id="flint-ribbon" x1="30" y1="26" x2="90" y2="102" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF9"/>
-      <stop offset="100%" stop-color="#E7E2DA"/>
+    <linearGradient id="flint-spark" x1="0.05" y1="0.15" x2="0.95" y2="0.88">
+      <stop offset="0%" stop-color="#FFE47A"/>
+      <stop offset="42%" stop-color="#FF8A1F"/>
+      <stop offset="100%" stop-color="#E02E1C"/>
     </linearGradient>
-    <linearGradient id="flint-spark" x1="60" y1="54" x2="97" y2="80" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FEF08A"/>
-      <stop offset="38%" stop-color="#FB923C"/>
-      <stop offset="100%" stop-color="#EA580C"/>
-    </linearGradient>
+    <clipPath id="flint-dial-clip">
+      <rect x="66" y="62" width="380" height="380" rx="84"/>
+    </clipPath>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="29" fill="url(#flint-bg)"/>
-  <rect x="4" y="4" width="120" height="120" rx="29" fill="url(#flint-heat)"/>
-  <rect x="5" y="5" width="118" height="118" rx="28" fill="none" stroke="url(#flint-rim)" stroke-width="2"/>
-  <path d="M 45.5 27 H 92.5 C 96.9 27 98.9 32.5 95.5 35.3 L 86.7 42.6 C 85 44 82.8 44.8 80.6 44.8 H 57.2 L 48.9 96.2 C 48.3 99.6 45.4 102 42 102 H 35.6 C 32 102 29.3 98.7 29.9 95.1 L 38.8 33.9 C 39.4 30 42.1 27 45.5 27 Z" fill="url(#flint-ribbon)"/>
-  <path d="M 62.5 56 H 90.5 C 94.8 56 97.3 61 94.7 64.4 L 88.2 72.7 C 86.7 74.6 84.4 75.7 82 75.7 H 59.3 Z" fill="url(#flint-spark)"/>
+  <g transform="scale(0.25) translate(256 256) scale(1.09) translate(-256 -252)">
+    <rect x="36" y="32" width="440" height="440" rx="108" fill="url(#flint-shell)"/>
+    <rect x="38" y="34" width="436" height="436" rx="106" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+    <rect x="36" y="32" width="440" height="440" rx="108" fill="none" stroke="#B7BDC6" stroke-opacity="0.55" stroke-width="3"/>
+    <rect x="66" y="62" width="380" height="380" rx="84" fill="url(#flint-dial)"/>
+    <g clip-path="url(#flint-dial-clip)">
+      <rect x="66" y="62" width="380" height="380" fill="url(#flint-dial-top-shade)"/>
+      <rect x="66" y="62" width="380" height="380" fill="url(#flint-warmth)"/>
+      <rect x="66" y="64" width="380" height="380" rx="84" fill="none" stroke="#000000" stroke-opacity="0.45" stroke-width="10"/>
+    </g>
+    <rect x="66" y="62" width="380" height="380" rx="84" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2"/>
+    <g opacity="0.26" transform="translate(0 9)">
+      <path d="M 136 394 C 149 360, 162 308, 175 246 C 188 184, 204 148, 236 129 C 262 113, 296 111, 350 111 C 374 111, 390 109, 404 102 C 394 134, 372 162, 334 166 C 298 170, 266 168, 250 183 C 235 197, 228 224, 219 266 C 210 310, 199 352, 181 376 C 170 390, 150 398, 136 394 Z" fill="#000000"/>
+    </g>
+    <g opacity="0.28" transform="translate(0 4)">
+      <path d="M 136 394 C 149 360, 162 308, 175 246 C 188 184, 204 148, 236 129 C 262 113, 296 111, 350 111 C 374 111, 390 109, 404 102 C 394 134, 372 162, 334 166 C 298 170, 266 168, 250 183 C 235 197, 228 224, 219 266 C 210 310, 199 352, 181 376 C 170 390, 150 398, 136 394 Z" fill="#000000"/>
+    </g>
+    <path d="M 136 394 C 149 360, 162 308, 175 246 C 188 184, 204 148, 236 129 C 262 113, 296 111, 350 111 C 374 111, 390 109, 404 102 C 394 134, 372 162, 334 166 C 298 170, 266 168, 250 183 C 235 197, 228 224, 219 266 C 210 310, 199 352, 181 376 C 170 390, 150 398, 136 394 Z" fill="url(#flint-stem)"/>
+    <path d="M 152 378 C 163 346, 174 298, 186 244 C 199 186, 214 155, 242 138 C 266 124, 298 122, 349 122 C 364 122, 376 120, 386 116 C 377 132, 360 146, 332 149 C 294 153, 258 151, 238 170 C 221 186, 214 216, 206 259 C 197 302, 186 342, 168 369 Z" fill="#FFFFFF" fill-opacity="0.55"/>
+    <g opacity="0.28" transform="translate(0 8)">
+      <path d="M 232 292 C 242 254, 264 230, 302 226 C 328 223, 348 220, 364 212 C 354 244, 334 272, 298 279 C 272 284, 250 284, 232 292 Z" fill="#000000"/>
+    </g>
+    <g opacity="0.22" transform="translate(0 4)">
+      <path d="M 232 292 C 242 254, 264 230, 302 226 C 328 223, 348 220, 364 212 C 354 244, 334 272, 298 279 C 272 284, 250 284, 232 292 Z" fill="#EA580C"/>
+    </g>
+    <path d="M 232 292 C 242 254, 264 230, 302 226 C 328 223, 348 220, 364 212 C 354 244, 334 272, 298 279 C 272 284, 250 284, 232 292 Z" fill="url(#flint-spark)"/>
+    <path d="M 245 278 C 254 252, 272 238, 303 235 C 324 233, 340 230, 352 225 C 344 238, 330 250, 304 255 C 278 260, 260 264, 245 278 Z" fill="#FFFBEB" fill-opacity="0.52"/>
+  </g>
 </svg>

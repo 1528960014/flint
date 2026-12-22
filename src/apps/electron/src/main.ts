@@ -19,6 +19,8 @@ import {
 } from 'electron';
 import fsSync from 'node:fs';
 import {
+  cancelArmedWaiter,
+  defaultUpdateLogPath,
   handOffInstaller,
   handOffMacOsAppReplace,
   handOffPortableReplace,
@@ -192,6 +194,22 @@ const isHiddenSandboxWindow = sandboxUserDataDir !== null && process.env.FLINT_E
 let mainWindow: BrowserWindow | null = null;
 let trayController: FlintTrayController | null = null;
 let preventSleepBlockerId: number | null = null;
+// Windows 更新前置预备状态：用于防重入与 before-quit 取消退出时回收 Waiter。
+let updateApplyInFlight = false;
+let armedUpdateWaiterPid: number | null = null;
+
+function cancelArmedUpdateWaiter(reason: string): void {
+  const pid = armedUpdateWaiterPid;
+  armedUpdateWaiterPid = null;
+  updateApplyInFlight = false;
+  if (pid !== null) {
+    const killed = cancelArmedWaiter(pid);
+    appendElectronMainLogLineSync(
+      'info',
+      `[flint:update] Cancelled armed update waiter PID ${pid} (reason=${reason}, killed=${killed})`,
+    );
+  }
+}
 // before-quit starts a cancellable close; will-quit is the first point at
 // which Electron guarantees that every renderer accepted its beforeunload.
 export const DEFAULT_MAIN_CLOSE_STALL_MS = 8_000;
@@ -807,6 +825,77 @@ export interface ExecuteAppUpdateApplyDeps {
     artifactKind: 'dmg' | 'archive',
   ) => Promise<void>;
   warn?: (message: string) => void;
+}
+
+export function formatWindowsUpdateHandoffErrorDialog(
+  error: unknown,
+  logPath: string,
+  locale: string = 'zh-CN',
+): { title: string; message: string; detail: string } {
+  const detailText = error instanceof Error ? error.message : String(error);
+  const isZh = locale.toLowerCase().startsWith('zh');
+  if (isZh) {
+    return {
+      title: 'Flint 更新启动失败',
+      message: '未能启动 Windows 更新安装器，本次已取消退出',
+      detail:
+        `失败原因：${detailText}\n` +
+        `更新日志：${logPath}\n\n` +
+        '应用将继续保持运行。你可以稍后重试，或前往 GitHub Releases 手动下载安装包覆盖安装。',
+    };
+  }
+  return {
+    title: 'Flint Update Failed to Start',
+    message: 'Could not arm the Windows update installer; quit was cancelled',
+    detail:
+      `Error: ${detailText}\n` +
+      `Update log: ${logPath}\n\n` +
+      'Flint will stay open. You can retry later or install the latest release manually from GitHub Releases.',
+  };
+}
+
+export interface ArmUpdateWaiterAndQuitDeps {
+  isInFlight: () => boolean;
+  setInFlight: (active: boolean) => void;
+  setArmedWaiterPid: (pid: number | null) => void;
+  armWaiter: () => Promise<number>;
+  requestQuit: () => void;
+  showErrorDialog: (error: unknown) => Promise<void>;
+  broadcastAborted: (reason: string) => void;
+  log?: (level: 'info' | 'warn', message: string) => void;
+}
+
+/**
+ * 在触发退出前先预备 Windows 更新 Waiter 并等待毫秒级 PID 回执：
+ * - 预备失败时保持主窗口存活、明确弹窗提示并广播 `app-update://apply-aborted`，不再默默退出；
+ * - 防重入锁避免重复触发多个 Waiter；
+ * - 若用户在 before-quit 取消退出，调用方可通过保存的 waiterPid 立即终止预备进程。
+ */
+export async function armUpdateWaiterBeforeQuit(
+  deps: ArmUpdateWaiterAndQuitDeps,
+): Promise<boolean> {
+  if (deps.isInFlight()) {
+    deps.log?.('warn', '[flint:update] Ignoring duplicate update apply while a waiter is already armed');
+    return false;
+  }
+  deps.setInFlight(true);
+  try {
+    const waiterPid = await deps.armWaiter();
+    deps.setArmedWaiterPid(waiterPid);
+    deps.log?.('info', `[flint:update] Armed detached update waiter PID ${waiterPid}; requesting quit`);
+    deps.requestQuit();
+    return true;
+  } catch (error) {
+    deps.setArmedWaiterPid(null);
+    deps.setInFlight(false);
+    deps.log?.(
+      'warn',
+      `[flint:update] Failed to arm update waiter; aborting quit: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    await deps.showErrorDialog(error);
+    deps.broadcastAborted('handoff-failed');
+    return false;
+  }
 }
 
 export async function executeAppUpdateApplyAction(
@@ -1450,28 +1539,67 @@ export function handleHostEventSideEffects(
               return;
             }
           }
-          quitLifecycle.request(false, () =>
-            handOffInstaller(installer, sha256, {
-              installDir,
-              appExePath: app.isPackaged ? process.execPath : null,
-            }),
-          );
+          const logPath = defaultUpdateLogPath('win32');
+          await armUpdateWaiterBeforeQuit({
+            isInFlight: () => updateApplyInFlight,
+            setInFlight: active => { updateApplyInFlight = active; },
+            setArmedWaiterPid: pid => { armedUpdateWaiterPid = pid; },
+            armWaiter: () =>
+              handOffInstaller(installer, sha256, {
+                installDir,
+                appExePath: app.isPackaged ? process.execPath : null,
+                locale: currentAppLocale,
+                logPath,
+              }),
+            requestQuit: () => quitLifecycle.request(false),
+            showErrorDialog: async error => {
+              const copy = formatWindowsUpdateHandoffErrorDialog(error, logPath, currentAppLocale);
+              await dialog.showMessageBox({
+                type: 'error',
+                title: copy.title,
+                message: copy.message,
+                detail: copy.detail,
+                buttons: ['OK'],
+              });
+            },
+            broadcastAborted: broadcastApplyAborted,
+            log: (level, message) => appendElectronMainLogLineSync(level, message),
+          });
         },
         requestPortableReplaceQuit: async (stagedExe, sha256, targetExePath) => {
           if (isSmokeTestMode || process.platform !== 'win32') {
             broadcastApplyAborted('unsupported-host');
             return;
           }
-          quitLifecycle.request(false, () => handOffPortableReplace(stagedExe, sha256, targetExePath));
+          const logPath = defaultUpdateLogPath('win32');
+          await armUpdateWaiterBeforeQuit({
+            isInFlight: () => updateApplyInFlight,
+            setInFlight: active => { updateApplyInFlight = active; },
+            setArmedWaiterPid: pid => { armedUpdateWaiterPid = pid; },
+            armWaiter: () => handOffPortableReplace(stagedExe, sha256, targetExePath, { logPath }),
+            requestQuit: () => quitLifecycle.request(false),
+            showErrorDialog: async error => {
+              const copy = formatWindowsUpdateHandoffErrorDialog(error, logPath, currentAppLocale);
+              await dialog.showMessageBox({
+                type: 'error',
+                title: copy.title,
+                message: copy.message,
+                detail: copy.detail,
+                buttons: ['OK'],
+              });
+            },
+            broadcastAborted: broadcastApplyAborted,
+            log: (level, message) => appendElectronMainLogLineSync(level, message),
+          });
         },
         requestMacOsAppReplaceQuit: async (packagePath, sha256, targetAppPath, artifactKind) => {
           if (isSmokeTestMode || process.platform !== 'darwin') {
             broadcastApplyAborted('unsupported-host');
             return;
           }
-          quitLifecycle.request(false, () =>
-            handOffMacOsAppReplace(packagePath, sha256, targetAppPath, artifactKind),
-          );
+          quitLifecycle.request(false, async () => {
+            await handOffMacOsAppReplace(packagePath, sha256, targetAppPath, artifactKind);
+          });
         },
         warn: msg => console.warn(msg),
       }).catch(error => {
@@ -3280,6 +3408,8 @@ function cleanupNonDaemonProcessResources(): void {
 }
 
 async function cleanupProcessResourcesAsync(graceMs: number = 3000): Promise<void> {
+  // 退出已不可逆，正式将更新流程交棒给外部 Waiter，不再取消。
+  armedUpdateWaiterPid = null;
   appendElectronMainLogLineSync('info', 'Shutting down Electron host and flint-daemon');
   try {
     appendElectronMainLogLineSync(
@@ -3475,6 +3605,7 @@ function bootstrapElectronMain(): void {
           buttons: [strings.cancel, strings.quitApp], cancelId: 0, defaultId: 0,
         }) === 1;
         if (!discard) {
+          cancelArmedUpdateWaiter('unload-veto');
           windowManager.broadcastHostEvent({
             event: 'app-update://apply-aborted',
             payload: { reason: 'unload-veto' },

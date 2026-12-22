@@ -135,6 +135,19 @@ pub async fn prepare_builtin_seed_bundle_files(
         write_text_file(&storage_path, "{}").await?;
     }
 
+    // Remove any legacy daemon-rpc spark.json snapshot so upgraded built-in
+    // source/meta/compiled assets are never shadowed by a pre-upgrade record.
+    let stale_spark_json = app_dir.join("spark.json");
+    if let Err(source) = tokio::fs::remove_file(&stale_spark_json).await {
+        if source.kind() != std::io::ErrorKind::NotFound {
+            return Err(MiniAppBuiltinIoError::Io {
+                action: "remove stale spark.json",
+                path: stale_spark_json,
+                source,
+            });
+        }
+    }
+
     write_text_file(
         &app_dir.join("compiled.html"),
         BUILTIN_PLACEHOLDER_COMPILED_HTML,
@@ -198,6 +211,9 @@ mod tests {
         write_text_file(&dir.join("storage.json"), r#"{"kept":true}"#)
             .await
             .unwrap();
+        write_text_file(&dir.join("spark.json"), r#"{"id":"stale","version":1}"#)
+            .await
+            .unwrap();
 
         prepare_builtin_seed_bundle_files(&dir, &BUILTIN_SPARKS[0], 1234)
             .await
@@ -207,6 +223,10 @@ mod tests {
         assert!(dir.join("source").join("index.html").exists());
         assert!(dir.join("package.json").exists());
         assert!(dir.join("compiled.html").exists());
+        assert!(
+            !dir.join("spark.json").exists(),
+            "stale spark.json should be removed on builtin re-seed"
+        );
         assert_eq!(
             tokio::fs::read_to_string(dir.join("storage.json"))
                 .await

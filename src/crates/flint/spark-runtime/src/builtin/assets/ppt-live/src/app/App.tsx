@@ -15,7 +15,57 @@ import { StageCanvas } from './components/StageCanvas';
 import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
 
-export const App: React.FC = () => {
+interface StudioErrorBoundaryState {
+  error: Error | null;
+}
+
+export class StudioErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  StudioErrorBoundaryState
+> {
+  state: StudioErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): StudioErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error): void {
+    const host = typeof window !== 'undefined' ? (window as any).app : null;
+    host?.log?.error?.('PPT Live render crashed', { error: String(error?.message || error) });
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="ppt-error-boundary" role="alert">
+          <div className="ppt-error-boundary__card">
+            <h2>PPT 工作台渲染异常</h2>
+            <p>{this.state.error.message || '界面遇到未预期错误，已阻止白屏崩溃。'}</p>
+            <div className="ppt-error-boundary__actions">
+              <button
+                type="button"
+                className="ppt-btn ppt-btn--primary"
+                onClick={() => this.setState({ error: null })}
+              >
+                重试渲染
+              </button>
+              <button
+                type="button"
+                className="ppt-btn ppt-btn--secondary"
+                onClick={() => window.location.reload()}
+              >
+                重新加载工作台
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const AppContent: React.FC = () => {
   const deck = useDeckStore((s) => s.deck);
   const slides = useDeckStore(selectOrderedSlides);
   const viewMode = useDeckStore((s) => s.viewMode);
@@ -135,3 +185,9 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
+export const App: React.FC = () => (
+  <StudioErrorBoundary>
+    <AppContent />
+  </StudioErrorBoundary>
+);

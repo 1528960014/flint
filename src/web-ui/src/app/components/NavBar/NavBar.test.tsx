@@ -48,6 +48,12 @@ vi.mock('../../stores/navSceneStore', () => ({
   resolveResourceWorkspace: () => null,
 }));
 
+vi.mock('../../../shared/brand/FlintBrandMark', () => ({
+  default: ({ variant }: { variant?: string }) => (
+    <svg data-testid="brand-mark" data-variant={variant ?? 'app'} />
+  ),
+}));
+
 vi.mock('@openbitfun/ui', () => ({
   Icon: () => null,
   OverflowText: (props: React.HTMLAttributes<HTMLDivElement>) => <div {...props} />,
@@ -95,7 +101,6 @@ describe('NavBar window-drag hot zone', () => {
     await act(async () => root.render(<NavBar navId="nav" onToggleNav={() => {}} />));
     const brandName = container.querySelector('.openbitfun-nav-bar__brand-name')!;
     expect(brandName).not.toBeNull();
-    expect(container.querySelector('.openbitfun-nav-bar__brand-mark')).toBeNull();
 
     mouseDown(brandName);
     expect(runtimeMocks.startNativeWindowDragging).toHaveBeenCalledTimes(1);
@@ -106,8 +111,12 @@ describe('NavBar window-drag hot zone', () => {
     expect(runtimeMocks.startNativeWindowDragging).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the NavBar brand left-aligned with sidebar navigation rows', () => {
-    expect(navBarStyleSource).toContain('padding-inline-start: var(--openbitfun-space-2);');
-    expect(navBarStyleSource).not.toContain('justify-self: center;');
+  it('centers the NavBar brand with the box-free glyph mark while keeping controls on the right', async () => {
+    await act(async () => root.render(<NavBar navId="nav" onToggleNav={() => {}} />));
+    const mark = container.querySelector('[data-testid="brand-mark"]');
+    expect(mark?.getAttribute('data-variant')).toBe('glyph');
+    expect(navBarStyleSource).toContain('&--has-brand');
+    expect(navBarStyleSource).toContain('grid-template-columns: 1fr auto 1fr;');
+    expect(navBarStyleSource).toContain('justify-self: center;');
   });
 });

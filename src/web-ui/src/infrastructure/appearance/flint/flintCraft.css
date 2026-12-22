@@ -302,9 +302,9 @@
   transform: scaleX(1);
 }
 
-/* Conductor Source-List Sidebar: zero chunky grey boxes, crisp 2px active left hairline */
+/* Tactile Command-Well Search Trigger: aligned with navigation rows, subtle recessed surface & refined keycap */
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__brand-header {
-  padding: var(--openbitfun-space-2) var(--openbitfun-space-2) var(--openbitfun-space-1);
+  padding: var(--openbitfun-space-1) var(--openbitfun-space-3) var(--openbitfun-space-2);
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__brand-search {
@@ -314,26 +314,90 @@
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger {
-  height: 28px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 7px 0 9px;
+  gap: var(--openbitfun-space-2);
   border: 0;
-  box-shadow: none;
-  border-radius: var(--openbitfun-radius-sm);
-  background: transparent;
-  color: var(--openbitfun-color-content-secondary);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--flint-hairline),
+    var(--flint-specular-subtle);
+  color: var(--openbitfun-color-content-muted);
+  cursor: pointer;
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy),
     color var(--flint-dur-fast) var(--flint-ease-snappy),
     transform var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger__icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  color: var(--openbitfun-color-content-muted);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger [data-openbitfun-component='key-hint'] {
+  min-inline-size: auto;
+  min-block-size: 20px;
+  height: 20px;
+  padding-inline: 6px;
+  border-radius: 5px;
+  border: 1px solid var(--flint-hairline);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 52%, transparent);
+  box-shadow: var(--flint-specular-subtle);
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-meta-font-size);
+  letter-spacing: 0.01em;
+  transition:
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
+}
+
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:hover {
-  background: var(--openbitfun-color-action-quiet-hover);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7.5%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--flint-hairline-elevated),
+    var(--flint-specular-top);
   color: var(--openbitfun-color-content-primary);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:hover .openbitfun-nav-panel__search-trigger__icon {
+  color: var(--openbitfun-color-content-secondary);
+}
+
+[data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:hover [data-openbitfun-component='key-hint'] {
+  border-color: var(--flint-hairline-elevated);
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 76%, transparent);
+  color: var(--openbitfun-color-content-secondary);
 }
 
 [data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:active {
   transform: scale(var(--flint-press-scale-row));
-  background: var(--openbitfun-color-action-neutral-surface-hover);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+}
+
+:root[data-openbitfun-appearance-mode='light'][data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger {
+  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 76%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--flint-hairline),
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
+}
+
+:root[data-openbitfun-appearance-mode='light'][data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger:hover {
+  background: var(--openbitfun-color-surface-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--flint-hairline-elevated),
+    0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent);
+}
+
+:root[data-openbitfun-appearance-mode='light'][data-openbitfun-appearance^='flint-'] .openbitfun-nav-panel__search-trigger [data-openbitfun-component='key-hint'] {
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
 }
 
 /* Align top navigation rows with assistant/workspace row press physics. */

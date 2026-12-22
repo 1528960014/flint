@@ -14,31 +14,8 @@ export const HOME_TREND_RANGE_LABEL_KEYS: Record<HomeTimeRange, string> = {
   all: 'home.trend.rangeAll',
 };
 
-export type TrendChartStyle = 'spline' | 'spectrum' | 'pin';
-
-const CHART_STYLE_STORAGE_KEY = 'flint.home.trendChartStyle';
 const DEFAULT_WIDTH = 640;
 const DEFAULT_HEIGHT = 196;
-
-function readStoredChartStyle(): TrendChartStyle {
-  if (typeof window === 'undefined') return 'spline';
-  try {
-    const raw = window.localStorage.getItem(CHART_STYLE_STORAGE_KEY);
-    if (raw === 'spline' || raw === 'spectrum' || raw === 'pin') return raw;
-  } catch {
-    // Ignore storage quota/access errors
-  }
-  return 'spline';
-}
-
-function writeStoredChartStyle(style: TrendChartStyle): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(CHART_STYLE_STORAGE_KEY, style);
-  } catch {
-    // Ignore storage quota/access errors
-  }
-}
 
 interface Pt {
   x: number;
@@ -96,7 +73,6 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
   const clipLeftId = `vb-clip-l-${uid}`;
   const clipRightId = `vb-clip-r-${uid}`;
 
-  const [chartStyle, setChartStyle] = useState<TrendChartStyle>(readStoredChartStyle);
   const [scrubIdx, setScrubIdx] = useState<number>(-1);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({
     w: DEFAULT_WIDTH,
@@ -129,11 +105,6 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [emptyScopeNotice]);
-
-  const handleStyleChange = useCallback((next: TrendChartStyle) => {
-    setChartStyle(next);
-    writeStoredChartStyle(next);
-  }, []);
 
   const bars = snapshot.trendBars;
   const n = bars.length;
@@ -168,10 +139,6 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
 
   const xOfLine = useCallback(
     (i: number) => pad.left + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW),
-    [n, pad.left, plotW],
-  );
-  const xOfSlot = useCallback(
-    (i: number) => pad.left + ((i + 0.5) / Math.max(1, n)) * plotW,
     [n, pad.left, plotW],
   );
   const yOf = useCallback(
@@ -223,12 +190,9 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
       if (!el || n === 0) return -1;
       const rect = el.getBoundingClientRect();
       const relX = Math.max(0, Math.min(plotW, clientX - rect.left - pad.left));
-      if (chartStyle === 'spline') {
-        return n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round((relX / plotW) * (n - 1))));
-      }
-      return Math.max(0, Math.min(n - 1, Math.floor((relX / plotW) * n)));
+      return n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round((relX / plotW) * (n - 1))));
     },
-    [chartStyle, n, pad.left, plotW],
+    [n, pad.left, plotW],
   );
 
   const handlePointerMove = useCallback(
@@ -342,9 +306,7 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
       ? (snapshot.focusTotal > 0 ? `${((scrubbedBar.total / snapshot.focusTotal) * 100).toFixed(1)}%` : '0%')
       : formatVibeTokens(avgVal, locale);
 
-  const activeX = isScrubbing
-    ? (chartStyle === 'spline' ? chartGeometry.ptsTotal[scrubIdx]?.x ?? 0 : xOfSlot(scrubIdx))
-    : 0;
+  const activeX = isScrubbing ? chartGeometry.ptsTotal[scrubIdx]?.x ?? 0 : 0;
   const activeY = isScrubbing ? chartGeometry.ptsTotal[scrubIdx]?.y ?? baseY : baseY;
   const avgY = yOf(avgVal);
 
@@ -403,36 +365,6 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
             <span className="vb-hero-unit">tokens</span>
           </div>
         </div>
-
-        <div className="vb-style-picker" role="group" aria-label={t('home.trend.styleAria')}>
-          <button
-            type="button"
-            className={`vb-style-btn${chartStyle === 'spline' ? ' is-active' : ''}`}
-            data-testid="flint-home-chart-style-spline"
-            aria-pressed={chartStyle === 'spline'}
-            onClick={() => handleStyleChange('spline')}
-          >
-            {t('home.trend.styleSpline')}
-          </button>
-          <button
-            type="button"
-            className={`vb-style-btn${chartStyle === 'spectrum' ? ' is-active' : ''}`}
-            data-testid="flint-home-chart-style-spectrum"
-            aria-pressed={chartStyle === 'spectrum'}
-            onClick={() => handleStyleChange('spectrum')}
-          >
-            {t('home.trend.styleSpectrum')}
-          </button>
-          <button
-            type="button"
-            className={`vb-style-btn${chartStyle === 'pin' ? ' is-active' : ''}`}
-            data-testid="flint-home-chart-style-pin"
-            aria-pressed={chartStyle === 'pin'}
-            onClick={() => handleStyleChange('pin')}
-          >
-            {t('home.trend.stylePin')}
-          </button>
-        </div>
       </div>
 
       {emptyScopeNotice ? (
@@ -452,7 +384,7 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
             role="img"
             aria-label={t('home.trend.barsAria')}
             data-testid="flint-home-chart-stage"
-            data-chart-style={chartStyle}
+            data-chart-style="spline"
             onPointerMove={handlePointerMove}
             onPointerLeave={handlePointerLeave}
             onBlur={handlePointerLeave}
@@ -485,7 +417,7 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
                   <stop offset="0%" className="vb-chart-stop-accent" stopOpacity="0.06" />
                   <stop offset="100%" className="vb-chart-stop-accent" stopOpacity="0" />
                 </linearGradient>
-                {isScrubbing && chartStyle === 'spline' ? (
+                {isScrubbing ? (
                   <>
                     <clipPath id={clipLeftId}>
                       <rect x={pad.left - 4} y={0} width={Math.max(0, activeX - pad.left + 4)} height={H} />
@@ -542,8 +474,8 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
                 />
               ) : null}
 
-              {/* Series Rendering: Spline / Spectrum / Pin */}
-              {ready && n > 0 && chartStyle === 'spline' ? (
+              {/* Series Rendering: Silk Spline */}
+              {ready && n > 0 ? (
                 isScrubbing ? (
                   <g>
                     <path d={chartGeometry.areaD} fill={`url(#${silkFillId})`} clipPath={`url(#${clipLeftId})`} />
@@ -597,89 +529,6 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
                 )
               ) : null}
 
-              {ready && n > 0 && chartStyle === 'spectrum' ? (
-                <g>
-                  {bars.map((bar, i) => {
-                    const slotW = plotW / n;
-                    const barW = Math.max(3, Math.min(10, slotW * 0.56));
-                    const r = Math.min(3, barW / 2);
-                    const cx = xOfSlot(i);
-                    const bh = bar.total > 0 ? Math.max(4, (bar.total / maxVal) * plotH) : 2;
-                    const by = baseY - bh;
-                    const isPeak = avgVal > 0 && bar.total > avgVal * 1.18;
-                    let stateCls = isPeak ? 'is-peak' : 'is-muted';
-                    let opacity = 1;
-                    if (isScrubbing) {
-                      const dist = Math.abs(i - scrubIdx);
-                      if (dist === 0) {
-                        stateCls = 'is-active';
-                        opacity = 1;
-                      } else if (dist === 1) {
-                        stateCls = isPeak ? 'is-active' : 'is-mid';
-                        opacity = 0.72;
-                      } else {
-                        opacity = 0.28;
-                      }
-                    }
-                    return (
-                      <rect
-                        key={bar.key}
-                        x={(cx - barW / 2).toFixed(2)}
-                        y={by.toFixed(2)}
-                        width={barW.toFixed(2)}
-                        height={bh.toFixed(2)}
-                        rx={r}
-                        className={`vb-chart-spec-bar ${stateCls}`}
-                        opacity={opacity}
-                      />
-                    );
-                  })}
-                </g>
-              ) : null}
-
-              {ready && n > 0 && chartStyle === 'pin' ? (
-                <g>
-                  {bars.map((bar, i) => {
-                    const cx = xOfSlot(i);
-                    const py = yOf(bar.total);
-                    const isHot = avgVal > 0 && bar.total > avgVal * 1.15;
-                    let toneCls = isHot ? 'is-hot' : 'is-mid';
-                    let dotR = isHot ? 3.2 : 2.3;
-                    let opacity = 1;
-                    if (isScrubbing) {
-                      if (i === scrubIdx) {
-                        toneCls = 'is-active';
-                        dotR = 4.5;
-                        opacity = 1;
-                      } else {
-                        opacity = 0.25;
-                      }
-                    }
-                    return (
-                      <g key={bar.key}>
-                        <line
-                          x1={cx.toFixed(1)}
-                          y1={baseY}
-                          x2={cx.toFixed(1)}
-                          y2={py.toFixed(1)}
-                          className={`vb-chart-pin-stem ${toneCls}`}
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          opacity={(opacity * 0.55).toFixed(2)}
-                        />
-                        <circle
-                          cx={cx.toFixed(1)}
-                          cy={py.toFixed(1)}
-                          r={dotR}
-                          className={`vb-chart-pin-dot ${toneCls}`}
-                          opacity={opacity}
-                        />
-                      </g>
-                    );
-                  })}
-                </g>
-              ) : null}
-
               {/* Single hairline crosshair during scrubbing */}
               {isScrubbing ? (
                 <g>
@@ -691,18 +540,14 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
                     className="vb-chart-crosshair"
                     strokeWidth="1"
                   />
-                  {chartStyle === 'spline' ? (
-                    <>
-                      <circle cx={activeX.toFixed(1)} cy={activeY.toFixed(1)} r="9" className="vb-chart-dot-halo" />
-                      <circle
-                        cx={activeX.toFixed(1)}
-                        cy={activeY.toFixed(1)}
-                        r="4.2"
-                        className="vb-chart-dot-core"
-                        strokeWidth="2.4"
-                      />
-                    </>
-                  ) : null}
+                  <circle cx={activeX.toFixed(1)} cy={activeY.toFixed(1)} r="9" className="vb-chart-dot-halo" />
+                  <circle
+                    cx={activeX.toFixed(1)}
+                    cy={activeY.toFixed(1)}
+                    r="4.2"
+                    className="vb-chart-dot-core"
+                    strokeWidth="2.4"
+                  />
                 </g>
               ) : null}
 
@@ -710,7 +555,7 @@ export const VibeTrendChartCard: React.FC<VibeTrendChartCardProps> = ({
               {visibleLabelIndices.map((idx, pos) => {
                 const bar = bars[idx];
                 if (!bar) return null;
-                const lx = chartStyle === 'spline' ? xOfLine(idx) : xOfSlot(idx);
+                const lx = xOfLine(idx);
                 const anchor =
                   pos === 0 ? 'start' : pos === visibleLabelIndices.length - 1 ? 'end' : 'middle';
                 return (

@@ -30,6 +30,7 @@ import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { notificationService } from '@/shared/notification-system';
 import SessionPanelSettingsSection from './SessionPanelSettingsSection';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import FlowChatWidthSettingsSection from './FlowChatWidthSettingsSection';
 import EffortVisualsSettingsSection from './EffortVisualsSettingsSection';
 import SidebarSettingsSection from './SidebarSettingsSection';
@@ -66,6 +67,7 @@ function findSkinDesignSession(workspaceId: string, surfaceId: DeviceSurfaceId) 
 
 function AppearanceSettingsPage() {
   const { t, currentLanguage } = useI18n('settings/appearance');
+  const widthAnchor = useSettingsSectionAnchor('chat-width');
   const activeSectionId = useSettingsStore(state => state.activeSectionId);
   const { pinnedIds } = useSidebarNavigation();
   const creationPending = useRef(false);
@@ -153,7 +155,7 @@ function AppearanceSettingsPage() {
         <ConfigPageSectionStack data-testid="appearance-settings">
           <AppearancePackageConfigSection />
           <FontPreferencePanel />
-          <FlowChatWidthSettingsSection />
+          <div id={widthAnchor}><FlowChatWidthSettingsSection /></div>
           <EffortVisualsSettingsSection />
           <ConfigDisclosureGroup
             title={t('sidebar.title')}

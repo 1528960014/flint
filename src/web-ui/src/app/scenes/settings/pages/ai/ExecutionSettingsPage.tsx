@@ -16,6 +16,9 @@ import { createLogger } from '@/shared/utils/logger';
 import { Icon, IconButton, NumberInput, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { settingsCopy } from '../shared/settingsCopy';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 
 const log = createLogger('ExecutionSettingsPage');
@@ -25,6 +28,7 @@ const SUBAGENT_MAX_CONCURRENCY_LIMIT = 16;
 
 const ExecutionSettingsPage: React.FC = () => {
   const { t, i18n } = useTranslation('settings/runtime');
+  const { t: tSettings } = useTranslation('settings');
   const { t: tTools } = useTranslation('settings/agentic-tools');
   const seed = useConfigSeed(['ai.subagent_max_concurrency']);
   const [subagentMaxConcurrency, setSubagentMaxConcurrency] = useState<number>(() => {
@@ -33,9 +37,17 @@ const ExecutionSettingsPage: React.FC = () => {
       ? Math.min(SUBAGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, Math.round(raw)))
       : DEFAULT_SUBAGENT_MAX_CONCURRENCY;
   });
+  const [clampedFromValue, setClampedFromValue] = useState<number | null>(() => {
+    const raw = seed.get<number | null>('ai.subagent_max_concurrency', null);
+    return typeof raw === 'number' && Number.isFinite(raw) && Math.round(raw) > SUBAGENT_MAX_CONCURRENCY_LIMIT
+      ? Math.round(raw)
+      : null;
+  });
   const [isLoading, setIsLoading] = useState(!seed.loaded);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<'error' | 'saved' | null>(null);
+  const subagentsAnchor = useSettingsSectionAnchor('subagents', !isLoading && !loadError);
 
   const loadPageData = useCallback(async () => {
     setIsLoading(true);
@@ -43,11 +55,14 @@ const ExecutionSettingsPage: React.FC = () => {
     try {
       const value = await configManager.getOptionalConfig<number>('ai.subagent_max_concurrency');
       if (typeof value === 'number' && Number.isFinite(value)) {
+        const rounded = Math.round(value);
         setSubagentMaxConcurrency(
-          Math.min(SUBAGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, Math.round(value))),
+          Math.min(SUBAGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, rounded)),
         );
+        setClampedFromValue(rounded > SUBAGENT_MAX_CONCURRENCY_LIMIT ? rounded : null);
       } else {
         setSubagentMaxConcurrency(DEFAULT_SUBAGENT_MAX_CONCURRENCY);
+        setClampedFromValue(null);
       }
     } catch (error) {
       log.error('Failed to load execution settings', error);
@@ -66,22 +81,28 @@ const ExecutionSettingsPage: React.FC = () => {
   }, [loadPageData, seed.loaded]);
 
   const handleSubagentMaxConcurrencyChange = async (input: number) => {
-    if (!Number.isFinite(input)) return;
+    if (saving || !Number.isFinite(input)) return;
+    const scope = getActiveSurfaceScope();
     const value = Math.min(SUBAGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, Math.round(input)));
     const previous = subagentMaxConcurrency;
     setSubagentMaxConcurrency(value);
     setSaving(true);
     try {
       await configManager.setConfig('ai.subagent_max_concurrency', value);
+      if (!scope.isCurrent()) return;
+      setClampedFromValue(null);
+      setStatus('saved');
       notificationService.success(tTools('messages.saveSuccess'), { duration: 2000 });
     } catch (error) {
+      if (!scope.isCurrent()) return;
+      setStatus('error');
       log.error('Failed to save subagent_max_concurrency', error);
       setSubagentMaxConcurrency(previous);
       notificationService.error(
         `${tTools('messages.saveFailed')}: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      setSaving(false);
+      if (scope.isCurrent()) setSaving(false);
     }
   };
 
@@ -115,7 +136,9 @@ const ExecutionSettingsPage: React.FC = () => {
           <ExecutionBudgetSection />
 
           <ConfigPageSection
+            id={subagentsAnchor}
             title={tTools('section.subagents.title')}
+            description={settingsCopy(i18n?.language, 'Concurrency: auto-save · Restart to apply', '并发上限自动保存 · 重启应用后生效', '並行上限自動儲存 · 重新啟動後生效')}
             extra={(
               <Tooltip content={tTools('config.subagentModelSettings')}>
                 <IconButton
@@ -132,9 +155,18 @@ const ExecutionSettingsPage: React.FC = () => {
             <ConfigPageRow
               label={tTools('config.subagentMaxConcurrency')}
               hint={
-                isZh
-                  ? '内置引擎单会话并行子代理上限（默认 4，重启应用后生效）'
-                  : 'Maximum concurrent subagents per session (default 4, takes effect after restart)'
+                clampedFromValue !== null
+                  ? `${isZh
+                    ? '内置引擎单会话并行子代理上限（默认 4，重启应用后生效）'
+                    : 'Maximum concurrent subagents per session (default 4, takes effect after restart)'} · ${settingsCopy(
+                    i18n?.language,
+                    `Saved value ${clampedFromValue} exceeds host cap; effective limit is ${SUBAGENT_MAX_CONCURRENCY_LIMIT}.`,
+                    `已保存值为 ${clampedFromValue}，当前按宿主上限 ${SUBAGENT_MAX_CONCURRENCY_LIMIT} 生效。`,
+                    `已儲存值為 ${clampedFromValue}，目前依主機上限 ${SUBAGENT_MAX_CONCURRENCY_LIMIT} 生效。`,
+                  )}`
+                  : isZh
+                    ? '内置引擎单会话并行子代理上限（默认 4，重启应用后生效）'
+                    : 'Maximum concurrent subagents per session (default 4, takes effect after restart)'
               }
               align="center"
               compact
@@ -144,6 +176,7 @@ const ExecutionSettingsPage: React.FC = () => {
                 data-openbitfun-component="runtime-settings"
                 data-openbitfun-part="control"
               >
+                <span role="status">{saving ? tSettings('changeStatus.saving') : status && tSettings(`changeStatus.${status}`)}</span>
                 <NumberInput
                   value={subagentMaxConcurrency}
                   onValueChange={(val) => void handleSubagentMaxConcurrencyChange(val)}

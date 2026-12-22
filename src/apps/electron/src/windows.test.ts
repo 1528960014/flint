@@ -181,6 +181,7 @@ const {
   resetWindowCachesForTests,
   resolveSparksRootDir,
   resolveUiTrack,
+  splitAsarArchivePath,
 } = await import('./windows.ts');
 
 test('preview script permission comes only from the session, including HEAD and direct navigations', async () => {
@@ -954,4 +955,109 @@ test('resolveDisplayFrameIntervalMs and resize coalescing adapt to high-refresh 
   assert.deepEqual(scheduledDelays, [6, 4, 16]);
   win.destroy();
 });
+
+test('ASAR renderer resolution, static serving, SPA fallback, and traversal guards work cleanly', async t => {
+  // 1) splitAsarArchivePath handles Windows/POSIX paths and rejects non-asar directories
+  assert.deepEqual(
+    splitAsarArchivePath('C:\\Program Files\\Flint\\resources\\app.asar\\web-ui\\dist\\index.html', path.win32),
+    {
+      archivePath: 'C:\\Program Files\\Flint\\resources\\app.asar',
+      innerPath: 'web-ui/dist/index.html',
+    },
+  );
+  assert.deepEqual(
+    splitAsarArchivePath('/Applications/Flint.app/Contents/Resources/app.asar/web-ui-next/dist', path.posix),
+    {
+      archivePath: '/Applications/Flint.app/Contents/Resources/app.asar',
+      innerPath: 'web-ui-next/dist',
+    },
+  );
+  assert.equal(splitAsarArchivePath('/tmp/plain/web-ui/dist/index.html', path.posix), null);
+  assert.equal(splitAsarArchivePath('/tmp/.asar/web-ui/dist/index.html', path.posix), null);
+
+  // 2) Packaged app.asar takes priority over loose version.json dir while keeping legacy loose fallback
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-asar-protocol-'));
+  const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  t.after(() => {
+    if (originalResources) Object.defineProperty(process, 'resourcesPath', originalResources);
+    else Reflect.deleteProperty(process, 'resourcesPath');
+    resetWindowCachesForTests();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const resources = path.join(tempRoot, 'resources');
+  const asarRoot = path.join(resources, 'app.asar');
+  const webUiDist = path.join(asarRoot, 'web-ui', 'dist');
+  const webUiNextDist = path.join(asarRoot, 'web-ui-next', 'dist');
+  fs.mkdirSync(path.join(webUiDist, 'assets'), { recursive: true });
+  fs.mkdirSync(webUiNextDist, { recursive: true });
+  fs.mkdirSync(path.join(resources, 'web-ui', 'dist'), { recursive: true });
+  // Only version.json remains loose outside app.asar for Rust flint-daemon
+  fs.writeFileSync(path.join(resources, 'web-ui', 'dist', 'version.json'), '{"gitCommit":"abc123"}', 'utf8');
+  // Sibling secret inside app.asar (outside web-ui/dist) must never be reachable via traversal
+  fs.writeFileSync(path.join(asarRoot, 'package.json'), '{"name":"secret-app-meta"}', 'utf8');
+  fs.writeFileSync(path.join(webUiDist, 'index.html'), '<!doctype html><html><body>ASAR Legacy</body></html>', 'utf8');
+  fs.writeFileSync(path.join(webUiDist, 'assets', 'app.js'), 'console.log("asar-ok");', 'utf8');
+  fs.writeFileSync(path.join(webUiNextDist, 'index.html'), '<!doctype html><html><body>ASAR Next</body></html>', 'utf8');
+
+  Object.defineProperty(process, 'resourcesPath', { configurable: true, value: resources });
+  resetWindowCachesForTests();
+
+  assert.equal(resolveRendererDistIndexPath('legacy'), path.join(webUiDist, 'index.html'));
+  assert.equal(resolveRendererDistIndexPath('next'), path.join(webUiNextDist, 'index.html'));
+
+  // 3) GET, HEAD, MIME, SPA fallback, and 404 inside app.asar
+  const indexRes = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'));
+  assert.equal(indexRes.status, 200);
+  assert.match(indexRes.headers.get('content-type') ?? '', /^text\/html/);
+  assert.ok((await indexRes.text()).includes('ASAR Legacy'));
+
+  const headRes = await handleFlintAppProtocolRequest(new Request('flint://app/assets/app.js', { method: 'HEAD' }));
+  assert.equal(headRes.status, 200);
+  assert.match(headRes.headers.get('content-type') ?? '', /javascript/);
+  assert.equal(await headRes.text(), '');
+
+  const jsRes = await handleFlintAppProtocolRequest(new Request('flint://app/assets/app.js'));
+  assert.equal(jsRes.status, 200);
+  assert.equal(await jsRes.text(), 'console.log("asar-ok");');
+
+  const spaRes = await handleFlintAppProtocolRequest(new Request('flint://app/settings/updates'));
+  assert.equal(spaRes.status, 200);
+  assert.ok((await spaRes.text()).includes('ASAR Legacy'));
+
+  const missingAssetRes = await handleFlintAppProtocolRequest(new Request('flint://app/assets/does-not-exist.js'));
+  assert.equal(missingAssetRes.status, 404);
+
+  // 4) Traversal escapes out of web-ui/dist inside app.asar must never leak app.asar/package.json
+  // WHATWG Request normalizes bare `/../package.json` to `/package.json` (which must 404 inside web-ui/dist).
+  const normalizedRes = await handleFlintAppProtocolRequest(new Request('flint://app/../package.json'));
+  assert.equal(normalizedRes.status, 404);
+  assert.ok(!(await normalizedRes.text()).includes('secret-app-meta'));
+
+  for (const evil of [
+    'flint://app/../package.json',
+    'flint://app/%2e%2e/package.json',
+    'flint://app/%2e%2e/%2e%2e/package.json',
+    'flint://app/assets/../../../package.json',
+    'flint://app/%2e%2e%5cpackage.json',
+  ]) {
+    const res = await handleFlintAppProtocolRequest({
+      url: evil,
+      method: 'GET',
+      headers: new Headers(),
+    } as unknown as Request);
+    assert.equal(res.status, 403, `expected 403 for ${evil}`);
+  }
+
+  // 5) Symlinked app.asar archive must be rejected with 403
+  const linkedResources = path.join(tempRoot, 'linked-resources');
+  fs.mkdirSync(linkedResources, { recursive: true });
+  const linkedAsar = path.join(linkedResources, 'app.asar');
+  fs.symlinkSync(asarRoot, linkedAsar, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedRes = await handleFlintAppProtocolRequest(new Request('flint://app/index.html'), {
+    distIndexPath: path.join(linkedAsar, 'web-ui', 'dist', 'index.html'),
+  });
+  assert.equal(linkedRes.status, 403);
+});
+
 
