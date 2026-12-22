@@ -19,7 +19,10 @@
  * chunks only re-aggregate the single active turn; history turns stay cached.
  */
 
-import type { AnyFlowItem, DialogTurn, TodoItem } from '../types/flow-chat';
+import type { AnyFlowItem, DialogTurn, Session, TodoItem } from '../types/flow-chat';
+import { DEFERRED_TOOL_GATEWAY_NAME, effectiveToolInvocation } from '../utils/toolInvocationIdentity';
+import { sessionLineageLifecycleForSession } from '../utils/sessionLineage';
+import { findProjectedSession } from '../utils/subagentProjection';
 
 export type SessionTaskModeId =
   | 'standard'
@@ -106,8 +109,15 @@ export interface SessionTaskResearchView {
   savedReportPath?: string;
 }
 
+export interface SessionTaskAgentWaitProgress {
+  completedCount: number;
+  totalCount: number;
+}
+
 export interface SessionTaskHeartbeat {
   activeToolName?: string;
+  /** 当当前活跃工具为 AgentWait 时，提供子代理等待进度摘要计数。 */
+  agentWait?: SessionTaskAgentWaitProgress;
   runningBgJobCount: number;
   /** Elapsed ms of the in-flight turn; absent when the session is idle. */
   elapsedMs?: number;
@@ -134,6 +144,10 @@ export interface DeriveSessionTaskProgressInput {
   turns: DialogTurn[];
   runningBgJobCount: number;
   nowMs: number;
+  /** Optional session registry used to compute live AgentWait child progress. */
+  sessions?: ReadonlyMap<string, Session>;
+  /** Owning parent session ID for resolving projected child sessions. */
+  parentSessionId?: string;
 }
 
 /** Canonical (suffix) tool name for both native and `mcp__server__tool` forms. */
@@ -195,6 +209,19 @@ interface ReviewReportEvent {
   savedReportPath?: string;
 }
 
+interface LaunchedTaskRef {
+  taskId: string;
+  sessionId?: string;
+  toolIds: string[];
+}
+
+interface ActiveAgentWaitRef {
+  taskIds: string[];
+  readyTaskIds: string[];
+  pendingTaskIds?: string[];
+  resultCount?: number;
+}
+
 interface TurnAggregate {
   autopilotEvents: Array<AutopilotGoalEvent | AutopilotUpdateEvent>;
   savePlanEvents: SavePlanEvent[];
@@ -212,6 +239,8 @@ interface TurnAggregate {
   researchSavedReportPath?: string;
   toolStepCount: number;
   runningToolNames: string[];
+  launchedTasks: LaunchedTaskRef[];
+  activeAgentWait?: ActiveAgentWaitRef;
 }
 
 function readString(value: unknown): string | undefined {
@@ -349,10 +378,99 @@ function readReviewReport(
   return null;
 }
 
-function isToolItem(item: AnyFlowItem): item is AnyFlowItem & {
-  type: 'tool';
+function readStringList(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  const result: string[] = [];
+  for (const entry of values) {
+    const str = readString(entry);
+    if (str) result.push(str);
+  }
+  return result;
+}
+
+function readAgentWaitTaskIds(input: Record<string, unknown>, resultObj: Record<string, unknown> | null): string[] {
+  const rawIds = [
+    ...readStringList(input.bg_task_ids),
+    ...readStringList(input.background_task_ids),
+    ...readStringList(input.task_ids),
+    ...readStringList(input.task_id),
+    ...readStringList(input.bg_task_id),
+  ];
+  const unique = [...new Set(rawIds)];
+  if (unique.length > 0) return unique;
+
+  const fallbackIds: string[] = [
+    ...readStringList(resultObj?.pending_bg_task_ids),
+    ...readStringList(resultObj?.bg_task_id),
+    ...readStringList(resultObj?.task_id),
+  ];
+  if (Array.isArray(resultObj?.results)) {
+    for (const entry of resultObj.results) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = readString(rec.bg_task_id) ?? readString(rec.task_id);
+      if (id) fallbackIds.push(id);
+    }
+  }
+  return [...new Set(fallbackIds)];
+}
+
+function readActiveAgentWaitRef(
+  input: Record<string, unknown>,
+  resultObj: Record<string, unknown> | null,
+): ActiveAgentWaitRef {
+  const taskIds = readAgentWaitTaskIds(input, resultObj);
+  const readyTaskIds: string[] = [];
+  let resultCount: number | undefined;
+  if (Array.isArray(resultObj?.results)) {
+    resultCount = resultObj.results.length;
+    for (const entry of resultObj.results) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = readString(rec.bg_task_id) ?? readString(rec.task_id);
+      if (id) readyTaskIds.push(id);
+    }
+  }
+  const pendingTaskIds = Array.isArray(resultObj?.pending_bg_task_ids)
+    ? [...new Set(readStringList(resultObj.pending_bg_task_ids))]
+    : undefined;
+  return {
+    taskIds,
+    readyTaskIds: [...new Set(readyTaskIds)],
+    pendingTaskIds,
+    resultCount,
+  };
+}
+
+function unwrapToolItem(item: {
   toolName: string;
   toolCall?: { input?: unknown };
+  partialParams?: unknown;
+}): { toolName: string; input: Record<string, unknown> } {
+  const rawBaseName = sessionTaskBaseToolName(item.toolName);
+  let effective = effectiveToolInvocation(rawBaseName, item.toolCall?.input);
+  // 流式阶段 toolCall.input 可能尚未就绪，尝试从 partialParams 中解包真实工具名。
+  if (
+    rawBaseName === DEFERRED_TOOL_GATEWAY_NAME
+    && !effective.isDeferred
+    && item.partialParams !== undefined
+  ) {
+    effective = effectiveToolInvocation(rawBaseName, item.partialParams);
+  }
+  const toolName = sessionTaskBaseToolName(effective.toolName);
+  const input = effective.input && typeof effective.input === 'object' && !Array.isArray(effective.input)
+    ? (effective.input as Record<string, unknown>)
+    : {};
+  return { toolName, input };
+}
+
+function isToolItem(item: AnyFlowItem): item is AnyFlowItem & {
+  type: 'tool';
+  id?: string;
+  toolName: string;
+  toolCall?: { id?: string; input?: unknown };
+  partialParams?: unknown;
+  subagentSessionId?: string;
   toolResult?: { result?: unknown; success?: boolean };
   status: AnyFlowItem['status'];
 } {
@@ -375,6 +493,7 @@ function aggregateTurn(turn: DialogTurn): TurnAggregate {
     researchCounterChecked: false,
     toolStepCount: 0,
     runningToolNames: [],
+    launchedTasks: [],
   };
 
   for (const round of turn.modelRounds ?? []) {
@@ -383,19 +502,36 @@ function aggregateTurn(turn: DialogTurn): TurnAggregate {
       : round.items ?? [];
     for (const item of roundItems) {
       if (!isToolItem(item)) continue;
-      const toolName = sessionTaskBaseToolName(item.toolName);
-      const input = (item.toolCall?.input ?? {}) as Record<string, unknown>;
+      const { toolName, input } = unwrapToolItem(item);
+      const resultObj = parseResultRecord(item.toolResult?.result);
       const succeeded = item.toolResult ? item.toolResult.success === true : undefined;
 
       aggregate.toolStepCount += 1;
-      if (ACTIVE_TOOL_STATUSES.has(item.status)) {
+      // 避免把尚未解包的 CallDeferredTool 网关名直接暴露到状态栏。
+      if (ACTIVE_TOOL_STATUSES.has(item.status) && toolName !== DEFERRED_TOOL_GATEWAY_NAME) {
         aggregate.runningToolNames.push(toolName);
+        if (toolName === 'AgentWait') {
+          aggregate.activeAgentWait = readActiveAgentWaitRef(input, resultObj);
+        }
+      }
+
+      const launchedTaskId = readString(resultObj?.bg_task_id) ?? readString(resultObj?.task_id);
+      if (launchedTaskId) {
+        const sessionId = readString(item.subagentSessionId)
+          ?? readString(resultObj?.session_id)
+          ?? readString(resultObj?.sessionId)
+          ?? readString(resultObj?.child_session_id)
+          ?? readString(resultObj?.childSessionId);
+        const toolIds = [readString(item.id), readString(item.toolCall?.id)].filter(
+          (id): id is string => Boolean(id),
+        );
+        aggregate.launchedTasks.push({ taskId: launchedTaskId, sessionId, toolIds });
       }
 
       if (toolName === CONFIGURE_GOAL_TOOL) {
         // Failed/rejected configure calls must not reset replayed state.
         if (succeeded !== false) {
-          const goalEvent = readGoalEvent(input, parseResultRecord(item.toolResult?.result));
+          const goalEvent = readGoalEvent(input, resultObj);
           if (goalEvent) aggregate.autopilotEvents.push(goalEvent);
         }
       } else if (toolName === UPDATE_MILESTONE_TOOL) {
@@ -414,7 +550,6 @@ function aggregateTurn(turn: DialogTurn): TurnAggregate {
       } else if (toolName === RESEARCH_NOTEBOOK_TOOL) {
         if (succeeded !== false) {
           const action = readString(input.action);
-          const resultObj = parseResultRecord(item.toolResult?.result);
           if (action === 'add_evidence') {
             const total = typeof resultObj?.total === 'number'
               ? resultObj.total
@@ -631,6 +766,75 @@ function projectResearch(aggregates: TurnAggregate[]): SessionTaskResearchView |
   };
 }
 
+function resolveAgentWaitProgress(
+  activeWait: ActiveAgentWaitRef | undefined,
+  aggregates: TurnAggregate[],
+  sessions: ReadonlyMap<string, Session> | undefined,
+  parentSessionId: string | undefined,
+): SessionTaskAgentWaitProgress | undefined {
+  if (!activeWait || activeWait.taskIds.length === 0) {
+    return undefined;
+  }
+
+  const totalCount = activeWait.taskIds.length;
+  const readySet = new Set(activeWait.readyTaskIds);
+  const pendingSet = activeWait.pendingTaskIds ? new Set(activeWait.pendingTaskIds) : undefined;
+
+  const taskMap = new Map<string, LaunchedTaskRef>();
+  for (const aggregate of aggregates) {
+    for (const ref of aggregate.launchedTasks) {
+      taskMap.set(ref.taskId, ref);
+    }
+  }
+
+  let completedCount = 0;
+  for (const taskId of activeWait.taskIds) {
+    if (readySet.has(taskId)) {
+      completedCount += 1;
+      continue;
+    }
+    if (pendingSet?.has(taskId)) {
+      continue;
+    }
+    if (!sessions) continue;
+    const ref = taskMap.get(taskId);
+    let childSession = ref?.sessionId ? sessions.get(ref.sessionId) : undefined;
+    if (!childSession && ref && ref.toolIds.length > 0 && sessions instanceof Map) {
+      childSession = findProjectedSession(
+        { sessions },
+        { parentSessionId, parentToolIds: new Set(ref.toolIds) },
+      ) ?? undefined;
+    }
+    if (!childSession) continue;
+    const lifecycle = sessionLineageLifecycleForSession(childSession);
+    if (lifecycle === 'completed' || lifecycle === 'cancelled' || lifecycle === 'error') {
+      completedCount += 1;
+    }
+  }
+
+  if (completedCount === 0 && typeof activeWait.resultCount === 'number' && activeWait.resultCount > 0) {
+    completedCount = Math.min(totalCount, activeWait.resultCount);
+  }
+  if (completedCount === 0 && pendingSet && pendingSet.size <= totalCount) {
+    completedCount = totalCount - pendingSet.size;
+  }
+
+  return { completedCount: Math.min(totalCount, completedCount), totalCount };
+}
+
+/**
+ * 判断当前会话的活跃工具是否为 AgentWait（供 hook 按需订阅子代理状态）。
+ */
+export function hasActiveAgentWaitTool(turns: DialogTurn[]): boolean {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const aggregate = turnAggregate(turns[index]);
+    if (aggregate.runningToolNames.length > 0) {
+      return aggregate.runningToolNames[aggregate.runningToolNames.length - 1] === 'AgentWait';
+    }
+  }
+  return false;
+}
+
 /**
  * Derive the session-level progress projection. Cheap for streaming: each turn
  * aggregate is memoized on the turn object identity.
@@ -638,10 +842,11 @@ function projectResearch(aggregates: TurnAggregate[]): SessionTaskResearchView |
 export function deriveSessionTaskProgress(
   input: DeriveSessionTaskProgressInput,
 ): SessionTaskProgress {
-  const { mode, turns, runningBgJobCount, nowMs } = input;
+  const { mode, turns, runningBgJobCount, nowMs, sessions, parentSessionId } = input;
 
   let stepCount = 0;
   let activeToolName: string | undefined;
+  let activeAgentWaitRef: ActiveAgentWaitRef | undefined;
   const aggregates: TurnAggregate[] = [];
   for (const turn of turns) {
     const aggregate = turnAggregate(turn);
@@ -649,6 +854,7 @@ export function deriveSessionTaskProgress(
     stepCount += aggregate.toolStepCount;
     if (aggregate.runningToolNames.length > 0) {
       activeToolName = aggregate.runningToolNames[aggregate.runningToolNames.length - 1];
+      activeAgentWaitRef = activeToolName === 'AgentWait' ? aggregate.activeAgentWait : undefined;
     }
   }
 
@@ -679,9 +885,13 @@ export function deriveSessionTaskProgress(
   const plan = mode === 'plan' ? projectPlan(aggregates) : null;
   const review = mode === 'review' ? projectReview(aggregates) : null;
   const research = mode === 'research' ? projectResearch(aggregates) : null;
+  const agentWait = activeToolName === 'AgentWait'
+    ? resolveAgentWaitProgress(activeAgentWaitRef, aggregates, sessions, parentSessionId)
+    : undefined;
 
   const heartbeat: SessionTaskHeartbeat = {
     activeToolName,
+    agentWait,
     runningBgJobCount,
     elapsedMs: turnInProgress && latestTurn ? Math.max(0, nowMs - latestTurn.startTime) : undefined,
     turnInProgress,

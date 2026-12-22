@@ -2554,6 +2554,10 @@
       "finished": "等待结束",
       "completedUnknown": "已返回等待结果"
     },
+    "agentOutcome": {
+      "maxRounds": "已达轮次上限",
+      "timedOut": "超时"
+    },
     "todoWrite": {
       "tasksCount": "{{count}} 项任务",
       "progress": "({{completed}}/{{total}} 完成)",
@@ -3984,6 +3988,8 @@
     "statusBlocked": "受阻",
     "statusFailed": "中断",
     "statusCancelled": "已取消",
+    "waitingSubagents": "等待子代理",
+    "waitingSubagentsProgress": "等待子代理 ({{completed}}/{{total}} 完成)",
     "openPanel": "在侧栏打开详情"
   },
   "steering": {

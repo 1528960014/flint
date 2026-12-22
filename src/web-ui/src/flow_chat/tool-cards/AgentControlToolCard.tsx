@@ -14,7 +14,11 @@ import {
 import { openBtwSessionInAuxPane } from '../services/btwSessionPane';
 import { AgentInteractionToolCard } from './AgentInteractionToolCard';
 import { SubagentElementDealStrip, type SubagentDealStripState } from './SubagentElementDealStrip';
-import { readToolRecord, resolveInteractionAgentSessionId } from './toolInteractionModel';
+import { readToolRecord, resolveInteractionAgentSessionId, toolString } from './toolInteractionModel';
+import {
+  findAgentWaitReceiptOutcome,
+  resolveCalibratedSubagentOutcome,
+} from './subagentTerminalOutcome';
 
 const PARAMETER_STREAMING_STATUSES = new Set<FlowToolItem['status']>([
   'preparing',
@@ -90,6 +94,7 @@ interface LinkedAgentSnapshot {
   hasUnreadCompletion: string;
   turnId: string;
   turnStatus: string;
+  turnFinishReason: string;
   isStreaming: boolean;
 }
 
@@ -105,6 +110,7 @@ const EMPTY_LINKED_AGENT_SNAPSHOT: LinkedAgentSnapshot = {
   hasUnreadCompletion: '',
   turnId: '',
   turnStatus: '',
+  turnFinishReason: '',
   isStreaming: false,
 };
 
@@ -127,6 +133,7 @@ function selectLinkedAgentSnapshot(state: FlowChatState, sessionId: string): Lin
     hasUnreadCompletion: session?.hasUnreadCompletion ?? '',
     turnId: latestTurn?.id ?? '',
     turnStatus: latestTurn?.status ?? '',
+    turnFinishReason: latestTurn?.finishReason ?? '',
     isStreaming: latestTurn?.modelRounds?.some(round => round.isStreaming) ?? false,
   };
 }
@@ -144,6 +151,7 @@ function areLinkedAgentSnapshotsEqual(a: LinkedAgentSnapshot, b: LinkedAgentSnap
     && a.hasUnreadCompletion === b.hasUnreadCompletion
     && a.turnId === b.turnId
     && a.turnStatus === b.turnStatus
+    && a.turnFinishReason === b.turnFinishReason
     && a.isStreaming === b.isStreaming
   );
 }
@@ -203,23 +211,73 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
     readSnapshot,
   );
 
+  const spawnResult = readToolRecord(toolItem.toolResult?.result);
+  const bgTaskId = toolString(spawnResult.bg_task_id ?? spawnResult.task_id)
+    || toolString(readToolRecord(params).bg_task_id ?? readToolRecord(params).task_id);
+  const selectWaitReceiptOutcome = useCallback(
+    (state: FlowChatState) => findAgentWaitReceiptOutcome(
+      sessionId ? state.sessions.get(sessionId) : undefined,
+      { bgTaskId, sessionId: linkedSubagentSessionId },
+    ) ?? '',
+    [sessionId, bgTaskId, linkedSubagentSessionId],
+  );
+  const readWaitReceiptOutcome = useCallback(
+    () => selectWaitReceiptOutcome(flowChatStore.getState()),
+    [selectWaitReceiptOutcome],
+  );
+  const subscribeWaitReceiptOutcome = useCallback((listener: () => void) => (
+    !sessionId || (!bgTaskId && !linkedSubagentSessionId)
+      ? () => {}
+      : typeof flowChatStore.subscribeSelector === 'function'
+        ? flowChatStore.subscribeSelector(selectWaitReceiptOutcome, () => listener())
+        : flowChatStore.subscribe(() => listener())
+  ), [sessionId, bgTaskId, linkedSubagentSessionId, selectWaitReceiptOutcome]);
+  const rawWaitReceiptOutcome = useSyncExternalStore(
+    subscribeWaitReceiptOutcome,
+    readWaitReceiptOutcome,
+    readWaitReceiptOutcome,
+  );
+  const waitReceiptOutcome = rawWaitReceiptOutcome || undefined;
+
+  const isParameterStreaming = Boolean(toolItem.isParamsStreaming)
+    || PARAMETER_STREAMING_STATUSES.has(status);
   const linkedSession = linkedSubagentSessionId
     ? flowChatStore.getState().sessions.get(linkedSubagentSessionId)
     : undefined;
   const linkedLifecycle = linkedSession
     ? sessionLineageLifecycleForSession(linkedSession)
     : undefined;
+  const latestTurn = linkedSession?.dialogTurns?.[linkedSession.dialogTurns.length - 1];
   // A successful spawn receipt completes the launch, not the background task.
-  // Keep the active display until the child's first turn supplies its lifecycle.
-  const launchResultStatus = readToolRecord(toolItem.toolResult?.result).status;
+  // Keep the active display until the child's first turn or an AgentWait receipt supplies its lifecycle.
+  const launchResultStatus = spawnResult.status;
   const launchStarted = (status === 'completed' || status === 'confirmed')
     && toolItem.toolResult?.success !== false
     && (launchResultStatus === 'started' || launchResultStatus === 'running');
   const awaitingFirstTurn = !linkedSession?.dialogTurns.length
     && (!linkedSession || linkedLifecycle === 'idle');
-  const lifecycle = awaitingFirstTurn && (status === 'running' || launchStarted)
+  const isActivelyRunning = !isParameterStreaming
+    && (
+      (awaitingFirstTurn && (status === 'running' || launchStarted) && !waitReceiptOutcome)
+      || linkedLifecycle === 'running'
+      || linkedLifecycle === 'finishing'
+      || linkedLifecycle === 'waiting'
+    );
+  const calibratedOutcome = isParameterStreaming || isActivelyRunning
+    ? undefined
+    : resolveCalibratedSubagentOutcome({
+        turnFinishReason: latestTurn?.finishReason,
+        waitReceiptOutcome,
+      });
+  const lifecycle: SessionLineageLifecycle = awaitingFirstTurn && (status === 'running' || launchStarted) && !waitReceiptOutcome
     ? 'running'
-    : linkedLifecycle ?? fallbackLifecycle(status);
+    : calibratedOutcome === 'max_rounds' || calibratedOutcome === 'timed_out' || calibratedOutcome === 'error'
+      ? 'error'
+      : calibratedOutcome === 'cancelled'
+        ? 'cancelled'
+        : calibratedOutcome === 'completed'
+          ? 'completed'
+          : linkedLifecycle ?? fallbackLifecycle(status);
   const dealStripIdentity = linkedSubagentSessionId || toolId || 'subagent';
   const stableAgentType = linkedSession?.mode?.trim()
     || linkedSession?.config?.agentType?.trim()
@@ -232,8 +290,6 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
     || toolItem.subagentModelId?.trim()
     || readString(params, 'model_id', 'modelId')
     || '';
-  const isParameterStreaming = Boolean(toolItem.isParamsStreaming)
-    || PARAMETER_STREAMING_STATUSES.has(status);
   const displayStatus = isParameterStreaming
     ? status
     : statusForLifecycle(lifecycle, status);
@@ -271,7 +327,7 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
 
   const dealStripState: SubagentDealStripState = isParameterStreaming
     ? 'running'
-    : lifecycle === 'error'
+    : calibratedOutcome === 'max_rounds' || calibratedOutcome === 'timed_out' || lifecycle === 'error'
       ? 'failed'
       : lifecycle === 'cancelled'
         ? 'cancelled'
@@ -283,11 +339,14 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
 
   const statusLabel = isParameterStreaming
     ? t('toolCards.default.preparing')
-    : lifecycle === 'completed'
-      ? undefined
-      : t(`flowChatHeader.agentTreeStatus.${lifecycle === 'finishing' ? 'running' : lifecycle}`);
+    : calibratedOutcome === 'max_rounds'
+      ? t('toolCards.agentOutcome.maxRounds')
+      : calibratedOutcome === 'timed_out'
+        ? t('toolCards.agentOutcome.timedOut')
+        : lifecycle === 'completed'
+          ? undefined
+          : t(`flowChatHeader.agentTreeStatus.${lifecycle === 'finishing' ? 'running' : lifecycle}`);
 
-  const latestTurn = linkedSession?.dialogTurns?.[linkedSession.dialogTurns.length - 1];
   const elapsedMs = latestTurn?.startTime && latestTurn?.endTime
     ? Math.max(0, latestTurn.endTime - latestTurn.startTime)
     : undefined;

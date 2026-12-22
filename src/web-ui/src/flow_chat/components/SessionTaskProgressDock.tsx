@@ -14,6 +14,7 @@ import type {
   SessionTaskModeId,
   SessionTaskTodoItem,
 } from '../services/sessionTaskProgress';
+import { DEFERRED_TOOL_GATEWAY_NAME } from '../utils/toolInvocationIdentity';
 import './SessionTaskProgressDock.scss';
 
 export interface SessionTaskProgressDockProps {
@@ -154,7 +155,18 @@ export const SessionTaskProgressDock: React.FC<SessionTaskProgressDockProps> = (
   }
 
   const heartbeatParts: string[] = [];
-  if (heartbeat.activeToolName) heartbeatParts.push(heartbeat.activeToolName);
+  if (heartbeat.activeToolName === 'AgentWait') {
+    if (heartbeat.agentWait && heartbeat.agentWait.totalCount > 1) {
+      heartbeatParts.push(t('sessionTaskDock.waitingSubagentsProgress', {
+        completed: heartbeat.agentWait.completedCount,
+        total: heartbeat.agentWait.totalCount,
+      }));
+    } else {
+      heartbeatParts.push(t('sessionTaskDock.waitingSubagents'));
+    }
+  } else if (heartbeat.activeToolName && heartbeat.activeToolName !== DEFERRED_TOOL_GATEWAY_NAME) {
+    heartbeatParts.push(heartbeat.activeToolName);
+  }
   if (heartbeat.runningBgJobCount > 0) {
     heartbeatParts.push(t('sessionTaskDock.bgJobs', { count: heartbeat.runningBgJobCount }));
   }

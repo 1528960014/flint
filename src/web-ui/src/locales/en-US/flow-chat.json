@@ -2554,6 +2554,10 @@
       "finished": "Wait ended",
       "completedUnknown": "Wait result received"
     },
+    "agentOutcome": {
+      "maxRounds": "Max turns reached",
+      "timedOut": "Timed out"
+    },
     "todoWrite": {
       "tasksCount": "{{count}} tasks",
       "progress": "({{completed}}/{{total}} completed)",
@@ -3984,6 +3988,8 @@
     "statusBlocked": "Blocked",
     "statusFailed": "Interrupted",
     "statusCancelled": "Cancelled",
+    "waitingSubagents": "Waiting for subagents",
+    "waitingSubagentsProgress": "Waiting for subagents ({{completed}}/{{total}} done)",
     "openPanel": "Open details in the side panel"
   },
   "steering": {

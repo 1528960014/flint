@@ -2554,6 +2554,10 @@
       "finished": "等待結束",
       "completedUnknown": "已傳回等待結果"
     },
+    "agentOutcome": {
+      "maxRounds": "已達輪次上限",
+      "timedOut": "逾時"
+    },
     "todoWrite": {
       "tasksCount": "{{count}} 項任務",
       "progress": "({{completed}}/{{total}} 完成)",
@@ -3984,6 +3988,8 @@
     "statusBlocked": "受阻",
     "statusFailed": "中斷",
     "statusCancelled": "已取消",
+    "waitingSubagents": "等待子代理",
+    "waitingSubagentsProgress": "等待子代理 ({{completed}}/{{total}} 完成)",
     "openPanel": "在側欄開啟詳情"
   },
   "steering": {

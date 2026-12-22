@@ -21,6 +21,7 @@ import {
 } from '@openbitfun/ui/flow-chat';
 import { useCurrentToolSessionParticipant } from './useToolSessionParticipant';
 import { interactionOutcome, readInteractionInput, readToolRecord, toolString } from './toolInteractionModel';
+import { normalizeSubagentTerminalOutcome } from './subagentTerminalOutcome';
 import { formatRuntimeToolValue } from './runtimeToolCardModel';
 
 interface AgentWaitResult {
@@ -168,10 +169,13 @@ export const AgentWaitToolCard: React.FC<ToolCardProps> = ({
           ? record.summary
           : undefined;
     const error = toolString(record.error);
-    const outcomeKey = toolString(record.outcome) || toolString(record.status);
+    const outcomeKey = normalizeSubagentTerminalOutcome(record.outcome)
+      ?? normalizeSubagentTerminalOutcome(record.status);
     const outcome = outcomeKey === 'completed' ? t('toolCards.default.completed')
-      : outcomeKey === 'failed' || outcomeKey === 'error' ? t('toolCards.default.failed')
-        : outcomeKey === 'cancelled' || outcomeKey === 'interrupted' ? t('toolCards.default.cancelled') : undefined;
+      : outcomeKey === 'max_rounds' ? t('toolCards.agentOutcome.maxRounds')
+        : outcomeKey === 'timed_out' ? t('toolCards.agentOutcome.timedOut')
+          : outcomeKey === 'error' ? t('toolCards.default.failed')
+            : outcomeKey === 'cancelled' ? t('toolCards.default.cancelled') : undefined;
     return <ToolCardSection key={taskId || index}
       label={result.results!.length > 1
         ? avatarNames[targetIndex] || toolString(record.agent_type) || toolString(record.subagent) || toolString(record.agent_id) || t('toolCards.interaction.unknownAgent')

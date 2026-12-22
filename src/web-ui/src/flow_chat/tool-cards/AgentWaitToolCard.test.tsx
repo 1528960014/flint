@@ -386,4 +386,32 @@ describe('AgentWaitToolCard', () => {
       container.remove();
     }
   });
+
+  it('renders max_rounds, stopped_max_turns, and timed_out outcomes distinctly in the result dialog', () => {
+    getState.mockReturnValue({ sessions: new Map([['session-1', session()]]) });
+    const completed = item('completed');
+    completed.toolResult = { success: true, result: { results: [
+      { bg_task_id: 'a1_bg1', agent_type: 'Scout', outcome: 'stopped_max_turns', content: 'Partial notes.' },
+      { bg_task_id: 'a2_bg1', agent_type: 'Verifier', status: 'timed_out' },
+      { bg_task_id: 'a3_bg1', agent_type: 'Reader', outcome: 'max_rounds' },
+      { bg_task_id: 'a4_bg1', agent_type: 'Summarizer', outcome: 'complete', content: 'All done.' },
+    ] } };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => root.render(<AgentWaitToolCard toolItem={completed} config={config} sessionId="session-1" />));
+      act(() => container.querySelector<HTMLButtonElement>('[data-openbitfun-part="result"]')!.click());
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain('Partial notes.');
+      expect(dialog?.textContent).toContain(flowChatEn.toolCards.agentOutcome.maxRounds);
+      expect(dialog?.textContent).toContain(flowChatEn.toolCards.agentOutcome.timedOut);
+      expect(dialog?.textContent).not.toContain(flowChatEn.toolCards.default.cancelled);
+      expect(dialog?.textContent).toContain('All done.');
+      expect(dialog?.textContent).not.toContain(flowChatEn.toolCards.default.completed);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

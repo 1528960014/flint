@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   locale: 'en-US',
   modelName: 'Test model',
   childTurnStatus: 'processing' as DialogTurn['status'],
+  childTurnFinishReason: undefined as string | undefined,
+  childTurnStartTime: undefined as number | undefined,
+  childTurnEndTime: undefined as number | undefined,
+  parentTurns: [] as any[],
   needsUserAttention: false,
 }));
 
@@ -23,8 +27,12 @@ vi.mock('@/infrastructure/i18n/hooks/useI18n', () => ({
     currentLanguage: mocks.locale,
     t: (key: string, options?: Record<string, unknown>) => {
       if (key === 'flowChatHeader.agentTreeStatus.running') return 'Running';
-      if (key === 'toolCards.default.preparing') return 'Preparing';
       if (key === 'flowChatHeader.agentTreeStatus.completed') return 'Completed';
+      if (key === 'flowChatHeader.agentTreeStatus.cancelled') return 'Cancelled';
+      if (key === 'flowChatHeader.agentTreeStatus.error') return 'Failed';
+      if (key === 'toolCards.default.preparing') return 'Preparing';
+      if (key === 'toolCards.agentOutcome.maxRounds') return 'Max turns reached';
+      if (key === 'toolCards.agentOutcome.timedOut') return 'Timed out';
       if (key === 'toolCards.taskTool.defaultAgentKind') return 'Agent';
       if (key === 'toolCards.taskTool.openInPanel') return 'Open in side panel';
       if (typeof options?.defaultValue === 'string') return options.defaultValue;
@@ -62,7 +70,7 @@ vi.mock('../store/FlowChatStore', () => ({
           remoteConnectionId: 'remote-1',
           remoteSshHost: 'host-1',
           config: { agentType: 'Ultimate' },
-          dialogTurns: [],
+          dialogTurns: mocks.parentTurns,
         }],
       ]);
       if (mocks.includeChildSession) {
@@ -82,6 +90,9 @@ vi.mock('../store/FlowChatStore', () => ({
           dialogTurns: mocks.includeChildTurn ? [{
             id: 'child-turn',
             status: mocks.childTurnStatus,
+            finishReason: mocks.childTurnFinishReason,
+            startTime: mocks.childTurnStartTime,
+            endTime: mocks.childTurnEndTime,
             modelRounds: [],
           }] : [],
         });
@@ -171,6 +182,10 @@ describeWithJsdom('AgentControlToolCard', () => {
     mocks.locale = 'en-US';
     mocks.modelName = 'Test model';
     mocks.childTurnStatus = 'processing';
+    mocks.childTurnFinishReason = undefined;
+    mocks.childTurnStartTime = undefined;
+    mocks.childTurnEndTime = undefined;
+    mocks.parentTurns = [];
     mocks.needsUserAttention = false;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -303,5 +318,102 @@ describeWithJsdom('AgentControlToolCard', () => {
       childSessionId: 'flint-subagent-0123456789abcdef0123456789abcdef',
       parentSessionId: 'parent-session',
     }));
+  });
+
+  it('distinguishes max_rounds and timed_out from cancelled using latestTurn.finishReason and keeps elapsed on completed', async () => {
+    mocks.childTurnStatus = 'cancelled';
+    mocks.childTurnFinishReason = 'max_rounds';
+    mocks.childTurnStartTime = 1_000;
+    mocks.childTurnEndTime = 13_000;
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={agentToolItem('AgentSpawn')} config={config} sessionId="parent-session" />,
+    ));
+    const maxRoundsStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(maxRoundsStrip.getAttribute('data-state')).toBe('failed');
+    expect(maxRoundsStrip.textContent).toContain('Max turns reached');
+    expect(maxRoundsStrip.textContent).not.toContain('Cancelled');
+    expect(maxRoundsStrip.textContent).toContain('12s');
+
+    mocks.childTurnStatus = 'cancelled';
+    mocks.childTurnFinishReason = 'timed_out';
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={agentToolItem('AgentSpawn')} config={config} sessionId="parent-session" />,
+    ));
+    const timedOutStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(timedOutStrip.getAttribute('data-state')).toBe('failed');
+    expect(timedOutStrip.textContent).toContain('Timed out');
+    expect(timedOutStrip.textContent).not.toContain('Cancelled');
+
+    mocks.childTurnStatus = 'cancelled';
+    mocks.childTurnFinishReason = 'cancelled';
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={agentToolItem('AgentSpawn')} config={config} sessionId="parent-session" />,
+    ));
+    const cancelledStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(cancelledStrip.getAttribute('data-state')).toBe('cancelled');
+    expect(cancelledStrip.textContent).toContain('Cancelled');
+
+    mocks.childTurnStatus = 'completed';
+    mocks.childTurnFinishReason = 'complete';
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={agentToolItem('AgentSpawn')} config={config} sessionId="parent-session" />,
+    ));
+    const completedStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(completedStrip.getAttribute('data-state')).toBe('completed');
+    expect(completedStrip.textContent).toContain('12s');
+  });
+
+  it('calibrates terminal state from matching parent AgentWait receipt by bg_task_id and session_id', async () => {
+    mocks.childTurnStatus = 'cancelled';
+    mocks.childTurnFinishReason = undefined;
+    mocks.parentTurns = [{
+      id: 'p-turn-1',
+      modelRounds: [{
+        items: [{
+          id: 'wait-1',
+          type: 'tool',
+          toolName: 'CallDeferredTool',
+          status: 'completed',
+          toolCall: { id: 'wait-1', input: { tool_name: 'AgentWait', args: { task_ids: ['bg-42'] } } },
+          toolResult: {
+            success: true,
+            result: { results: [{ bg_task_id: 'bg-42', outcome: 'stopped_max_turns' }] },
+          },
+        }],
+      }],
+    }];
+    const spawnWithBg = agentToolItem('AgentSpawn', {
+      toolResult: { success: true, result: { bg_task_id: 'bg-42', status: 'running' } },
+    });
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={spawnWithBg} config={config} sessionId="parent-session" />,
+    ));
+    const maxTurnsStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(maxTurnsStrip.getAttribute('data-state')).toBe('failed');
+    expect(maxTurnsStrip.textContent).toContain('Max turns reached');
+
+    // Also calibrate when child session is absent and only session_id matches
+    mocks.includeChildSession = false;
+    mocks.parentTurns = [{
+      id: 'p-turn-2',
+      modelRounds: [{
+        items: [{
+          id: 'wait-2',
+          type: 'tool',
+          toolName: 'AgentWait',
+          status: 'completed',
+          toolResult: {
+            success: true,
+            result: { results: [{ session_id: 'child-session', status: 'timed_out' }] },
+          },
+        }],
+      }],
+    }];
+    await act(async () => root.render(
+      <AgentControlToolCard toolItem={spawnWithBg} config={config} sessionId="parent-session" />,
+    ));
+    const missingChildStrip = container.querySelector('[data-openbitfun-component="subagent-element-deal-strip"]')!;
+    expect(missingChildStrip.getAttribute('data-state')).toBe('failed');
+    expect(missingChildStrip.textContent).toContain('Timed out');
   });
 });

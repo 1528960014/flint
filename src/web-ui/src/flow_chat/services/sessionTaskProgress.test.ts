@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AnyFlowItem, DialogTurn, FlowToolItem, TodoItem } from '../types/flow-chat';
+import type { AnyFlowItem, DialogTurn, FlowToolItem, Session, TodoItem } from '../types/flow-chat';
 import {
   deriveSessionTaskProgress,
+  hasActiveAgentWaitTool,
   sessionTaskBaseToolName,
   type SessionTaskModeId,
 } from './sessionTaskProgress';
@@ -400,5 +401,147 @@ describe('standard/freehand pulse and visibility', () => {
   it('freehand with a todo-free finished turn renders nothing', () => {
     const progress = derive('freehand', [turn({ items: [toolItem('Read', { file_path: 'a.ts' })] })]);
     expect(progress.visible).toBe(false);
+  });
+});
+
+describe('CallDeferredTool unwrapping and AgentWait progress', () => {
+  function subagentSession(id: string, status: DialogTurn['status']): Session {
+    return {
+      sessionId: id,
+      sessionKind: 'subagent',
+      parentSessionId: 'session-1',
+      status: status === 'error' ? 'error' : 'active',
+      config: {},
+      createdAt: 1000,
+      lastActiveAt: 1000,
+      error: null,
+      dialogTurns: [{
+        id: `t-${id}`,
+        sessionId: id,
+        userMessage: { id: `u-${id}`, content: 'go', timestamp: 1000 },
+        modelRounds: [],
+        status,
+        startTime: 1000,
+      } as DialogTurn],
+    } as Session;
+  }
+
+  it('unwraps CallDeferredTool for running activeToolName and research counters', () => {
+    const progress = derive('research', [turn({
+      status: 'processing',
+      items: [
+        toolItem('CallDeferredTool', {
+          tool_name: 'WebSearch',
+          args: { query: 'flint research' },
+        }),
+        toolItem('mcp__flint-kernel__CallDeferredTool', {
+          tool_name: 'AgentSpawn',
+          args: { agent: 'Scout', prompt: 'check' },
+        }),
+        toolItem('CallDeferredTool', {
+          tool_name: 'ResearchNotebook',
+          args: { action: 'add_evidence', cards: [{}, {}] },
+        }, {
+          toolResult: { success: true, result: { total: 2 } },
+        }),
+        toolItem('CallDeferredTool', {
+          tool_name: 'AgentWait',
+          args: { task_ids: ['bg-1', 'bg-2'] },
+        }, {
+          status: 'running',
+        }),
+      ],
+    })]);
+
+    expect(progress.heartbeat.activeToolName).toBe('AgentWait');
+    expect(progress.research).toEqual({
+      sourceCount: 1,
+      subagentCount: 1,
+      evidenceCardCount: 2,
+      draftRound: 0,
+      counterChecked: false,
+      savedReportPath: undefined,
+    });
+  });
+
+  it('never exposes raw CallDeferredTool when tool_name is not yet available, and reads partialParams', () => {
+    const streamingUnknown = derive('standard', [turn({
+      status: 'processing',
+      items: [
+        toolItem('CallDeferredTool', {}, { status: 'streaming' }),
+      ],
+    })]);
+    expect(streamingUnknown.heartbeat.activeToolName).toBeUndefined();
+
+    const streamingKnown = derive('standard', [turn({
+      status: 'processing',
+      items: [
+        toolItem('CallDeferredTool', {}, {
+          status: 'streaming',
+          partialParams: { tool_name: 'AgentWait', args: { task_ids: ['bg-1', 'bg-2'] } },
+        }),
+      ],
+    })]);
+    expect(streamingKnown.heartbeat.activeToolName).toBe('AgentWait');
+    expect(hasActiveAgentWaitTool([turn({
+      status: 'processing',
+      items: [
+        toolItem('CallDeferredTool', { tool_name: 'AgentWait', args: { task_ids: ['bg-1'] } }, { status: 'running' }),
+      ],
+    })])).toBe(true);
+  });
+
+  it('computes AgentWait completed/total counts from linked child sessions and result receipts', () => {
+    const spawns = [1, 2, 3, 4, 5].map((i) => toolItem('AgentSpawn', { agent: 'Scout' }, {
+      id: `spawn-${i}`,
+      subagentSessionId: `child-${i}`,
+      toolResult: { success: true, result: { bg_task_id: `bg-${i}`, status: 'running' } },
+    }));
+    const sessions = new Map<string, Session>([
+      ['child-1', subagentSession('child-1', 'completed')],
+      ['child-2', subagentSession('child-2', 'cancelled')],
+      ['child-3', subagentSession('child-3', 'error')],
+      ['child-4', subagentSession('child-4', 'processing')],
+      ['child-5', subagentSession('child-5', 'processing')],
+    ]);
+
+    const turns = [turn({
+      status: 'processing',
+      items: [
+        ...spawns,
+        toolItem('CallDeferredTool', {
+          tool_name: 'AgentWait',
+          args: { task_ids: ['bg-1', 'bg-2', 'bg-3', 'bg-4', 'bg-5'] },
+        }, {
+          status: 'running',
+        }),
+      ],
+    })];
+
+    const progress = deriveSessionTaskProgress({
+      mode: 'research',
+      turns,
+      runningBgJobCount: 0,
+      nowMs: NOW,
+      sessions,
+      parentSessionId: 'session-1',
+    });
+
+    expect(progress.heartbeat.activeToolName).toBe('AgentWait');
+    expect(progress.heartbeat.agentWait).toEqual({ completedCount: 3, totalCount: 5 });
+
+    const fromPartialReceipt = derive('research', [turn({
+      status: 'processing',
+      items: [
+        toolItem('AgentWait', { task_ids: ['bg-a', 'bg-b', 'bg-c'] }, {
+          status: 'running',
+          toolResult: {
+            success: true,
+            result: { results: [{ bg_task_id: 'bg-a' }], pending_bg_task_ids: ['bg-b', 'bg-c'] },
+          },
+        }),
+      ],
+    })]);
+    expect(fromPartialReceipt.heartbeat.agentWait).toEqual({ completedCount: 1, totalCount: 3 });
   });
 });

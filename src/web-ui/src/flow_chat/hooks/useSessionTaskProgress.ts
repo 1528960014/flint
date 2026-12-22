@@ -13,9 +13,11 @@ import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStor
 import { resolveKernelPresetIdFromMode } from '../components/KernelPresetSelector';
 import {
   deriveSessionTaskProgress,
+  hasActiveAgentWaitTool,
   type SessionTaskModeId,
   type SessionTaskProgress,
 } from '../services/sessionTaskProgress';
+import { sessionLineageLifecycleForSession } from '../utils/sessionLineage';
 
 const SESSION_TASK_MODE_IDS: ReadonlySet<string> = new Set([
   'standard',
@@ -39,6 +41,7 @@ export function useSessionTaskProgress(
     return flowChatStore.getState().sessions.get(sessionId);
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [childWaitSignature, setChildWaitSignature] = useState('');
   const allBgJobs = useOrchestrationStore((state) => state.bgJobs);
 
   useEffect(() => {
@@ -64,6 +67,31 @@ export function useSessionTaskProgress(
     [allBgJobs, sessionId],
   );
 
+  const waitingForAgents = Boolean(session && hasActiveAgentWaitTool(session.dialogTurns));
+
+  // 仅在存在活跃 AgentWait 时按需订阅子代理生命周期变化，避免无关会话流式更新触发重渲染。
+  useEffect(() => {
+    if (!sessionId || !waitingForAgents) {
+      setChildWaitSignature('');
+      return;
+    }
+
+    const selectSignature = (state: { sessions: Map<string, Session> }) => {
+      const parts: string[] = [];
+      for (const candidate of state.sessions.values()) {
+        if (candidate.parentSessionId !== sessionId) continue;
+        parts.push(`${candidate.sessionId}:${sessionLineageLifecycleForSession(candidate)}`);
+      }
+      parts.sort();
+      return parts.join('|');
+    };
+
+    setChildWaitSignature(selectSignature(flowChatStore.getState()));
+    return flowChatStore.subscribeSelector(selectSignature, (nextSignature) => {
+      setChildWaitSignature(nextSignature);
+    });
+  }, [sessionId, waitingForAgents]);
+
   const progress = useMemo(() => {
     if (!session) return null;
     const mode = sessionTaskModeFromSession(session);
@@ -73,8 +101,10 @@ export function useSessionTaskProgress(
       turns: session.dialogTurns,
       runningBgJobCount,
       nowMs,
+      sessions: waitingForAgents ? flowChatStore.getState().sessions : undefined,
+      parentSessionId: sessionId ?? undefined,
     });
-  }, [session, runningBgJobCount, nowMs]);
+  }, [session, runningBgJobCount, nowMs, waitingForAgents, childWaitSignature, sessionId]);
 
   // Heartbeat only while a turn is actually running; idle sessions never tick.
   const turnInProgress = progress?.heartbeat.turnInProgress === true;

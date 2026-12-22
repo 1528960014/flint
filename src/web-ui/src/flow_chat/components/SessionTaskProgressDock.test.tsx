@@ -206,4 +206,58 @@ describe('SessionTaskProgressDock', () => {
     expect(panel.textContent).toContain('.flint/reports/wisp-bench.md');
     await dock.unmount();
   });
+
+  it('maps AgentWait heartbeat to human-readable subagent wait summary and never shows CallDeferredTool', async () => {
+    mockProgress.mockReturnValue(baseProgress({
+      mode: 'research',
+      research: { sourceCount: 1, subagentCount: 5, evidenceCardCount: 0, draftRound: 0, counterChecked: false },
+      heartbeat: {
+        activeToolName: 'AgentWait',
+        agentWait: { completedCount: 3, totalCount: 5 },
+        runningBgJobCount: 0,
+        elapsedMs: 12_000,
+        turnInProgress: true,
+      },
+    }));
+    const dock = await renderDock();
+    await dock.mounted();
+    const hb = dock.container.querySelector('.flint-task-dock__heartbeat') as HTMLElement;
+    expect(hb.textContent).toContain('sessionTaskDock.waitingSubagentsProgress:{"completed":3,"total":5}');
+    expect(hb.textContent).not.toContain('CallDeferredTool');
+    await dock.unmount();
+
+    mockProgress.mockReturnValue(baseProgress({
+      mode: 'research',
+      research: { sourceCount: 1, subagentCount: 1, evidenceCardCount: 0, draftRound: 0, counterChecked: false },
+      heartbeat: {
+        activeToolName: 'AgentWait',
+        agentWait: { completedCount: 0, totalCount: 1 },
+        runningBgJobCount: 0,
+        turnInProgress: true,
+      },
+    }));
+    const dock2 = await renderDock();
+    await dock2.mounted();
+    const hb2 = dock2.container.querySelector('.flint-task-dock__heartbeat') as HTMLElement;
+    expect(hb2.textContent).toContain('sessionTaskDock.waitingSubagents');
+    expect(hb2.textContent).not.toContain('waitingSubagentsProgress');
+    await dock2.unmount();
+
+    mockProgress.mockReturnValue(baseProgress({
+      mode: 'research',
+      research: { sourceCount: 1, subagentCount: 1, evidenceCardCount: 0, draftRound: 0, counterChecked: false },
+      heartbeat: {
+        activeToolName: 'CallDeferredTool',
+        runningBgJobCount: 0,
+        elapsedMs: 5_000,
+        turnInProgress: true,
+      },
+    }));
+    const dock3 = await renderDock();
+    await dock3.mounted();
+    const hb3 = dock3.container.querySelector('.flint-task-dock__heartbeat') as HTMLElement;
+    expect(hb3.textContent).not.toContain('CallDeferredTool');
+    expect(hb3.textContent).toContain('0:05');
+    await dock3.unmount();
+  });
 });
