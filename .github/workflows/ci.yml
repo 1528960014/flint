@@ -647,7 +647,12 @@ jobs:
 
       - name: Generate web API bindings
         if: needs.build-impact.outputs.frontend_required != 'false'
-        run: pnpm --dir src/web-ui run gen:types
+        run: |
+          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"openbitfun-app-server-protocol"'; then
+            pnpm --dir src/web-ui run gen:types
+          else
+            echo "openbitfun-app-server-protocol crate not present in workspace; skipping legacy web API bindings generation"
+          fi
 
       - name: Build design-system packages
         if: needs.build-impact.outputs.frontend_required != 'false'

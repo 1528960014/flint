@@ -371,6 +371,9 @@ pub async fn collab_mount_agent(
         allow_project_memory_read: request.allow_project_memory_read.unwrap_or(false),
         role_preset: request.role_preset,
         endpoint_slug: request.endpoint_slug,
+        acp_client_id: None,
+        capabilities: Vec::new(),
+        self_owned_trusted: false,
     };
     let root=if let Some(id)=request.workspace_id {
         let ws=state.workspace_service.require_workspace(&id).await.map_err(|_| "unknown workspace")?;

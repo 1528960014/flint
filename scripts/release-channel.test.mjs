@@ -69,6 +69,7 @@ test('build version projection and verification work without npm workspace lockf
     'package.json',
     'OpenBitFun-Installer/package.json',
     'src/web-ui/package.json',
+    'src/apps/electron/package.json',
   ];
   for (const relative of jsonFiles) {
     writeFixture(root, relative, JSON.stringify({ version: '1.0.0' }));
