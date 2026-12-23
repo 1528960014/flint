@@ -73,6 +73,14 @@ import { FlowChatManager } from '../../services/FlowChatManager';
 import { useSessionReadOnOpen } from '../../hooks/useSessionReadOnOpen';
 import { isImeOwnedKeyboardEvent } from '@/shared/utils/ime';
 import { bindBtwTailFollow } from './btwTailFollow';
+import {
+  SubagentInspectorSubheader,
+  SubagentSiblingRail,
+  SubagentSummaryView,
+  useSubagentInspectorSiblings,
+  type SubagentInspectorViewTab,
+} from './SubagentInspectorChrome';
+import { deriveSubagentCardTelemetry, formatCompactModelName } from '../../utils/subagentCardSummary';
 
 function findReviewChildByRequestId(
   parentSessionId: string | null | undefined,
@@ -241,7 +249,33 @@ const BtwSessionPanelContent: React.FC<BtwSessionPanelProps & { viewState: BtwPa
         character: subagentCharacter,
       })
       : displayTitle?.trim() || resolveSessionTitle(childSession, childTitleFallback);
-  const headerModelName = childKind === 'subagent' ? childSession?.config?.modelName?.trim() : undefined;
+  const headerModelName = childKind === 'subagent'
+    ? formatCompactModelName(childSession?.config?.modelName)
+    : undefined;
+  const isUnifiedSubagentInspector = childKind === 'subagent' && viewKind !== 'review-check';
+  const inspectorSiblings = useSubagentInspectorSiblings(
+    parentSessionId,
+    childSessionId,
+    isUnifiedSubagentInspector,
+  );
+  const subagentTelemetry = useMemo(
+    () => (isUnifiedSubagentInspector && childSession
+      ? deriveSubagentCardTelemetry(childSession, undefined, t)
+      : null),
+    [childSession, isUnifiedSubagentInspector, t],
+  );
+  const subagentHasSummary = Boolean(
+    isUnifiedSubagentInspector && subagentTelemetry?.finalMarkdown,
+  );
+  const [inspectorTabChoice, setInspectorTabChoice] = useState<'auto' | SubagentInspectorViewTab>('auto');
+  useEffect(() => {
+    setInspectorTabChoice('auto');
+  }, [childSessionId]);
+  const activeInspectorTab: SubagentInspectorViewTab = !subagentHasSummary
+    ? 'trace'
+    : inspectorTabChoice === 'auto'
+      ? (subagentAvatarStatus === 'completed' ? 'summary' : 'trace')
+      : inspectorTabChoice;
   const [projectSession] = useState(() => createSessionVirtualItemProjector({ reuseSnapshotsAcrossMounts: true }));
   const sessionVirtualItems = useMemo(
     () => projectSession(childSession ?? null),
@@ -1087,6 +1121,14 @@ const BtwSessionPanelContent: React.FC<BtwSessionPanelProps & { viewState: BtwPa
         data-openbitfun-view="session"
         data-openbitfun-state={retainsReviewActionBarLayout ? 'hasActionBar' : undefined}
       >
+        {isUnifiedSubagentInspector && (
+          <SubagentSiblingRail
+            parentSessionId={parentSessionId}
+            activeChildSessionId={childSession.sessionId}
+            siblings={inspectorSiblings}
+          />
+        )}
+
         <div className="btw-session-panel__header" data-openbitfun-component="btw-session-panel" data-openbitfun-part="header">
           <Toolbar size="sm" leading={(
             <div className="btw-session-panel__header-left" data-openbitfun-component="btw-session-panel" data-openbitfun-part="headerMain">
@@ -1149,6 +1191,16 @@ const BtwSessionPanelContent: React.FC<BtwSessionPanelProps & { viewState: BtwPa
           )} />
         </div>
 
+        {isUnifiedSubagentInspector && (
+          <SubagentInspectorSubheader
+            parentSessionId={parentSessionId}
+            childSession={childSession}
+            activeTab={activeInspectorTab}
+            hasSummary={subagentHasSummary}
+            onTabChange={setInspectorTabChoice}
+          />
+        )}
+
         {activePermissionBatch ? (
           <div className="btw-session-panel__permission-approval">
             <ChatInputApprovalBand
@@ -1203,7 +1255,12 @@ const BtwSessionPanelContent: React.FC<BtwSessionPanelProps & { viewState: BtwPa
               </div>
             )}
           </div>
-          {virtualItems.length === 0 ? (
+          {isUnifiedSubagentInspector && activeInspectorTab === 'summary' && subagentTelemetry?.finalMarkdown ? (
+            <SubagentSummaryView
+              markdown={subagentTelemetry.finalMarkdown}
+              onInspectTrace={() => setInspectorTabChoice('trace')}
+            />
+          ) : virtualItems.length === 0 ? (
             !isReviewDetail || reviewDetailNotices.length === 0 ? (
               <div className="btw-session-panel__empty-state" data-openbitfun-component="btw-session-panel" data-openbitfun-part="empty">{t('session.empty')}</div>
             ) : null

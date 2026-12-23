@@ -20,6 +20,14 @@ import {
 import { getReviewerContextBySubagentId } from '@/shared/services/reviewTeamService';
 import type { ReviewerContext } from '@/shared/services/reviewTeamService';
 import { openBtwSessionInAuxPane } from '../services/btwSessionPane';
+import { useActiveInspectorSubagentSessionId } from '../hooks/useActiveInspectorSubagentSessionId';
+import {
+  areSubagentTelemetryEqual,
+  deriveSubagentCardTelemetry,
+  EMPTY_SUBAGENT_TELEMETRY,
+  extractSubagentTaskTitle,
+  type SubagentCardTelemetry,
+} from '../utils/subagentCardSummary';
 import { flowChatStore } from '../store/FlowChatStore';
 import { deriveSubagentExecutionStatus, findProjectedSession } from '../utils/subagentProjection';
 import { sessionLineageLifecycleForSession } from '../utils/sessionLineage';
@@ -141,6 +149,7 @@ interface LinkedSubagentSnapshot {
   endTime: number | null;
   error: string;
   isStreaming: boolean;
+  telemetry: SubagentCardTelemetry;
 }
 
 const EMPTY_LINKED_SUBAGENT_SNAPSHOT: LinkedSubagentSnapshot = {
@@ -155,9 +164,15 @@ const EMPTY_LINKED_SUBAGENT_SNAPSHOT: LinkedSubagentSnapshot = {
   endTime: null,
   error: '',
   isStreaming: false,
+  telemetry: EMPTY_SUBAGENT_TELEMETRY,
 };
 
-function selectLinkedSubagentSnapshot(state: FlowChatState, sessionId: string): LinkedSubagentSnapshot {
+function selectLinkedSubagentSnapshot(
+  state: FlowChatState,
+  sessionId: string,
+  toolItem: FlowToolItem,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): LinkedSubagentSnapshot {
   if (!sessionId) {
     return EMPTY_LINKED_SUBAGENT_SNAPSHOT;
   }
@@ -175,6 +190,7 @@ function selectLinkedSubagentSnapshot(state: FlowChatState, sessionId: string): 
     endTime: turn?.endTime ?? null,
     error: turn?.error ?? '',
     isStreaming: turn?.modelRounds?.some((round) => round.isStreaming) ?? false,
+    telemetry: deriveSubagentCardTelemetry(session, toolItem, t),
   };
 }
 
@@ -191,6 +207,7 @@ function areLinkedSubagentSnapshotsEqual(a: LinkedSubagentSnapshot, b: LinkedSub
     && a.endTime === b.endTime
     && a.error === b.error
     && a.isStreaming === b.isStreaming
+    && areSubagentTelemetryEqual(a.telemetry, b.telemetry)
   );
 }
 
@@ -303,26 +320,29 @@ const TaskLaunchDisplay: React.FC<ToolCardProps> = ({
     }
     return typeof flowChatStore.subscribeSelector === 'function'
       ? flowChatStore.subscribeSelector(
-          state => selectLinkedSubagentSnapshot(state, linkedSubagentSessionId),
+          state => selectLinkedSubagentSnapshot(state, linkedSubagentSessionId, toolItem, t),
           () => listener(),
           { isEqual: areLinkedSubagentSnapshotsEqual },
         )
       : flowChatStore.subscribe(() => listener());
-  }, [linkedSubagentSessionId]);
+  }, [linkedSubagentSessionId, t, toolItem]);
   const readSubagentSnapshot = useCallback(() => {
-    const next = selectLinkedSubagentSnapshot(flowChatStore.getState(), linkedSubagentSessionId);
+    const next = selectLinkedSubagentSnapshot(flowChatStore.getState(), linkedSubagentSessionId, toolItem, t);
     const prev = cachedSubagentSnapshotRef.current;
     if (areLinkedSubagentSnapshotsEqual(prev, next)) {
       return prev;
     }
     cachedSubagentSnapshotRef.current = next;
     return next;
-  }, [linkedSubagentSessionId]);
-  useSyncExternalStore(
+  }, [linkedSubagentSessionId, t, toolItem]);
+  const linkedSnapshot = useSyncExternalStore(
     subscribeSubagentSnapshot,
     readSubagentSnapshot,
     readSubagentSnapshot,
   );
+  const activeInspectorSessionId = typeof useActiveInspectorSubagentSessionId === 'function'
+    ? useActiveInspectorSubagentSessionId()
+    : null;
   const linkedSubagentSession = linkedSubagentSessionId
     ? flowChatStore.getState().sessions.get(linkedSubagentSessionId)
     : undefined;
@@ -575,6 +595,11 @@ const TaskLaunchDisplay: React.FC<ToolCardProps> = ({
       : `${Math.max(1, Math.round(elapsedMs / 1000))}s`
     : undefined;
 
+  const telemetry = linkedSubagentSessionId
+    ? linkedSnapshot.telemetry
+    : deriveSubagentCardTelemetry(undefined, toolItem, t);
+  const derivedTaskTitle = extractSubagentTaskTitle(taskDesc) || undefined;
+
   return (
     <div
       lang={currentLanguage}
@@ -590,6 +615,15 @@ const TaskLaunchDisplay: React.FC<ToolCardProps> = ({
         agentTypeLabel={taskAgentTypeLabel}
         modelName={dealStripModel}
         description={taskDesc}
+        taskTitle={derivedTaskTitle}
+        liveActivity={telemetry.liveActivity || undefined}
+        resultSnippet={telemetry.resultSnippet || undefined}
+        errorSummary={telemetry.errorSummary || undefined}
+        stepCount={telemetry.stepCount || undefined}
+        searchCount={telemetry.searchCount || undefined}
+        readCount={telemetry.readCount || undefined}
+        startedAtMs={telemetry.startedAtMs}
+        isSelected={Boolean(linkedSubagentSessionId && activeInspectorSessionId === linkedSubagentSessionId)}
         state={dealStripState}
         statusLabel={statusLabel}
         elapsedLabel={elapsedLabel}

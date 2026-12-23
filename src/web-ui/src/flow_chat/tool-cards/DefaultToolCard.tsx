@@ -21,6 +21,65 @@ const MAX_PREVIEW_CHARS = 4000;
 const INLINE_PREVIEW_CHARS = 72;
 const INLINE_PREVIEW_SCAN_CHARS = 512;
 
+const FRIENDLY_TOOL_ACTION_KEYS: Record<string, { labelKey: string; defaultLabel: string; targetKeys: string[] }> = {
+  memory_search: {
+    labelKey: 'toolCards.friendlyTools.memorySearch',
+    defaultLabel: 'Search memory',
+    targetKeys: ['query', 'q'],
+  },
+  memory_remember: {
+    labelKey: 'toolCards.friendlyTools.memoryRemember',
+    defaultLabel: 'Save memory',
+    targetKeys: ['title', 'text'],
+  },
+  ResearchNotebook: {
+    labelKey: 'toolCards.friendlyTools.researchNotebook',
+    defaultLabel: 'Research notebook',
+    targetKeys: ['action', 'title', 'topic'],
+  },
+  InspectImage: {
+    labelKey: 'toolCards.friendlyTools.inspectImage',
+    defaultLabel: 'Inspect image',
+    targetKeys: ['path', 'image_path', 'file_path'],
+  },
+  ReadPdf: {
+    labelKey: 'toolCards.friendlyTools.readPdf',
+    defaultLabel: 'Read PDF',
+    targetKeys: ['path', 'file_path'],
+  },
+};
+
+function basenameFromPath(value: string): string {
+  const parts = value.split(/[/\\]/).filter(Boolean);
+  return parts[parts.length - 1] || value;
+}
+
+function resolveFriendlyToolPresentation(
+  toolName: string,
+  input: unknown,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): { displayName: string; summary: string } | null {
+  const entry = FRIENDLY_TOOL_ACTION_KEYS[toolName];
+  if (!entry) return null;
+  const translated = t(entry.labelKey, { defaultValue: entry.defaultLabel });
+  const displayName = translated && translated !== entry.labelKey ? translated : entry.defaultLabel;
+  let target = '';
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>;
+    for (const key of entry.targetKeys) {
+      const raw = record[key];
+      if (typeof raw === 'string' && raw.trim()) {
+        target = key.includes('path') ? basenameFromPath(raw.trim()) : raw.trim();
+        break;
+      }
+    }
+  }
+  return {
+    displayName,
+    summary: target ? truncatePreview(target, INLINE_PREVIEW_CHARS) : '',
+  };
+}
+
 function sanitizeToolInput(input: any): any {
   if (input === null || input === undefined) return input;
   if (Array.isArray(input)) return input;
@@ -135,6 +194,10 @@ export const DefaultToolCard: React.FC<ToolCardProps> = ({
   }, [applyExpandedState, canExpand, isExpanded, onExpand, setIsExpanded]);
 
   const resultSummary = hasResult && status === 'completed' ? getInlinePreview(toolResult?.result) : undefined;
+  const friendlyTool = useMemo(
+    () => resolveFriendlyToolPresentation(config.toolName, filteredInput, t),
+    [config.toolName, filteredInput, t],
+  );
 
   const showConfirmationHighlight = needsConfirmation;
 
@@ -144,12 +207,12 @@ export const DefaultToolCard: React.FC<ToolCardProps> = ({
         status={status}
         isExpanded={isExpanded}
         onToggle={canExpand ? handleToggleExpand : undefined}
-        displayName={t('toolCards.common.invokeTool')}
+        displayName={friendlyTool?.displayName ?? t('toolCards.common.invokeTool')}
         toolName={config.toolName}
         description={config.description}
         hasDetails={canExpand}
         icon={isShellToolName(toolItem.toolName) ? <Icon name="square-terminal" size="sm" /> : config.icon ?? undefined}
-        summary={config.toolName}
+        summary={friendlyTool ? friendlyTool.summary : config.toolName}
         resultSummary={resultSummary}
         statusDescription={getToolCardStatusDescription(needsConfirmation ? 'pending_confirmation' : status, t, errorMessage)}
         inputLabel={t('toolCards.common.inputParams')}

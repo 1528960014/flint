@@ -30,6 +30,16 @@ let backendRuns: BackendRunRef[] = [];
 let backendListenerInstalled = false;
 let chatHookInstalled = false;
 let pollTimer: number | null = null;
+let pollInFlight = false;
+let activeAttemptCleanup: (() => void) | null = null;
+
+export function stopAllDeckPolling(): void {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  pollInFlight = false;
+}
 
 function runtime(): Record<string, any> {
   return typeof window !== 'undefined' ? (window as any).app || {} : {};
@@ -162,9 +172,11 @@ export async function cancelTrackedBackendRuns(): Promise<void> {
   const host = runtime();
   const active = [...backendRuns];
   backendRuns = [];
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
+  stopAllDeckPolling();
+  if (activeAttemptCleanup) {
+    const cleanup = activeAttemptCleanup;
+    activeAttemptCleanup = null;
+    cleanup();
   }
   for (const run of active) {
     try {
@@ -259,27 +271,55 @@ export async function tryReadDeckSlideFile(
   }
 }
 
+async function listProjectDirEntries(dirPath: string): Promise<Set<string> | null> {
+  const host = runtime();
+  if (!host.fs?.readdir || !dirPath) return null;
+  try {
+    const raw = await host.fs.readdir(dirPath);
+    if (!Array.isArray(raw)) return null;
+    const names = new Set<string>();
+    for (const item of raw) {
+      if (typeof item === 'string' && item) {
+        names.add(item);
+      } else if (item && typeof item === 'object' && typeof item.name === 'string' && item.name) {
+        names.add(item.name);
+      }
+    }
+    return names;
+  } catch {
+    return null;
+  }
+}
+
 export async function readDeckFromProjectFiles(workspaceSubdir: string): Promise<DeckSnapshot | null> {
+  const rootDir = deckProjectDir(workspaceSubdir);
+  const rootEntries = await listProjectDirEntries(rootDir);
+  if (rootEntries !== null && !rootEntries.has('project.json') && !rootEntries.has('slides')) {
+    return null;
+  }
+
   const readFile = createProjectReader(workspaceSubdir);
   const current = useDeckStore.getState().deck;
 
   // First check outline_ready state so outline review renders without waiting for slides.
-  try {
-    const outlinePlan = await readDeckProjectOutline(readFile);
-    if (outlinePlan?.status === 'outline_ready') {
-      return {
-        ...current,
-        title: outlinePlan.title || current.title,
-        status: 'outline_ready',
-        theme: outlinePlan.theme || current.theme,
-        imageMode: outlinePlan.imageMode || current.imageMode,
-        outline: outlinePlan.outline || [],
-        slide_order: outlinePlan.slide_order || [],
-        updatedAt: Date.now(),
-      };
+  if (rootEntries === null || rootEntries.has('project.json')) {
+    try {
+      const outlinePlan = await readDeckProjectOutline(readFile);
+      if (outlinePlan?.status === 'outline_ready') {
+        return {
+          ...current,
+          title: outlinePlan.title || current.title,
+          status: 'outline_ready',
+          theme: outlinePlan.theme || current.theme,
+          imageMode: outlinePlan.imageMode || current.imageMode,
+          outline: outlinePlan.outline || [],
+          slide_order: outlinePlan.slide_order || [],
+          updatedAt: Date.now(),
+        };
+      }
+    } catch {
+      // Fall through to full contract read.
     }
-  } catch {
-    // Fall through to full contract read.
   }
 
   try {
@@ -381,6 +421,130 @@ export interface RunBackendOptions {
   imageContexts?: ImageContextItem[];
 }
 
+const NO_OUTPUT_MODEL_WARNING =
+  '本轮 AI 未生成大纲或幻灯片文件，请检查当前默认模型是否支持原生工具调用（Tool Calling），或切换模型后重试。';
+
+export type NormalizedBackendEventKind =
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'tool'
+  | 'text'
+  | 'progress'
+  | 'other';
+
+export interface NormalizedBackendEvent {
+  kind: NormalizedBackendEventKind;
+  rawKind: string;
+  sessionId: string;
+  turnId: string;
+  toolName?: string;
+  toolPhase?: string;
+  isFileWriteTool?: boolean;
+  textSnippet?: string;
+  errorMessage?: string;
+}
+
+export function normalizeBackendEvent(event: any): NormalizedBackendEvent | null {
+  if (!event || typeof event !== 'object') return null;
+  const rawKind = String(event.sourceEvent || event.type || event.event || '').trim();
+  const sessionId = String(event.sessionId || event.session_id || '');
+  const turnId = String(event.turnId || event.turn_id || '');
+
+  if (
+    rawKind === 'dialog-turn-completed'
+    || rawKind === 'turn.completed'
+    || rawKind === 'turn_completed'
+    || rawKind === 'done'
+  ) {
+    if (event.success === false) {
+      return {
+        kind: 'failed',
+        rawKind,
+        sessionId,
+        turnId,
+        errorMessage: String(event.error || event.message || event.finishReason || 'Generation failed'),
+      };
+    }
+    return { kind: 'completed', rawKind, sessionId, turnId };
+  }
+
+  if (
+    rawKind === 'dialog-turn-failed'
+    || rawKind === 'turn.failed'
+    || rawKind === 'turn_failed'
+    || rawKind === 'error'
+  ) {
+    return {
+      kind: 'failed',
+      rawKind,
+      sessionId,
+      turnId,
+      errorMessage: String(event.error || event.message || 'Generation failed'),
+    };
+  }
+
+  if (
+    rawKind === 'dialog-turn-cancelled'
+    || rawKind === 'dialog-turn-interrupted'
+    || rawKind === 'turn.cancelled'
+    || rawKind === 'turn_cancelled'
+  ) {
+    return { kind: 'cancelled', rawKind, sessionId, turnId };
+  }
+
+  if (
+    rawKind === 'tool-event'
+    || rawKind === 'tool.event'
+    || rawKind === 'tool.started'
+    || rawKind === 'tool_start'
+    || rawKind === 'tool.completed'
+    || rawKind === 'tool_end'
+  ) {
+    const toolObj = event.toolEvent && typeof event.toolEvent === 'object' ? event.toolEvent : null;
+    const toolName = String(
+      toolObj?.tool_name
+      || toolObj?.toolName
+      || event.toolName
+      || event.tool_name
+      || event.name
+      || '工具调用',
+    );
+    const toolPhase = String(toolObj?.type || toolObj?.status || event.status || rawKind || '');
+    const isFileWriteTool = /write|edit|create|patch|fs|bash|shell|exec/i.test(toolName);
+    return {
+      kind: 'tool',
+      rawKind,
+      sessionId,
+      turnId,
+      toolName,
+      toolPhase,
+      isFileWriteTool,
+    };
+  }
+
+  if (rawKind === 'text-chunk' || rawKind === 'text.chunk') {
+    const rawText = String(event.text ?? event.delta ?? event.chunk ?? event.content ?? '').trim();
+    return {
+      kind: 'text',
+      rawKind,
+      sessionId,
+      turnId,
+      textSnippet: rawText ? rawText.slice(0, 120) : undefined,
+    };
+  }
+
+  if (
+    rawKind === 'dialog-turn-started'
+    || rawKind === 'model-round-started'
+    || rawKind === 'model-round-completed'
+  ) {
+    return { kind: 'progress', rawKind, sessionId, turnId };
+  }
+
+  return { kind: 'other', rawKind, sessionId, turnId };
+}
+
 export async function runCoworkDeckGeneration(
   instruction: string,
   options: RunBackendOptions = {},
@@ -436,7 +600,13 @@ export async function runCoworkDeckGeneration(
       blockId: options.blockId,
     };
 
-    const runResult = await new Promise<void>((resolve, reject) => {
+    type AttemptOutcome = {
+      outcome: 'completed' | 'cancelled';
+      sessionId: string;
+      turnId: string;
+    };
+
+    const runResult = await new Promise<AttemptOutcome>((resolve, reject) => {
       const attemptLimit = 2;
       let attempt = 0;
 
@@ -449,107 +619,231 @@ export async function runCoworkDeckGeneration(
         const displayText = attempt === 1
           ? (options.displayText || requestInput.instruction)
           : t('generationRetryDisplayText', { attempt, max: attemptLimit });
+        const idempotencyKey = `ppt-${Date.now()}-${attempt}`;
+
+        let startedRun: BackendRunRef | null = null;
+        let settled = false;
+        let pollDelayMs = 2500;
+        let lastTextStatusAt = 0;
+        const earlyEvents: any[] = [];
+
+        const pollProjectProgress = async (): Promise<boolean> => {
+          if (settled || epoch !== deckEpoch || !workspaceSubdir || pollInFlight) return false;
+          pollInFlight = true;
+          let progressed = false;
+          try {
+            const rootDir = deckProjectDir(workspaceSubdir);
+            const rootEntries = await listProjectDirEntries(rootDir);
+            if (rootEntries !== null && !rootEntries.has('project.json') && !rootEntries.has('slides')) {
+              return false;
+            }
+            const readFile = createProjectReader(workspaceSubdir);
+            const live = useDeckStore.getState().deck;
+            if (mode === 'outline_only') {
+              if (rootEntries !== null && !rootEntries.has('project.json')) return false;
+              try {
+                const outline = await readDeckProjectOutline(readFile);
+                if (outline?.outline?.length && epoch === deckEpoch) {
+                  useDeckStore.getState().replaceDeck({
+                    ...live,
+                    title: outline.title || live.title,
+                    status: 'outline_ready',
+                    outline: outline.outline,
+                    slide_order: outline.slide_order || outline.outline.map((c: any) => c.slide_id),
+                  }, { selectFirst: false });
+                  progressed = true;
+                }
+              } catch {
+                // Ignore while file is being written.
+              }
+              return progressed;
+            }
+
+            // For slide generation, check project.json first if slide_order is still empty.
+            let targetIds = live.slide_order.length ? live.slide_order : [];
+            if (!targetIds.length && (rootEntries === null || rootEntries.has('project.json'))) {
+              try {
+                const outline = await readDeckProjectOutline(readFile);
+                if (outline?.slide_order?.length && epoch === deckEpoch) {
+                  targetIds = outline.slide_order;
+                  useDeckStore.getState().replaceDeck({
+                    ...live,
+                    title: outline.title || live.title,
+                    outline: outline.outline?.length ? outline.outline : live.outline,
+                    slide_order: outline.slide_order,
+                  }, { selectFirst: false });
+                  progressed = true;
+                }
+              } catch {
+                // Ignore partial writes.
+              }
+            }
+
+            if (rootEntries !== null && !rootEntries.has('slides')) return progressed;
+            const slideEntries = await listProjectDirEntries(`${rootDir}/slides`);
+            if (slideEntries !== null && slideEntries.size === 0) return progressed;
+
+            for (const sid of targetIds) {
+              if (settled || epoch !== deckEpoch) break;
+              if (slideEntries !== null && !slideEntries.has(`${sid}.json`) && !slideEntries.has(`${sid}.html`)) {
+                continue;
+              }
+              const updated = await tryReadDeckSlideFile(readFile, sid);
+              if (updated?.node && epoch === deckEpoch) {
+                const currentDeck = useDeckStore.getState().deck;
+                const exists = currentDeck.slides.some((s) => s.id === sid);
+                const nextSlides = exists
+                  ? currentDeck.slides.map((s) => (s.id === sid ? (updated.node as SlideNode) : s))
+                  : [...currentDeck.slides, updated.node as SlideNode];
+                useDeckStore.getState().replaceDeck({ ...currentDeck, slides: nextSlides }, { selectFirst: false });
+                useDeckStore.getState().setGeneration({ progressDone: nextSlides.length });
+                progressed = true;
+              }
+            }
+          } finally {
+            pollInFlight = false;
+          }
+          return progressed;
+        };
+
+        const scheduleNextPoll = (delayMs: number) => {
+          if (settled || epoch !== deckEpoch || !backendUsesFileProtocol() || !workspaceSubdir) return;
+          stopAllDeckPolling();
+          pollTimer = window.setTimeout(async () => {
+            pollTimer = null;
+            if (settled || epoch !== deckEpoch) return;
+            const progressed = await pollProjectProgress();
+            pollDelayMs = progressed ? 2500 : Math.min(6000, Math.round(pollDelayMs * 1.35));
+            scheduleNextPoll(pollDelayMs);
+          }, delayMs);
+        };
+
+        const cleanupAttempt = () => {
+          settled = true;
+          host.backend.offEvent?.(handleEvent);
+          stopAllDeckPolling();
+          if (startedRun) {
+            backendRuns = backendRuns.filter((r) => r.turnId !== startedRun!.turnId);
+          }
+          if (activeAttemptCleanup === abortAttempt) {
+            activeAttemptCleanup = null;
+          }
+        };
+
+        const abortAttempt = () => {
+          if (settled) return;
+          const ref = startedRun || { sessionId, turnId: idempotencyKey };
+          cleanupAttempt();
+          resolve({ outcome: 'cancelled', sessionId: ref.sessionId, turnId: ref.turnId });
+        };
+
+        const processNormalizedEvent = (normalized: NormalizedBackendEvent) => {
+          if (settled) return;
+          const expectedSessionId = startedRun?.sessionId || sessionId;
+          if (normalized.sessionId && expectedSessionId && normalized.sessionId !== expectedSessionId) {
+            if (normalized.kind === 'failed' || normalized.rawKind.includes('error')) {
+              pushAgentStreamEntry('error', 'Unknown MiniApp agent session', normalized.sessionId);
+            }
+            return;
+          }
+          if (startedRun?.turnId && normalized.turnId && normalized.turnId !== startedRun.turnId) {
+            return;
+          }
+
+          if (normalized.kind === 'tool') {
+            const detail = normalized.toolPhase ? `${normalized.toolPhase}` : undefined;
+            pushAgentStreamEntry('tool', normalized.toolName || '工具调用', detail);
+            if (normalized.isFileWriteTool && backendUsesFileProtocol() && workspaceSubdir) {
+              pollDelayMs = 2500;
+              scheduleNextPoll(250);
+            }
+            return;
+          }
+
+          if (normalized.kind === 'text' && normalized.textSnippet) {
+            const now = Date.now();
+            if (now - lastTextStatusAt > 2500) {
+              lastTextStatusAt = now;
+              useDeckStore.getState().setGeneration({
+                message: mode === 'outline_only' ? 'AI 正在组织大纲内容…' : 'AI 正在生成幻灯片内容…',
+              });
+            }
+            return;
+          }
+
+          if (normalized.kind === 'completed') {
+            const doneRef = startedRun || { sessionId: expectedSessionId, turnId: normalized.turnId || idempotencyKey };
+            cleanupAttempt();
+            resolve({ outcome: 'completed', sessionId: doneRef.sessionId, turnId: doneRef.turnId });
+            return;
+          }
+
+          if (normalized.kind === 'failed') {
+            cleanupAttempt();
+            if (attempt < attemptLimit) {
+              void startAttempt();
+            } else {
+              reject(new Error(normalized.errorMessage || 'Generation failed'));
+            }
+            return;
+          }
+
+          if (normalized.kind === 'cancelled') {
+            const cancelRef = startedRun || { sessionId: expectedSessionId, turnId: normalized.turnId || idempotencyKey };
+            cleanupAttempt();
+            resolve({ outcome: 'cancelled', sessionId: cancelRef.sessionId, turnId: cancelRef.turnId });
+          }
+        };
+
+        const handleEvent = (event: any) => {
+          if (settled) return;
+          const normalized = normalizeBackendEvent(event);
+          if (!normalized) return;
+          if (!startedRun) {
+            if (normalized.sessionId && normalized.sessionId !== sessionId) {
+              if (normalized.kind === 'failed' || normalized.rawKind.includes('error')) {
+                pushAgentStreamEntry('error', 'Unknown MiniApp agent session', normalized.sessionId);
+              }
+              return;
+            }
+            if (earlyEvents.length < 64) earlyEvents.push(normalized);
+            return;
+          }
+          processNormalizedEvent(normalized);
+        };
+
+        // Subscribe BEFORE invoking backend.call so fast terminal events never race ahead.
+        activeAttemptCleanup = abortAttempt;
+        host.backend.onEvent?.(handleEvent);
 
         try {
           const started = await host.backend.call('ppt.generate', callPayload, {
-            idempotencyKey: `ppt-${Date.now()}-${attempt}`,
+            idempotencyKey,
             sessionId,
             appDataWorkspace: workspaceSubdir,
             displayText: attempt === 1 ? (options.displayText || requestInput.instruction) : displayText,
             imageContexts,
           });
           if (epoch !== deckEpoch) {
-            resolve();
+            cleanupAttempt();
+            resolve({ outcome: 'cancelled', sessionId, turnId: idempotencyKey });
             return;
           }
-          backendRuns.push({ sessionId: started.sessionId, turnId: started.turnId });
+          startedRun = { sessionId: started.sessionId, turnId: started.turnId };
+          backendRuns.push(startedRun);
 
-          // Progressive file polling while agent writes slides/*.json
-          if (backendUsesFileProtocol() && workspaceSubdir) {
-            const readFile = createProjectReader(workspaceSubdir);
-            if (pollTimer !== null) window.clearInterval(pollTimer);
-            pollTimer = window.setInterval(async () => {
-              if (epoch !== deckEpoch) return;
-              const live = useDeckStore.getState().deck;
-              if (mode === 'outline_only') {
-                try {
-                  const outline = await readDeckProjectOutline(readFile);
-                  if (outline?.outline?.length) {
-                    useDeckStore.getState().replaceDeck({
-                      ...live,
-                      title: outline.title || live.title,
-                      status: 'outline_ready',
-                      outline: outline.outline,
-                      slide_order: outline.slide_order || outline.outline.map((c: any) => c.slide_id),
-                    }, { selectFirst: false });
-                  }
-                } catch {
-                  // Ignore while file is being written.
-                }
-                return;
-              }
-              const targetIds = live.slide_order.length ? live.slide_order : [];
-              for (const sid of targetIds) {
-                const updated = await tryReadDeckSlideFile(readFile, sid);
-                if (updated?.node && epoch === deckEpoch) {
-                  const currentDeck = useDeckStore.getState().deck;
-                  const exists = currentDeck.slides.some((s) => s.id === sid);
-                  const nextSlides = exists
-                    ? currentDeck.slides.map((s) => (s.id === sid ? (updated.node as SlideNode) : s))
-                    : [...currentDeck.slides, updated.node as SlideNode];
-                  useDeckStore.getState().replaceDeck({ ...currentDeck, slides: nextSlides }, { selectFirst: false });
-                  useDeckStore.getState().setGeneration({ progressDone: nextSlides.length });
-                }
-              }
-            }, 1800);
+          // Drain any events that arrived while backend.call was awaiting resolution.
+          for (const queued of earlyEvents.splice(0)) {
+            processNormalizedEvent(queued);
+            if (settled) return;
           }
 
-          // Wait for turn completion event matching sessionId & turnId
-          const handleDone = (event: any) => {
-            if (!event || typeof event !== 'object') return;
-            if (event.sessionId && event.sessionId !== started.sessionId) {
-              if (String(event.type || '').includes('error')) {
-                pushAgentStreamEntry('error', 'Unknown MiniApp agent session', String(event.sessionId));
-              }
-              return;
-            }
-            const type = String(event.type || event.event || '');
-            if (type === 'tool.started' || type === 'tool_start') {
-              pushAgentStreamEntry('tool', String(event.toolName || '工具调用'));
-            }
-            if (type === 'turn.completed' || type === 'turn_completed' || type === 'done') {
-              host.backend.offEvent?.(handleDone);
-              if (pollTimer !== null) {
-                window.clearInterval(pollTimer);
-                pollTimer = null;
-              }
-              backendRuns = backendRuns.filter((r) => r.turnId !== started.turnId);
-              resolve();
-            } else if (type === 'turn.failed' || type === 'turn_failed' || type === 'error') {
-              host.backend.offEvent?.(handleDone);
-              if (pollTimer !== null) {
-                window.clearInterval(pollTimer);
-                pollTimer = null;
-              }
-              backendRuns = backendRuns.filter((r) => r.turnId !== started.turnId);
-              if (attempt < attemptLimit) {
-                void startAttempt();
-              } else {
-                reject(new Error(String(event.error || event.message || 'Generation failed')));
-              }
-            } else if (type === 'turn.cancelled' || type === 'turn_cancelled') {
-              host.backend.offEvent?.(handleDone);
-              if (pollTimer !== null) {
-                window.clearInterval(pollTimer);
-                pollTimer = null;
-              }
-              backendRuns = backendRuns.filter((r) => r.turnId !== started.turnId);
-              resolve();
-            }
-          };
-
-          host.backend.onEvent?.(handleDone);
+          // Start de-noised progressive file polling (readdir-gated + backoff).
+          if (backendUsesFileProtocol() && workspaceSubdir) {
+            scheduleNextPoll(pollDelayMs);
+          }
         } catch (err) {
+          cleanupAttempt();
           if (attempt < attemptLimit) {
             void startAttempt();
           } else {
@@ -561,19 +855,53 @@ export async function runCoworkDeckGeneration(
       void startAttempt();
     });
 
-    void runResult;
-    if (epoch !== deckEpoch) return;
+    if (epoch !== deckEpoch || runResult.outcome === 'cancelled') return;
 
     // Final canonical read from disk
+    let loaded: DeckSnapshot | null = null;
     if (workspaceSubdir) {
-      const loaded = await readDeckFromProjectFiles(workspaceSubdir);
-      if (loaded && epoch === deckEpoch) {
-        useDeckStore.getState().replaceDeck(loaded, { pushHistory: true, selectFirst: mode !== 'revise_slide' && mode !== 'revise_block' });
-        if (loaded.status === 'outline_ready' && loaded.outline.length > 0 && loaded.slides.length === 0) {
-          useDeckStore.getState().setViewMode('outline');
-        } else if (loaded.slides.length > 0) {
-          useDeckStore.getState().setViewMode('canvas');
+      loaded = await readDeckFromProjectFiles(workspaceSubdir);
+    }
+
+    const hasOutput = Boolean(
+      loaded
+      && (mode === 'outline_only'
+        ? loaded.outline.length > 0 || loaded.slides.length > 0
+        : loaded.slides.length > 0 || (loaded.status === 'outline_ready' && loaded.outline.length > 0)),
+    );
+
+    if (!hasOutput) {
+      let diagnosticDetail = '';
+      try {
+        const turnTextRes = await host.backend.turnText?.(runResult.sessionId, runResult.turnId);
+        const text = String(turnTextRes?.text || '').trim();
+        if (text) {
+          diagnosticDetail = text.slice(0, 240);
         }
+      } catch {
+        // Ignore optional diagnostic readback failure.
+      }
+      if (epoch !== deckEpoch) return;
+      useDeckStore.getState().setGeneration({
+        active: false,
+        current: 'error',
+        message: NO_OUTPUT_MODEL_WARNING,
+      });
+      useDeckStore.getState().setStatusMessage(NO_OUTPUT_MODEL_WARNING);
+      useDeckStore.getState().showToast(NO_OUTPUT_MODEL_WARNING, 'warn');
+      pushAgentStreamEntry('error', '本轮未产出项目文件', diagnosticDetail || NO_OUTPUT_MODEL_WARNING);
+      return;
+    }
+
+    if (loaded && epoch === deckEpoch) {
+      useDeckStore.getState().replaceDeck(loaded, {
+        pushHistory: true,
+        selectFirst: mode !== 'revise_slide' && mode !== 'revise_block',
+      });
+      if (loaded.status === 'outline_ready' && loaded.outline.length > 0 && loaded.slides.length === 0) {
+        useDeckStore.getState().setViewMode('outline');
+      } else if (loaded.slides.length > 0) {
+        useDeckStore.getState().setViewMode('canvas');
       }
     }
 
@@ -593,10 +921,7 @@ export async function runCoworkDeckGeneration(
       pushAgentStreamEntry('error', '生成未完成', msg);
     }
   } finally {
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    stopAllDeckPolling();
     backendRunInFlight = false;
     useDeckStore.getState().setBusy(false);
   }

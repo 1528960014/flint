@@ -82,7 +82,7 @@ describe('SubagentElementDealStrip', () => {
     expect(settledStrip?.querySelector('[data-state="completed"]')?.getAttribute('aria-live')).toBe('off');
   });
 
-  it('keeps the character identity stable for the same subagent and reveals details only on request', () => {
+  it('keeps the character identity stable, surfaces the task title upfront, and toggles inline details on request', () => {
     const first = renderStrip('running');
     mounted = first.root;
     const firstTile = first.host.querySelector('[data-openbitfun-product-component="subagent-character-tile"]');
@@ -90,7 +90,8 @@ describe('SubagentElementDealStrip', () => {
     const charIndex = firstTile?.getAttribute('data-character-index');
     expect(packId).toBe('heroes');
     expect(charIndex).toBeTruthy();
-    expect(first.host.textContent).not.toContain('Review frontend code');
+    expect(first.host.querySelector('.flint-agent-deal-strip__title')?.textContent).toBe('Review frontend code');
+    expect(first.host.querySelector('[data-openbitfun-part="details"]')).toBeNull();
 
     act(() => mounted?.unmount());
     mounted = null;
@@ -101,7 +102,8 @@ describe('SubagentElementDealStrip', () => {
     expect(secondTile?.getAttribute('data-character-pack')).toBe(packId);
     expect(secondTile?.getAttribute('data-character-index')).toBe(charIndex);
     expect(secondTile?.getAttribute('data-character-state')).toBe('done');
-    expect(second.host.textContent).not.toContain('Later task copy');
+    expect(second.host.querySelector('.flint-agent-deal-strip__title')?.textContent).toBe('Later task copy');
+    expect(second.host.querySelector('[data-openbitfun-part="details"]')).toBeNull();
 
     const summary = second.host.querySelector('.flint-agent-deal-strip__summary');
     expect(summary?.getAttribute('aria-expanded')).toBe('false');
@@ -111,6 +113,39 @@ describe('SubagentElementDealStrip', () => {
     expect(summary?.getAttribute('aria-expanded')).toBe('true');
     expect(second.host.textContent).toContain('Later task copy');
     expect(second.host.querySelector('[data-openbitfun-part="details"]')).toBeTruthy();
+  });
+
+  it('renders live activity, completion snippet, telemetry counts, and opens agent on card click', () => {
+    const onOpenAgent = vi.fn();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted = root;
+    act(() => {
+      root.render(
+        <SubagentElementDealStrip
+          identity="subagent-scheme-a"
+          subagentType="ResearchSpecialist"
+          agentTypeLabel="ResearchSpecialist"
+          modelName="openai/gpt-5.4-preview"
+          description="核对主修选题与学院开题要求"
+          liveActivity="正在读取 学院2026开题规范.pdf"
+          stepCount={6}
+          searchCount={4}
+          state="running"
+          onOpenAgent={onOpenAgent}
+        />,
+      );
+    });
+    expect(host.querySelector('.flint-agent-deal-strip__title')?.textContent).toBe('核对主修选题与学院开题要求');
+    expect(host.querySelector('.flint-agent-deal-strip__model')?.textContent).toBe('gpt-5.4');
+    expect(host.querySelector('.flint-agent-deal-strip__preview-text')?.textContent).toContain('学院2026开题规范.pdf');
+
+    const cardRow = host.querySelector('.flint-agent-deal-strip__row')!;
+    act(() => {
+      cardRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onOpenAgent).toHaveBeenCalledTimes(1);
   });
 
   it('uses the localized state label when the parent does not supply one', () => {

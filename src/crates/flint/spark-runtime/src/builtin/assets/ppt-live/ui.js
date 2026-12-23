@@ -12,10 +12,12 @@ import {
   ensureDeckAgentSession,
   exportDeckByFormat,
   newDeck,
+  normalizeBackendEvent,
   pushAgentStreamEntry,
   readDeckFromProjectFiles,
   registerHostBindings,
   runCoworkDeckGeneration,
+  stopAllDeckPolling,
   submitInstruction,
   tryReadDeckSlideFile,
 } from './src/app/host-controller';
@@ -36,6 +38,8 @@ export const pptLiveHostContract = {
   exportDeckByFormat,
   submitInstruction,
   registerHostBindings,
+  normalizeBackendEvent,
+  stopAllDeckPolling,
   selectOrderedSlides,
   useDeckStore,
   composerPlaceholder: () => ({

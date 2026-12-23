@@ -9,6 +9,7 @@ import { flowChatStore } from '../store/FlowChatStore';
 import type { Session } from '../types/flow-chat';
 import { resolveSessionTitle } from '../utils/sessionTitle';
 import { resolveSessionDriverId } from '../session-drivers/resolve';
+import { findSiblingSubagentBatch } from '../utils/subagentCardSummary';
 import { flowChatManager } from './FlowChatManager';
 import { openMainSession } from './sessionActivation';
 
@@ -338,9 +339,28 @@ export function openBtwSessionInAuxPane(params: {
     // execution worktree need not be an opened workspace in the resource router.
     switchAgentCanvasScope(params.parentSessionId);
     const canvasStore = useAgentCanvasStore.getState();
-    const existing = canvasStore.findTabByMetadata({
+    let existing = canvasStore.findTabByMetadata({
       duplicateCheckKey: content.metadata!.duplicateCheckKey,
     });
+    if (!existing && isSubagentSession && !params.viewKind) {
+      const batch = findSiblingSubagentBatch(
+        flowChatStore.getState(),
+        params.parentSessionId,
+        params.childSessionId,
+      );
+      if (batch && batch.siblings.length > 1) {
+        for (const sibling of batch.siblings) {
+          if (sibling.sessionId === params.childSessionId) continue;
+          const siblingTab = canvasStore.findTabByMetadata({
+            duplicateCheckKey: getBtwSessionDuplicateKey(sibling.sessionId),
+          });
+          if (siblingTab) {
+            existing = siblingTab;
+            break;
+          }
+        }
+      }
+    }
     if (existing) {
       canvasStore.updateTabContent(existing.tab.id, existing.groupId, content);
       canvasStore.switchToTab(existing.tab.id, existing.groupId);

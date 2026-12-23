@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { VirtualItem } from '../types/flow-chat-projection';
 import { useI18n } from '@/infrastructure/i18n';
 import { getFlowGroupCategory } from '../grouping/types';
@@ -10,6 +10,8 @@ import { TypewriterRevealGateProvider } from '../hooks/TypewriterRevealGate';
 import { useFlowChatReaderStore, useTimelineReveal } from './readerState';
 import { useFlowChatContext } from '../components/modern/FlowChatContext';
 import { getModelRoundItemClassName } from '../components/modern/modelRoundItemClassName';
+import { isAgentLaunchCard } from './agentCardLayout';
+import { SubagentBatchHeader } from '../tool-cards/SubagentBatchHeader';
 import './TimelineContentBlock.scss';
 
 const GroupMember: React.FC<React.HTMLAttributes<HTMLDivElement>> = props => <div {...props} />;
@@ -20,14 +22,21 @@ export function TimelineContentBlock({ item }: { item: Extract<VirtualItem, { ty
   const block = item.timeline!;
   const group = block.group;
   const groupId = group?.groupId;
-  const { activeSessionOverride } = useFlowChatContext();
+  const { activeSessionOverride, sessionId } = useFlowChatContext();
   const reader = useFlowChatReaderStore();
   const gate = useCreateTypewriterRevealGate();
+  const [batchCollapsed, setBatchCollapsed] = useState(false);
   useTimelineReveal(item.turnId, block.key, gate.isAnyRevealing);
   useEffect(() => {
     if (gate.isAnyRevealing && groupId) return reader?.holdGroup(groupId, `reveal:${block.key}`);
   }, [gate.isAnyRevealing, reader, groupId, block.key]);
   const parallel = useMemo(() => getConcurrentCapsuleRows(item.data.items), [item.data.items]);
+  const isAgentCardGrid = block.layout === 'agent-cards';
+  const agentCardCount = useMemo(
+    () => (isAgentCardGrid ? item.data.items.filter(isAgentLaunchCard).length : 0),
+    [isAgentCardGrid, item.data.items],
+  );
+  const isParallelBatch = isAgentCardGrid && agentCardCount >= 2;
   const revisions = useMemo(() => {
     if (!group || getFlowGroupCategory(group) !== 'file-edit') return undefined;
     return {
@@ -38,22 +47,35 @@ export function TimelineContentBlock({ item }: { item: Extract<VirtualItem, { ty
       diffStats: new Map(),
     };
   }, [group, item.data.items, block.memberOrdinal, t, formatNumber]);
+  const visibleMembers = isParallelBatch && batchCollapsed
+    ? item.data.items.filter((member) => member.type === 'thinking')
+    : item.data.items;
   return <FileEditGroupContext.Provider value={revisions}>
     <TypewriterRevealGateProvider value={gate}>
       <div className={group ? 'explore-region explore-region--collapsible explore-region--expanded flowchat-timeline-members' : 'flowchat-timeline-content'}
         data-timeline-group-id={group?.groupId} data-group-first={block.first} data-group-last={block.last}>
         <div className={[group ? 'explore-region__content' : getModelRoundItemClassName({ isVisuallyStreaming: item.data.isStreaming || gate.isAnyRevealing }),
-          block.layout === 'agent-cards' && 'flowchat-agent-card-grid'].filter(Boolean).join(' ')}
-          data-agent-card-grid={block.layout === 'agent-cards' ? '' : undefined}
+          isAgentCardGrid && 'flowchat-agent-card-grid',
+          isParallelBatch && 'flowchat-agent-card-grid--batch'].filter(Boolean).join(' ')}
+          data-agent-card-grid={isAgentCardGrid ? '' : undefined}
+          data-agent-card-count={isAgentCardGrid ? String(agentCardCount) : undefined}
           data-flow-item-stack="" data-openbitfun-product-component="model-round-item" data-openbitfun-product-part="root"
           data-testid="chat-assistant-message" data-turn-id={item.turnId} data-round-id={item.data.id}
           data-status={item.data.status} data-openbitfun-status={item.data.status}
           data-model-config-id={item.data.modelConfigId || ''} data-effective-model-name={item.data.effectiveModelName || ''}
           data-streaming={item.data.isStreaming || gate.isAnyRevealing ? 'true' : 'false'}>
-          {item.data.items.map((member, index) => <FlowGroupItemRenderer key={member.id} item={member}
+          {isParallelBatch && (
+            <SubagentBatchHeader
+              items={item.data.items}
+              parentSessionId={sessionId}
+              collapsed={batchCollapsed}
+              onToggleCollapse={() => setBatchCollapsed((current) => !current)}
+            />
+          )}
+          {visibleMembers.map((member, index) => <FlowGroupItemRenderer key={member.id} item={member}
             markdownSection={block.markdownSection}
             turnId={item.turnId} roundId={item.data.id} withinGroup={Boolean(group)} Item={GroupMember} capsuleRow={parallel.get(member.id)}
-            isLastItem={(group ? group.isLastGroupInTurn && block.last : item.isLastRound) && index === item.data.items.length - 1}
+            isLastItem={(group ? group.isLastGroupInTurn && block.last : item.isLastRound) && index === visibleMembers.length - 1}
             forceThinkingExpanded={activeSessionOverride?.sessionKind !== 'subagent' && (item.layoutHints?.expandedThinkingItemIds.includes(member.id) || block.revealThinkingIds?.includes(member.id))}
             revealStreamingContent={block.revealThinkingIds?.includes(member.id)}
             retainForGroupCollapse={group?.phase === 'settled'} />)}

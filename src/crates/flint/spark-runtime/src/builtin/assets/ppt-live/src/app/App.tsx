@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { ensureDeckAgentSession, registerHostBindings } from './host-controller';
+import { ensureDeckAgentSession, registerHostBindings, stopAllDeckPolling } from './host-controller';
 import { selectOrderedSlides, useDeckStore } from './store';
 import { CommandBar } from './components/CommandBar';
 import { ExportModal } from './components/ExportModal';
@@ -81,6 +81,9 @@ const AppContent: React.FC = () => {
     void hydrate().then(() => {
       void ensureDeckAgentSession().catch(() => null);
     });
+    return () => {
+      stopAllDeckPolling();
+    };
   }, [hydrate]);
 
   useEffect(() => {

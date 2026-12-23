@@ -22,14 +22,44 @@ function emitEvent(event) {
   });
 }
 
+function normalizeHostAgentEvent(event) {
+  if (!event || typeof event !== 'object') return event;
+  const rawKind = String(event.sourceEvent || event.type || event.event || '').trim();
+  let normalizedType = event.type;
+  if (rawKind === 'dialog-turn-completed') {
+    normalizedType = event.success === false ? 'turn.failed' : 'turn.completed';
+  } else if (rawKind === 'dialog-turn-failed') {
+    normalizedType = 'turn.failed';
+  } else if (rawKind === 'dialog-turn-cancelled' || rawKind === 'dialog-turn-interrupted') {
+    normalizedType = 'turn.cancelled';
+  } else if (rawKind === 'tool-event') {
+    normalizedType = 'tool.event';
+  } else if (rawKind === 'text-chunk') {
+    normalizedType = 'text.chunk';
+  } else if (rawKind === 'dialog-turn-started' || rawKind === 'model-round-started' || rawKind === 'model-round-completed') {
+    normalizedType = rawKind;
+  }
+  const toolName =
+    event.toolEvent?.tool_name
+    || event.toolEvent?.toolName
+    || event.toolName
+    || event.tool_name
+    || undefined;
+  return {
+    ...event,
+    ...(normalizedType ? { type: normalizedType } : {}),
+    ...(toolName && !event.toolName ? { toolName } : {}),
+  };
+}
+
 function installAgentBackend(app) {
   let agentEventsHooked = false;
   const ensureAgentEvents = () => {
-    if (agentEventsHooked) return;
+    if (agentEventsHooked || !app.agent?.onEvent) return;
     agentEventsHooked = true;
     app.agent.onEvent((event) => {
       if (!event || typeof event !== 'object') return;
-      emitEvent(event);
+      emitEvent(normalizeHostAgentEvent(event));
     });
   };
 
@@ -68,6 +98,7 @@ function installAgentBackend(app) {
       };
     },
     onEvent(listener) {
+      ensureAgentEvents();
       EVENT_LISTENERS.add(listener);
     },
     offEvent(listener) {

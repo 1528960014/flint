@@ -2925,4 +2925,45 @@ describe('model round host timing', () => {
     expect(images?.[1]?.dataUrl).toBe('data:image/png;base64,AAA2');
     expect(images?.[1]?.mimeType).toBe('image/png');
   });
+
+  it('registers spark-* hidden sessions as transient miniapp runs and skips main-chat reconcileSettledDialogTurn', async () => {
+    const sparkSessionId = 'spark-fd6ac95a-1111-4222-8333-444444444444';
+    const store = FlowChatStore.getInstance();
+    const reconcile = vi.spyOn(store, 'reconcileSettledDialogTurn').mockResolvedValue(false);
+    const reload = vi.spyOn(store, 'loadSessionHistory').mockResolvedValue(undefined);
+    const context = createFlowChatContext();
+
+    __test_only__.handleDialogTurnStarted(context, {
+      sessionId: sparkSessionId,
+      turnId: 'spark-turn-1',
+      turnIndex: 0,
+      userInput: '生成产品大纲',
+    });
+
+    const created = store.getState().sessions.get(sparkSessionId);
+    expect(created).toBeDefined();
+    expect(created?.sessionKind).toBe('miniapp');
+    expect(created?.isTransient).toBe(true);
+
+    // Durable history fence & history-changed events for spark-* must NOT trigger restore_session_view.
+    context.pendingHistoryFenceSessions.add(sparkSessionId);
+    handleSessionHistoryChanged(context, {
+      sessionId: sparkSessionId,
+      settledTurnId: 'spark-turn-1',
+    });
+    handleSessionHistoryChanged(context, {
+      sessionId: sparkSessionId,
+      settledTurnId: null,
+    });
+    handleDialogTurnComplete(
+      context,
+      { sessionId: sparkSessionId, turnId: 'spark-turn-1', success: true },
+      vi.fn(),
+    );
+    await new Promise(resolve => setTimeout(resolve, 60));
+
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(context.pendingHistoryFenceSessions.has(sparkSessionId)).toBe(false);
+  });
 });

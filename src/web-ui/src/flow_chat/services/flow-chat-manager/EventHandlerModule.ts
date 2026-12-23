@@ -1329,6 +1329,10 @@ function flushPendingBatchedEvents(context: FlowChatContext): void {
   }
 }
 
+function isHiddenSparkSessionId(sessionId?: string | null): boolean {
+  return typeof sessionId === 'string' && sessionId.startsWith('spark-');
+}
+
 function finalizeTurnCompletionState(
   context: FlowChatContext,
   sessionId: string,
@@ -1344,7 +1348,11 @@ function finalizeTurnCompletionState(
   const runtimeOwnsTurnPersistence = Boolean(
     session.dialogTurns.find(turn => turn.id === turnId)?.recovery,
   );
-  const shouldReconcileRuntimeTurn = !isAcpFlowSession(session);
+  // Spark-owned hidden sessions (`spark-*`) are persisted in Spark-private storage
+  // rather than the main chat session store, so main-chat `restore_session_view`
+  // reconciliation will always fail with `Session metadata not found`.
+  const shouldReconcileRuntimeTurn =
+    !isAcpFlowSession(session) && !isHiddenSparkSessionId(sessionId);
 
   completeActiveTextItems(context, sessionId, turnId);
   clearRuntimeStatus(context, sessionId, turnId);
@@ -1385,7 +1393,9 @@ function finalizeTurnCompletionState(
   // persistence commit and can only return a pre-terminal record; when the
   // fence arrives after this finalizer, `handleSessionHistoryChanged` performs
   // the (single) reconcile instead.
-  if (shouldReconcileRuntimeTurn && context.pendingHistoryFenceSessions.delete(sessionId)) {
+  if (!shouldReconcileRuntimeTurn) {
+    context.pendingHistoryFenceSessions.delete(sessionId);
+  } else if (context.pendingHistoryFenceSessions.delete(sessionId)) {
     void context.flowChatStore
       .reconcileSettledDialogTurn(sessionId, turnId)
       .then(applied => {
@@ -1771,7 +1781,8 @@ export function handleSessionHistoryChanged(context: FlowChatContext, event: any
   }
 
   const session = context.flowChatStore.getState().sessions.get(sessionId);
-  if (!session || isAcpFlowSession(session)) {
+  if (!session || isAcpFlowSession(session) || isHiddenSparkSessionId(sessionId)) {
+    context.pendingHistoryFenceSessions.delete(sessionId);
     return;
   }
 
@@ -1811,6 +1822,9 @@ function reconcileDurableSessionHistory(
   sessionId: string,
   turnId: string,
 ): void {
+  if (isHiddenSparkSessionId(sessionId)) {
+    return;
+  }
   void context.flowChatStore
     .reconcileSettledDialogTurn(sessionId, turnId)
     .then(applied => {
@@ -2042,7 +2056,8 @@ function handleDialogTurnStarted(context: FlowChatContext, event: any): void {
     // Hidden MiniApp agent runs (e.g. PPT Live) submit turns with
     // `surface: 'miniapp_agent'`. Register them as transient miniapp sessions
     // so they stay out of the session list and the agent companion bubbles.
-    const isMiniAppAgentRun = userMessageMetadata?.surface === 'miniapp_agent';
+    const isMiniAppAgentRun =
+      userMessageMetadata?.surface === 'miniapp_agent' || isHiddenSparkSessionId(sessionId);
     const isBtwRun = userMessageMetadata?.kind === 'btw';
     const miniAppId = typeof userMessageMetadata?.appId === 'string'
       ? userMessageMetadata.appId

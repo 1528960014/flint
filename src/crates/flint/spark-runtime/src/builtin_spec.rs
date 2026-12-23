@@ -119,7 +119,7 @@ pub const BUILTIN_SPARKS: &[BuiltinSparkBundle] = &[
     },
     BuiltinSparkBundle {
         id: "builtin-ppt-live",
-        version: 264,
+        version: 265,
         meta_json: include_str!("builtin/assets/ppt-live/meta.json"),
         html: include_str!("builtin/assets/ppt-live/index.html"),
         css: include_str!("builtin/assets/ppt-live/style.css"),

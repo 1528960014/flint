@@ -13,16 +13,25 @@
 .virtual-item-wrapper > :is(.flowchat-timeline-content, .flowchat-timeline-members)
   > .flowchat-agent-card-grid[data-flow-item-stack][data-agent-card-grid] {
   display: grid;
-  // Tracks retain the same card width when a side pane opens or the window
-  // narrows. Only a pane narrower than one card can constrain that width.
-  grid-template-columns: repeat(auto-fill, min(100%, calc(
-    (var(--openbitfun-control-flow-chat-transcript-max-width)
-      - 2 * var(--openbitfun-control-flow-chat-content-padding-inline)
-      - 2 * var(--openbitfun-control-flow-chat-paragraph-gap)) / 3
-  )));
+  // Scheme A: comfortable 2-column adaptive grid so every card has generous
+  // breathing room for its task title, model badge, live activity, and metrics.
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
   justify-content: start;
-  gap: var(--openbitfun-control-flow-chat-paragraph-gap);
+  gap: 10px;
   margin-block-end: var(--openbitfun-control-flow-chat-paragraph-gap);
+
+  &[data-agent-card-count='1'] {
+    grid-template-columns: minmax(0, min(100%, 660px));
+  }
+
+  &.flowchat-agent-card-grid--batch {
+    padding: 10px;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-lg);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 38%, var(--openbitfun-color-surface-raised));
+    box-shadow: var(--flint-shadow-card);
+    overflow: hidden;
+  }
 
   // Full-width thinking keeps its original DOM and successor relationship.
   > .flow-thinking-item { grid-column: 1 / -1; }

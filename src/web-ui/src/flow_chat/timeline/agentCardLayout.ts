@@ -23,11 +23,11 @@ export function isAgentCardRun(items: readonly FlowItem[]): boolean {
     && items.every(item => item.type === 'thinking' || isAgentLaunchCard(item));
 }
 
-// Estimates use the default public transcript geometry. CSS and DOM measurement
-// remain authoritative for Appearance overrides and each viewport's rail/insets.
+// Estimates use the default public transcript geometry (comfortable 2-col Scheme A grid).
+// CSS and DOM measurement remain authoritative for Appearance overrides and each viewport's rail/insets.
 export function estimateAgentCardColumns(availableWidthPx = 900): number {
   const contentWidth = Math.max(0, Math.min(900, availableWidthPx) - 24);
-  const gap = 12;
-  const cardWidth = (900 - 24 - 2 * gap) / 3;
-  return Math.max(1, Math.min(3, Math.floor((contentWidth + gap) / (cardWidth + gap))));
+  const gap = 10;
+  const minCardWidth = 290;
+  return Math.max(1, Math.min(2, Math.floor((contentWidth + gap) / (minCardWidth + gap))));
 }

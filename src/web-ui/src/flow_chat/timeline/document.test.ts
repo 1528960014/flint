@@ -265,9 +265,11 @@ describe('desktop conversation document', () => {
     const projection = new ConversationDocumentProjection();
     const opts = options();
     const one = projection.project([source([agent('a')])], opts)[0];
+    const two = projection.project([source([agent('a'), agent('b')])], opts)[0];
     const three = projection.project([source([agent('a'), agent('b'), agent('c')])], opts)[0];
-    expect(estimateVirtualItemHeight(three, { availableWidthPx: 900 }).heightPx)
+    expect(estimateVirtualItemHeight(two, { availableWidthPx: 900 }).heightPx)
       .toBe(estimateVirtualItemHeight(one, { availableWidthPx: 900 }).heightPx);
+    expect(estimateVirtualItemHeight(three, { availableWidthPx: 900 }).heightPx).toBe(184);
     expect(estimateVirtualItemHeight(three, { availableWidthPx: 640 }).heightPx).toBe(184);
     expect(estimateVirtualItemHeight(three, { availableWidthPx: 400 }).heightPx).toBe(276);
   });
