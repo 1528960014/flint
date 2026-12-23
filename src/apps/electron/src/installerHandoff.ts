@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -209,11 +209,37 @@ export function cancelArmedWaiter(pid: number): boolean {
 }
 
 /**
- * 通过临时 UTF-8 BOM `.ps1` 脚本 + `detached: true` + `stdio: 'ignore'` 启动 Windows Waiter，
- * 并通过回执文件确认其 PID。彻底规避：
- * 1) `execFile` 管道句柄继承导致的 15s 退出死锁；
- * 2) `-EncodedCommand` 逼近 Windows 32KB 命令行上限的问题。
+ * Launches a Windows PowerShell waiter from a temporary UTF-8 BOM `.ps1` file
+ * via a short-lived launcher using `ProcessStartInfo` (`UseShellExecute = true`,
+ * `WindowStyle = Hidden`) and confirms startup via a PID receipt file written
+ * by the waiter script itself.
+ *
+ * Why this specific combination:
+ * 1) Avoids `DETACHED_PROCESS` (`spawn(..., { detached: true, stdio: 'ignore' })`),
+ *    under which Windows PowerShell 5.1 can silently exit 0 without executing its script;
+ * 2) Avoids `UseShellExecute = false` redirected-handle inheritance, which can stall
+ *    the short-lived launcher until the waiter finishes;
+ * 3) Avoids the 32KB `-EncodedCommand` limit by executing the UTF-8 BOM `.ps1` file.
  */
+const launchWindowsWaiterScript = `
+$ErrorActionPreference = 'Stop'
+$scriptPath = $env:FLINT_WAITER_SCRIPT
+if (-not $scriptPath -or -not (Test-Path -LiteralPath $scriptPath)) {
+  throw 'Missing update waiter script path'
+}
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.FileName = (Join-Path $PSHOME 'powershell.exe')
+$info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"'
+$info.WorkingDirectory = (Split-Path -Parent $scriptPath)
+$info.UseShellExecute = $true
+$info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+$waiter = [Diagnostics.Process]::Start($info)
+if (-not $waiter) {
+  throw 'Failed to start update waiter process'
+}
+[Console]::WriteLine($waiter.Id)
+`;
+
 async function spawnDetachedWindowsPowerShellWaiter(
   prefix: string,
   scriptContent: string,
@@ -229,46 +255,31 @@ async function spawnDetachedWindowsPowerShellWaiter(
   // Windows PowerShell 5.1 需要 UTF-8 BOM 才能正确解析脚本内的中文字符串。
   await fs.writeFile(scriptPath, `\uFEFF${scriptContent}`, 'utf8');
 
-  const childState: {
-    exited: boolean;
-    exitCode: number | null;
-    spawnError: Error | null;
-  } = {
-    exited: false,
-    exitCode: null,
-    spawnError: null,
-  };
+  let launchedPid: number | null = null;
+  const effectiveTimeoutMs = Math.max(1_000, timeoutMs);
+  const deadline = Date.now() + effectiveTimeoutMs;
 
-  const child = spawn(
-    exe,
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-    {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        ...envVars,
-        FLINT_WAITER_RECEIPT: receiptPath,
-      },
-    },
-  );
-
-  child.once('error', err => {
-    childState.spawnError = err;
-  });
-  child.once('exit', code => {
-    childState.exited = true;
-    childState.exitCode = code;
-  });
-  child.unref();
-
-  const deadline = Date.now() + Math.max(1_000, timeoutMs);
   try {
+    const { stdout } = await promisify(execFile)(
+      exe,
+      ['-NoProfile', '-NonInteractive', '-Command', launchWindowsWaiterScript],
+      {
+        windowsHide: true,
+        timeout: effectiveTimeoutMs,
+        env: {
+          ...process.env,
+          ...envVars,
+          FLINT_WAITER_SCRIPT: scriptPath,
+          FLINT_WAITER_RECEIPT: receiptPath,
+        },
+      },
+    );
+    const trimmed = stdout.trim();
+    if (/^[1-9]\d*$/.test(trimmed)) {
+      launchedPid = Number(trimmed);
+    }
+
     while (Date.now() < deadline) {
-      if (childState.spawnError) {
-        throw new Error(`Failed to spawn update waiter: ${childState.spawnError.message}`);
-      }
       try {
         const raw = (await fs.readFile(receiptPath, 'utf8')).trim();
         if (/^[1-9]\d*$/.test(raw)) {
@@ -278,24 +289,33 @@ async function spawnDetachedWindowsPowerShellWaiter(
       } catch {
         // 回执文件尚未写入，继续短暂轮询。
       }
-      if (childState.exited) {
-        // 进程已退出但可能刚落盘回执，再补读一次。
-        const raw = (await fs.readFile(receiptPath, 'utf8').catch(() => '')).trim();
-        if (/^[1-9]\d*$/.test(raw)) {
-          await fs.unlink(receiptPath).catch(() => {});
-          return Number(raw);
+      if (launchedPid !== null) {
+        let alive = true;
+        try {
+          process.kill(launchedPid, 0);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
+            alive = false;
+          }
         }
-        throw new Error(
-          `Update waiter exited before acknowledging startup (exitCode=${childState.exitCode ?? 'unknown'})`,
-        );
+        if (!alive) {
+          // 进程已退出但可能刚落盘回执，再补读一次。
+          const raw = (await fs.readFile(receiptPath, 'utf8').catch(() => '')).trim();
+          if (/^[1-9]\d*$/.test(raw)) {
+            await fs.unlink(receiptPath).catch(() => {});
+            return Number(raw);
+          }
+          throw new Error(
+            `Update waiter exited before acknowledging startup (pid=${launchedPid})`,
+          );
+        }
       }
       await new Promise<void>(resolve => setTimeout(resolve, 25));
     }
     throw new Error(`Update waiter did not acknowledge startup within ${timeoutMs}ms`);
   } catch (error) {
-    // 若启动超时或提前退出，清理临时文件并尽力终止尚未确认的进程。
-    if (!childState.exited && child.pid) {
-      cancelArmedWaiter(child.pid);
+    if (launchedPid !== null) {
+      cancelArmedWaiter(launchedPid);
     }
     await fs.unlink(receiptPath).catch(() => {});
     await fs.unlink(scriptPath).catch(() => {});
@@ -485,7 +505,7 @@ function Get-InstallDirProcesses([string]$dirPrefix) {
         $found += [PSCustomObject]@{ Id = [int]$p.ProcessId; Name = [string]$p.Name; Path = [string]$exe }
       }
     }
-    return ,$found
+    return $found
   } catch {
     foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
       if ($p.Id -eq $PID) { continue }
@@ -496,7 +516,7 @@ function Get-InstallDirProcesses([string]$dirPrefix) {
         }
       } catch {}
     }
-    return ,$found
+    return $found
   }
 }
 
@@ -588,7 +608,7 @@ function Invoke-FlintNsisWaiter {
     Write-UpdateLog "Quitting PID $quittingPid exited (waited $($waitParentSw.ElapsedMilliseconds)ms)"
 
     Start-ProgressWindow
-    Set-ProgressStatus (if ($isZh) { '正在等待旧进程释放安装目录...' } else { 'Waiting for processes in install directory to exit...' })
+    Set-ProgressStatus $(if ($isZh) { '正在等待旧进程释放安装目录...' } else { 'Waiting for processes in install directory to exit...' })
 
     if ($installDir) {
       $prefix = $installDir.TrimEnd('\\') + '\\'
@@ -624,7 +644,7 @@ function Invoke-FlintNsisWaiter {
       Remove-Item -LiteralPath $guardFlagFile -Force -ErrorAction SilentlyContinue
     }
 
-    Set-ProgressStatus (if ($isZh) { '正在校验安装包完整性...' } else { 'Verifying update package integrity...' })
+    Set-ProgressStatus $(if ($isZh) { '正在校验安装包完整性...' } else { 'Verifying update package integrity...' })
     $installStartUtc = [DateTime]::UtcNow
     $proc = $null
     try {
@@ -641,7 +661,7 @@ function Invoke-FlintNsisWaiter {
       return 1
     }
     Write-UpdateLog "Started installer PID $($proc.Id) with args: $argsText"
-    Set-ProgressStatus (if ($isZh) { '正在静默安装更新（请勿关闭或手动重开）...' } else { 'Installing update silently (please wait)...' })
+    Set-ProgressStatus $(if ($isZh) { '正在静默安装更新（请勿关闭或手动重开）...' } else { 'Installing update silently (please wait)...' })
 
     $installSw = [Diagnostics.Stopwatch]::StartNew()
     # Wait for the installer to complete (up to 10 minutes) so we can verify relaunch or fall back cleanly.
@@ -667,7 +687,7 @@ function Invoke-FlintNsisWaiter {
     }
 
     if ($exitCode -eq 0) {
-      Set-ProgressStatus (if ($isZh) { '更新完成，正在启动新版 Flint...' } else { 'Update complete, launching Flint...' })
+      Set-ProgressStatus $(if ($isZh) { '更新完成，正在启动新版 Flint...' } else { 'Update complete, launching Flint...' })
       if ($appExe -and (Test-Path -LiteralPath $appExe)) {
         $appProcName = [IO.Path]::GetFileNameWithoutExtension($appExe)
         $restarted = $false
