@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { productBuildEnvironment } from '../../../scripts/product-customization/projections.mjs';
-import { resolveProductDefinition } from '../../../scripts/product-customization/resolver.mjs';
+import { daemonProductEnv, windowsX64Target, writeWindowsBuildReceipt } from './windows-daemon-build.mjs';
 import { resolveDarwinTargetTriple, runStageDaemon } from './stage-daemon.mjs';
 import { normalizeDarwinArch, verifyDaemon } from './verify-daemon.mjs';
 
 const rootDir = resolve(import.meta.dirname, '../../..');
 const argv = process.argv.slice(2);
 const stage = argv.includes('--stage');
+const xwin = argv.includes('--xwin');
+if (xwin && stage) throw new Error('Cross-build first; stage Windows binaries through electron-builder afterPack.');
 
 function readCliOption(args, name) {
   const prefix = `--${name}=`;
@@ -29,7 +30,10 @@ const requestedArch = readCliOption(argv, 'arch') || process.env.FLINT_DAEMON_AR
 const requestedTarget =
   readCliOption(argv, 'target') ||
   process.env.FLINT_DAEMON_TARGET ||
-  (process.platform === 'darwin' && requestedArch ? resolveDarwinTargetTriple(requestedArch) : null);
+  (xwin ? windowsX64Target : process.platform === 'darwin' && requestedArch ? resolveDarwinTargetTriple(requestedArch) : null);
+if (xwin && (requestedTarget !== windowsX64Target || (requestedArch && requestedArch !== 'x64'))) {
+  throw new Error('--xwin requires the Windows x64 MSVC target');
+}
 const requestedProfile =
   readCliOption(argv, 'profile') ||
   process.env.FLINT_DAEMON_PROFILE ||
@@ -42,15 +46,13 @@ const exeName = isWindowsTarget ? 'flint-daemon.exe' : 'flint-daemon';
 
 let bin = stage && process.env.FLINT_DAEMON_BIN;
 if (!bin) {
-  // The sidecar hosts the desktop product but exposes the family's CLI binary name.
-  const desktop = productBuildEnvironment(resolveProductDefinition({ rootDir, member: 'desktop' }));
-  const cli = resolveProductDefinition({ rootDir, member: 'cli' });
-  const productEnv = { ...desktop, OPENBITFUN_PRODUCT_BINARY_NAME: cli.assembly.binaryName };
+  const productEnv = daemonProductEnv();
   console.log('[build-daemon] Cargo product projection:', JSON.stringify(productEnv));
   // Spark embeds this generated asset using include_str!.
   await import('../../crates/flint/spark-runtime/src/builtin/assets/ppt-live/build-openbitfun.mjs');
 
-  const cargoArgs = ['build', '--locked'];
+  const cargoArgs = [...(xwin ? ['xwin'] : []), 'build', '--locked'];
+  if (argv.includes('--offline')) cargoArgs.push('--offline');
   if (requestedProfile === 'release') {
     cargoArgs.push('--release');
   } else {
@@ -73,6 +75,9 @@ if (!bin) {
   bin = requestedTarget
     ? resolve(targetDir, requestedTarget, requestedProfile, exeName)
     : resolve(targetDir, requestedProfile, exeName);
+  if (requestedTarget === windowsX64Target) {
+    writeWindowsBuildReceipt(bin, productEnv, requestedProfile);
+  }
 }
 
 if (stage) {

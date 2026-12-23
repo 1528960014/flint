@@ -112,10 +112,37 @@ test('Desktop packaging selects the Web font profile from its target triple', ()
   );
 });
 
-test('macOS capture bridge avoids unresolved availability compiler runtime helpers', () => {
-  const source = readFileSync(join(ROOT, 'src', 'crates', 'services', 'computer-use', 'src', 'computer_use', 'macos_capture.m'), 'utf8');
-  assert.match(source, /static BOOL obf_os_at_least\(/);
-  assert.doesNotMatch(source, /@available\(macOS/);
+test('Desktop native capture registration, source and availability checks stay in sync', () => {
+  // 1428086aeb retired the native bridge. A missing source alone must never
+  // turn a partially packaged native build into a passing test.
+  const member = 'src/crates/services/computer-use';
+  const configured = readFileSync(join(ROOT, 'Cargo.toml'), 'utf8').includes(`"${member}"`);
+  const desktop = join(ROOT, 'src/apps/desktop');
+  const deps = readFileSync(join(desktop, 'Cargo.toml'), 'utf8');
+  const bridge = join(ROOT, member, 'src/computer_use/macos_capture.m');
+  assert.equal(/^openbitfun-computer-use\s*=/m.test(deps), configured);
+  assert.equal(existsSync(join(ROOT, member, 'Cargo.toml')), configured);
+  assert.equal(existsSync(bridge), configured);
+  if (configured) {
+    const source = readFileSync(bridge, 'utf8');
+    assert.match(source, /static BOOL obf_os_at_least\(/);
+    assert.doesNotMatch(source, /@available\(macOS/);
+  } else {
+    assert.doesNotMatch(deps, /openbitfun-computer-use|tools-computer-use/);
+    assert.doesNotMatch(readFileSync(join(desktop, 'build.rs'), 'utf8'), /macos_capture\.m/);
+  }
+});
+
+test('Flint keeps the Slipwing bundle and its executable entry point in the packaged resources', () => {
+  const desktop = join(ROOT, 'src/apps/desktop');
+  const config = JSON.parse(readFileSync(join(desktop, 'tauri.conf.json'), 'utf8'));
+  assert.equal(config.bundle.resources['resources/slipwing'], 'resources/slipwing');
+  const dir = join(desktop, 'resources/slipwing');
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+  const bundle = JSON.parse(readFileSync(join(dir, 'bundle.json'), 'utf8'));
+  assert.equal(bundle.version, pkg.version);
+  assert.equal(pkg.bin.slipwing, 'bin/workflow.js');
+  assert.match(readFileSync(join(dir, pkg.bin.slipwing), 'utf8'), /^#!\/usr\/bin\/env node/);
 });
 
 test('release builds do not mutate DMGs after Tauri signs and notarizes them', () => {
@@ -162,19 +189,30 @@ test('Desktop DMG uses the branded installer layout', () => {
   }
 });
 
-test('Desktop builds prepare and bundle the OpenCode extension Host', () => {
+test('Desktop OpenCode Host preparation and both bundle maps match the workspace contract', () => {
+  // 73208ec0b8 removed the sibling app and its prepare script together.
+  const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const configured = Object.hasOwn(scripts, 'plugin-host:prepare');
   const source = readFileSync(join(ROOT, 'scripts', 'desktop-tauri-build.mjs'), 'utf8');
-  assert.match(source, /preparePluginHost\(\)/);
-
-  for (const name of ['tauri.conf.json', 'tauri.dev.conf.json']) {
-    const config = JSON.parse(
-      readFileSync(join(ROOT, 'src', 'apps', 'desktop', name), 'utf8')
-    );
-    assert.equal(
-      config.bundle.resources['../extension-host/dist/extension-host.js'],
-      'resources/ext-host/extension-host.js'
-    );
+  assert.equal(existsSync(join(ROOT, 'src/apps/extension-host/package.json')), configured);
+  if (configured) {
+    assert.match(source, /preparePluginHost\(\)/);
+    assert.match(source, /if \(!bundleOnly\) preparePluginHost\(\)/);
+    assert.match(source, /plugin-host:prepare/);
+  } else {
+    assert.doesNotMatch(source, /preparePluginHost|plugin-host:prepare|extension-host/);
   }
+  const desktop = join(ROOT, 'src/apps/desktop');
+  for (const name of ['tauri.conf.json', 'tauri.dev.conf.json']) {
+    const { bundle: { resources } } = JSON.parse(readFileSync(join(desktop, name), 'utf8'));
+    if (configured) {
+      assert.equal(resources['../extension-host/dist/extension-host.js'], 'resources/ext-host/extension-host.js');
+    } else {
+      assert.doesNotMatch(JSON.stringify(resources), /extension-host|resources\/ext-host/);
+    }
+    assert.equal(resources['resources/worker_host.js'], 'resources/worker_host.js');
+  }
+  assert.match(readFileSync(join(desktop, 'resources/worker_host.js'), 'utf8'), /function rpcSend\(/);
 });
 
 test('macOS release signing covers the bundled flashgrep executable', () => {

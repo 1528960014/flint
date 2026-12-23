@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeDarwinArch, verifyDaemon, verifyDarwinBinaryArch } from './verify-daemon.mjs';
 import { ensureMacosAdhocSignature } from './sign-macos-adhoc.mjs';
+import { verifyWindowsBuildReceipt } from './windows-daemon-build.mjs';
 
 const scriptPath = fs.realpathSync(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(scriptPath);
@@ -259,8 +260,11 @@ export async function afterPack({ appOutDir, arch, electronPlatformName, package
 
   // Only the unpacked development command opts into a Cargo debug fallback.
   const unpacked = process.argv.includes('--dir') && targets.every(target => target.name === 'dir');
-  const shouldProbe =
-    electronPlatformName === process.platform && process.env.FLINT_SKIP_DAEMON_VERIFY !== '1';
+  // A Linux packager cannot run a Windows ACP probe. Require a build receipt
+  // tied to the actual staged bytes; never accept a bare cargo xwin output.
+  const windowsRelease = electronPlatformName === 'win32' && !unpacked;
+  const shouldProbe = electronPlatformName === process.platform &&
+    (windowsRelease || process.env.FLINT_SKIP_DAEMON_VERIFY !== '1');
   const result = runStageDaemon({
     argv: [],
     allowDebug: unpacked, // An inherited development environment must not change a release source.
@@ -275,6 +279,9 @@ export async function afterPack({ appOutDir, arch, electronPlatformName, package
   });
   if (result.status !== 'staged' || fs.readdirSync(outDir).length !== 1) {
     throw new Error('[stage-daemon] Expected only the selected daemon in the bundle bin directory.');
+  }
+  if (windowsRelease && process.platform !== 'win32') {
+    verifyWindowsBuildReceipt(result.sourcePath, result.outPath, archName);
   }
   // Windows normally signs extraResources executables during the copy step.
   if (electronPlatformName === 'win32') {

@@ -23,6 +23,12 @@ $env:FLINT_RENDERER_URL = "http://localhost:1420"
 pnpm --dir src/apps/electron dev
 ```
 
+## Linux 交叉构建 Windows x64
+
+在仓库根运行 `node src/apps/electron/build-daemon.mjs --xwin --offline`（需要预热 Cargo 与 xwin 缓存）。该入口使用与原生构建相同的产品投影，成功后在目标文件旁生成 `.flint-build.json`。不要用裸 `cargo xwin build` 或手写构建回执。将 `FLINT_DAEMON_BIN` 指向本次 `x86_64-pc-windows-msvc/release/flint-daemon.exe`，再运行 electron-builder；跨平台 afterPack 会核对版本、目标、产品信息和已暂存文件的 SHA-256。回执留在构建目录，不随包分发。
+
+回执只能防止错包，不能证明运行行为。分发前在 Windows 分别解出安装包和便携包，执行 `node src/apps/electron/verify-daemon.mjs <解包后的resources/bin/flint-daemon.exe>`。再以该文件为 `FLINT_DAEMON_BIN` 运行 `node src/apps/electron/tests/regression/reasoning-wire.mjs`，验证隔离的 ACP 与原生会话。失败不得发布。
+
 ## 本地真机回归门禁
 
 在仓库根目录运行：

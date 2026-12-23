@@ -213,15 +213,14 @@ impl PathManager {
     }
 
     /// Get user skills directory:
-    /// - Windows: C:\Users\xxx\AppData\Roaming\openbitfun\skills\
+    /// - Windows: `<resolved user root>/skills` (Roaming product directory by default)
     /// - macOS: ~/Library/Application Support/openbitfun/skills/
     /// - Linux: ~/.local/share/openbitfun/skills/
     pub fn user_skills_dir(&self) -> PathBuf {
         if cfg!(target_os = "windows") {
-            dirs::data_dir()
-                .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
-                .join(data_namespace())
-                .join("skills")
+            // Windows config and data share Roaming. Re-querying the OS known
+            // folder bypasses the isolated root used by the daemon and ACP.
+            self.user_root.join("skills")
         } else if cfg!(target_os = "macos") {
             dirs::home_dir()
                 .unwrap_or_else(|| PathBuf::from("/tmp"))
@@ -885,6 +884,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_builtin_skills_follow_the_resolved_user_root() {
+        let root = std::env::temp_dir().join("flint-isolated-skills-root");
+        let manager = PathManager::with_user_root_for_tests(root.clone());
+        assert_eq!(manager.user_skills_dir(), root.join("skills"));
+        assert_eq!(manager.builtin_skills_dir(), root.join("skills").join(".system"));
+    }
 
     #[test]
     fn runtime_ownership_lives_under_the_agent_runtime_data_root() {
