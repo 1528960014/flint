@@ -60,6 +60,35 @@ export function isExpectedTauriRequestError(action: string, params: unknown, err
     }
   }
 
+  // 仅在显式助理引导探测上下文（assistantBootstrapProbe: true）且目标为大写 BOOTSTRAP.md 时静默缺失错误；
+  // 覆盖 read_file_content 与 get_file_metadata（消除 exists -> metadata TOCTOU 窗口），同时不静默普通代码仓库或权限/IO 错误。
+  if (action === 'read_file_content' || action === 'get_file_metadata') {
+    const request = (
+      params as { request?: { filePath?: unknown; path?: unknown; assistantBootstrapProbe?: unknown } } | undefined
+    )?.request;
+    const targetPath =
+      action === 'read_file_content'
+        ? (typeof request?.filePath === 'string' ? request.filePath : '')
+        : (typeof request?.path === 'string' ? request.path : '');
+    const errorMessage = error instanceof Error ? error.message : String(error ?? '');
+    if (request?.assistantBootstrapProbe === true && /(?:^|[\\/])BOOTSTRAP\.md$/.test(targetPath)) {
+      // 剔除包含 BOOTSTRAP.md 的路径片段（兼容 SSH 前缀报文 "Remote file does not exist: /.../BOOTSTRAP.md"
+      // 与后缀报文 "Failed to read '/abs/ENOENT/BOOTSTRAP.md': Permission denied"），防止路径内 ENOENT 误匹配
+      let reason = errorMessage
+        .replace(/(['"])[^'"]*BOOTSTRAP\.md\1/g, '')
+        .replace(/(?:[A-Za-z]:)?(?:[\\/][^\r\n:'"]*)*[\\/]?BOOTSTRAP\.md/g, '');
+      for (const variant of new Set([targetPath, targetPath.replace(/\\/g, '/'), targetPath.replace(/\//g, '\\')])) {
+        if (variant) reason = reason.split(variant).join('');
+      }
+      if (
+        !/permission denied|access is denied|\beacces\b|\beperm\b|os error (?:5|13)\b/i.test(reason) &&
+        /does not exist|no such file|file not found|cannot find the file|os error 2\b|\benoent\b/i.test(reason)
+      ) {
+        return true;
+      }
+    }
+  }
+
   if (action !== 'get_config' && action !== 'get_configs') return false;
   const request = (params as { request?: Record<string, unknown> } | undefined)?.request;
   if (!request || typeof request !== 'object' || typeof request.skipRetryOnNotFound !== 'boolean') return false;

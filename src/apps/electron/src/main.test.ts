@@ -381,6 +381,127 @@ test('extractDaemonErrorInfo and isExpectedQuietInvokeError preserve structured 
     true,
   );
   assert.equal(
+    isExpectedQuietInvokeError(
+      'get_operation_summary',
+      { request: { sessionId: 's1', operationId: 'call_123' } },
+      'Operation not found: call_123',
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_operation_summary',
+      { request: { sessionId: 's1', operationId: 'call_123' } },
+      'Database IO error',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      {
+        request: {
+          filePath: 'C:\\Users\\demo\\.flint\\personal_assistant\\workspace\\BOOTSTRAP.md',
+          assistantBootstrapProbe: true,
+        },
+      },
+      'File does not exist (os error 2)',
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_file_metadata',
+      {
+        request: {
+          path: 'C:\\Users\\demo\\.flint\\personal_assistant\\workspace\\BOOTSTRAP.md',
+          assistantBootstrapProbe: true,
+        },
+      },
+      'No such file or directory (os error 2)',
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_file_metadata',
+      {
+        request: {
+          path: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md',
+          assistantBootstrapProbe: true,
+        },
+      },
+      'Remote file does not exist: /home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md',
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_file_metadata',
+      { request: { path: '/home/user/repo/BOOTSTRAP.md' } },
+      'Remote file does not exist: /home/user/repo/BOOTSTRAP.md',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'get_file_metadata',
+      { request: { path: '/abs/ENOENT/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      'Failed to stat /abs/ENOENT/BOOTSTRAP.md: Permission denied (os error 13)',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      { request: { filePath: '/repo/docs/BOOTSTRAP.md' } },
+      'File does not exist (os error 2)',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      {
+        request: {
+          filePath: 'C:\\Users\\demo\\.flint\\personal_assistant\\workspace\\BOOTSTRAP.md',
+          assistantBootstrapProbe: true,
+        },
+      },
+      'Permission denied (os error 13)',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      { request: { filePath: 'BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      "Failed to read file '/abs/ENOENT/BOOTSTRAP.md': Permission denied (os error 13)",
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      { request: { filePath: '/project/docs/bootstrap.md', assistantBootstrapProbe: true } },
+      'No such file or directory (os error 2)',
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedQuietInvokeError(
+      'read_file_content',
+      {
+        request: {
+          filePath: 'C:\\Users\\demo\\.flint\\personal_assistant\\workspace\\SOUL.md',
+          assistantBootstrapProbe: true,
+        },
+      },
+      'File does not exist (os error 2)',
+    ),
+    false,
+  );
+  assert.equal(
     isExpectedQuietInvokeError('open_workspace', {}, 'Disk full'),
     false,
   );

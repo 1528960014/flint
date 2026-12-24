@@ -48,7 +48,8 @@ function resolveEndpoint(target, env = process.env) {
   if (typeof target === 'string' && target.trim()) {
     return parseWispUrl(target, env);
   }
-  const direct = resolveWispUrl(env);
+  // 独立 Wisp 客户端显式请求 Wisp 引擎，不受已保存 Chrome/Edge 路由屏蔽
+  const direct = resolveWispUrl(env, { ignoreNonWispRoute: true });
   if (direct) return direct;
   for (const home of defaultFlintSlipwingHomes(env)) {
     if (!existsSync(home + '-web-route.json')) continue;

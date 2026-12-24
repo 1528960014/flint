@@ -148,7 +148,8 @@ function toArgv(tool, input) {
   if (input.params !== undefined) for (const [name, about] of Object.entries(input.params)) add('param', name + '=' + about);
   if (tool.name === 'workflow_connect') {
     // connect takes --browser chrome|edge; --chrome is a script-run flag connect must not receive.
-    if (input.browser === 'edge') add('browser', 'edge');
+    // 显式指定 chrome 或 edge 均透传 --browser，仅未指定 browser 时保持裸 connect 以便 Wisp 路由/环境变量生效
+    if (input.browser === 'chrome' || input.browser === 'edge') add('browser', input.browser);
   } else if (allowed.has('chrome') && (input.browser === 'chrome' || input.browser === 'edge')) {
     // Script runs attach the user's own browser channel; edge rides the same saved route.
     add('chrome', true);

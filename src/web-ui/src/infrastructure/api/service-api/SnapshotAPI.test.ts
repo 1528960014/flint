@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SnapshotAPI } from './SnapshotAPI';
+import { SnapshotAPI, MISSING_OPERATION_SUMMARY_CACHE_TTL_MS } from './SnapshotAPI';
+import { MISSING_OPERATION_SUMMARY_TTL_MS } from '@/flow_chat/timeline/operationSummaryResource';
 import { activateSurface, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -136,6 +137,108 @@ describe('SnapshotAPI workspace identity', () => {
     expect(invokeMock.mock.calls.map(([command]) => command)).toEqual([
       'get_session_turns', 'get_turn_files',
     ]);
+  });
+
+  it('negative-caches missing operation summaries per surface without caching transport failures', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('Operation not found: call_missing'));
+
+    await expect(snapshotAPI.getOperationSummary('s1', 'call_missing', 'ws-1'))
+      .rejects.toThrow('Operation not found');
+    await expect(snapshotAPI.getOperationSummary('s1', 'call_missing', 'ws-1'))
+      .rejects.toThrow('Operation not found');
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // Switching device surface must bypass the prior surface's negative cache.
+    activateSurface('other-device');
+    invokeMock.mockResolvedValueOnce({ operationId: 'call_missing', sessionId: 's1' });
+    await expect(snapshotAPI.getOperationSummary('s1', 'call_missing', 'ws-1'))
+      .resolves.toMatchObject({ operationId: 'call_missing' });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+
+    // Transient transport errors must not be negative-cached.
+    invokeMock.mockRejectedValueOnce(new Error('SSH connection closed'));
+    await expect(snapshotAPI.getOperationSummary('s1', 'call_net', 'ws-1'))
+      .rejects.toThrow('SSH connection closed');
+    invokeMock.mockResolvedValueOnce({ operationId: 'call_net', sessionId: 's1' });
+    await expect(snapshotAPI.getOperationSummary('s1', 'call_net', 'ws-1'))
+      .resolves.toMatchObject({ operationId: 'call_net' });
+    expect(invokeMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('uses a fixed non-sliding short TTL <= upper-layer TTL so late operation summaries recover', async () => {
+    expect(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS).toBeLessThanOrEqual(MISSING_OPERATION_SUMMARY_TTL_MS);
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockRejectedValueOnce(new Error('Operation not found: call_late'));
+
+      await expect(snapshotAPI.getOperationSummary('s1', 'call_late', 'ws-1'))
+        .rejects.toThrow('Operation not found');
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      // Hitting near the end of TTL must NOT extend expiry (fixed TTL, no LRU sliding).
+      vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS - 1_000);
+      await expect(snapshotAPI.getOperationSummary('s1', 'call_late', 'ws-1'))
+        .rejects.toThrow('Operation not found');
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+
+      // Crossing the original TTL boundary allows recovery without waiting another full TTL.
+      vi.advanceTimersByTime(1_001);
+      invokeMock.mockResolvedValueOnce({ operationId: 'call_late', sessionId: 's1', linesAdded: 4 });
+      await expect(snapshotAPI.getOperationSummary('s1', 'call_late', 'ws-1'))
+        .resolves.toMatchObject({ operationId: 'call_late', linesAdded: 4 });
+      expect(invokeMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses structured composite keys so colons in sessionId or operationId cannot collide', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('Operation not found: c'));
+    await expect(snapshotAPI.getOperationSummary('a:b', 'c', 'ws-1'))
+      .rejects.toThrow('Operation not found');
+
+    // ('a', 'b:c') would collide with ('a:b', 'c') under naive colon concatenation.
+    invokeMock.mockResolvedValueOnce({ operationId: 'b:c', sessionId: 'a', linesAdded: 7 });
+    await expect(snapshotAPI.getOperationSummary('a', 'b:c', 'ws-1'))
+      .resolves.toMatchObject({ operationId: 'b:c', linesAdded: 7 });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the missing operation summary negative cache to 512 entries with true LRU eviction and non-sliding TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockImplementation(async (_command: string, args: { request: { operationId: string } }) => {
+        throw new Error(`Operation not found: ${args.request.operationId}`);
+      });
+
+      for (let i = 0; i < 512; i++) {
+        await expect(snapshotAPI.getOperationSummary('s1', `op-${i}`, 'ws-1')).rejects.toThrow();
+      }
+      expect(invokeMock).toHaveBeenCalledTimes(512);
+
+      // 热点访问 op-0：将其刷新到 LRU 尾部，同时推进半个 TTL 检验绝不续期
+      vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS / 2);
+      await expect(snapshotAPI.getOperationSummary('s1', 'op-0', 'ws-1')).rejects.toThrow();
+      expect(invokeMock).toHaveBeenCalledTimes(512);
+
+      // 写入 op-512 触发容量淘汰：最久未访问的 op-1 被淘汰，热点 op-0 保留
+      await expect(snapshotAPI.getOperationSummary('s1', 'op-512', 'ws-1')).rejects.toThrow();
+      expect(invokeMock).toHaveBeenCalledTimes(513);
+
+      await expect(snapshotAPI.getOperationSummary('s1', 'op-0', 'ws-1')).rejects.toThrow();
+      expect(invokeMock).toHaveBeenCalledTimes(513);
+      await expect(snapshotAPI.getOperationSummary('s1', 'op-1', 'ws-1')).rejects.toThrow();
+      expect(invokeMock).toHaveBeenCalledTimes(514);
+
+      // 超过 op-0 原始 TTL 后（未因热点访问续期），op-0 到期重新查询后端
+      vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS / 2 + 1);
+      invokeMock.mockResolvedValueOnce({ operationId: 'op-0', sessionId: 's1', linesAdded: 3 });
+      await expect(snapshotAPI.getOperationSummary('s1', 'op-0', 'ws-1'))
+        .resolves.toMatchObject({ operationId: 'op-0', linesAdded: 3 });
+      expect(invokeMock).toHaveBeenCalledTimes(515);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

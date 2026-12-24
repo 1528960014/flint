@@ -3,7 +3,7 @@ import { isOutcomeUnknownError } from '@/infrastructure/api/errors/TauriCommandE
 import { forgetAgentCanvasSession, removeBtwSessionFromAgentCanvas } from '@/app/components/panels/content-canvas/stores/canvasStore';
 import { resolveLegacySessionWorkspace } from '@/infrastructure/api/service-api/legacyWorkspaceCompatibility';
 import { externalHistoryFromMetadata } from '../utils/externalHistory';
-import { shouldIncludeInternalSession } from '../utils/internalSession';
+import { isHiddenSparkSessionId, shouldIncludeInternalSession } from '../utils/internalSession';
 import {
   isInternalHistoryRecord, isInternalNavigationSession, isInternalRuntimeSessionId,
   isPublishedHistoryRecord, publishedSessionPage,
@@ -2661,6 +2661,10 @@ export class FlowChatStore {
       loadedTurnCount: request.expectedDialogTurnIds.length,
     });
 
+    if (isHiddenSparkSessionId(request.sessionId)) {
+      log.debug('Skipping full history hydrate for hidden Spark session', { sessionId: request.sessionId });
+      return;
+    }
     const scope = getActiveSurfaceScope();
     const { agentAPI } = await import('@/infrastructure/api/service-api/AgentAPI');
     const restored = await agentAPI.restoreSessionView(
@@ -3091,6 +3095,7 @@ export class FlowChatStore {
       executionTarget?: Session['config']['executionTarget'];
       workspaceId?: string;
       modelName?: string;
+      sparkAppId?: string;
     },
     remoteConnectionId?: string,
     remoteSshHost?: string
@@ -3158,6 +3163,7 @@ export class FlowChatStore {
         reviewTargetFilePaths: meta?.reviewTargetFilePaths,
         isTransient: meta?.isTransient ?? false,
         agentBackedTransient: meta?.agentBackedTransient ?? false,
+        sparkAppId: meta?.sparkAppId,
       };
 
       const newSessions = new Map(prev.sessions);
@@ -7267,7 +7273,7 @@ export class FlowChatStore {
       scope.surfaceId,
     );
     const initialSession = this.state.sessions.get(sessionId);
-    if (!initialSession) {
+    if (!initialSession || isHiddenSparkSessionId(sessionId)) {
       return {
         applied: false,
         backendState: 'Unknown',
@@ -7589,7 +7595,7 @@ export class FlowChatStore {
     const workspacePath = initialSession
       ? sessionProjectWorkspacePath(initialSession)
       : undefined;
-    if (!initialSession || !workspacePath) {
+    if (!initialSession || !workspacePath || isHiddenSparkSessionId(sessionId)) {
       return false;
     }
 
@@ -7769,6 +7775,8 @@ export class FlowChatStore {
     options?: {
       limit?: number;
       includeInternal?: boolean;
+      /** Owning Spark app id when restoring a private `spark-*` session. */
+      sparkAppId?: string;
       deferFullHistoryUntilActive?: boolean;
       /** Retain a speculative last-Turn read without loading older history. */
       retainInactiveTail?: boolean;
@@ -7849,7 +7857,8 @@ export class FlowChatStore {
       finishDispatchObserverSkip('initial');
       return;
     }
-    if (scope.surfaceId !== 'local') {
+    // Spark 隐藏会话在 remote_surface 契约中属 ControllerLocal，在 Peer Device 模式下同样走本机私有历史通道，不走 Peer relay
+    if (scope.surfaceId !== 'local' && !isHiddenSparkSessionId(sessionId)) {
       if (isUnmaterializedSessionDraft(initialSession)) return;
       if (initialSession?.externalHistory?.mode === 'follow') {
         // Relay history has its own cursor/version contract. Until it can pin
@@ -7907,7 +7916,42 @@ export class FlowChatStore {
       let restoredRuntimeEventSnapshot: SessionRuntimeEventSnapshot | undefined;
 
       const stateMachineManagerPromise = import('../state-machine');
-      {
+      if (isHiddenSparkSessionId(sessionId)) {
+        // Spark 隐藏会话持久化在私有目录 spark-agent-sessions/<app>/<sessionId>，
+        // 不调用主聊 restore_session_view 或普通 loadSessionTurns，而是走带应用归属校验的私有历史读取通道。
+        const sparkAppId = options?.sparkAppId ?? existingSession?.sparkAppId;
+        if (!sparkAppId) {
+          throw new Error(`Missing Spark appId for hidden session history restore: ${sessionId}`);
+        }
+        notifyHydratingState();
+        const { sparkAPI } = await import('@/infrastructure/api/service-api/SparkAPI');
+        try {
+          const history = await sparkAPI.agentLoadSessionHistory(sparkAppId, sessionId, {
+            limit: options?.limit,
+          });
+          if (!history?.found) {
+            throw new Error(`Spark session history not found: ${sessionId}`);
+          }
+          const loadedTurns = Array.isArray(history.turns) ? history.turns : [];
+          if (loadedTurns.length === 0 && history.authoritativeEmpty !== true) {
+            throw new Error(`Spark session history returned unconfirmed empty result: ${sessionId}`);
+          }
+          turns = loadedTurns;
+          contextRestoreState = 'ready';
+        } catch (error) {
+          if (isUnsupportedTauriCommandError(error, 'flint_spark_agent_load_session_history')) {
+            // 兼容旧版 Tauri 宿主：仅在会话具备有效 workspaceId 时回退普通轮次读取，绝不因 workspace_id: None 崩溃或静默空成功
+            const fallbackWorkspaceId = existingSession?.workspaceId || existingSession?.config?.workspaceId;
+            if (!fallbackWorkspaceId) {
+              throw new Error(`Spark session history command unavailable without workspaceId: ${sessionId}`);
+            }
+            const { sessionAPI } = await import('@/infrastructure/api/service-api/SessionAPI');
+            turns = await sessionAPI.loadSessionTurns(sessionId, fallbackWorkspaceId, options?.limit);
+          } else {
+            throw error;
+          }
+        }
+      } else {
         const restoreStartedAt = nowMs();
         startupTrace.markPhase('historical_session_restore_start', {
           remote,
@@ -8169,6 +8213,8 @@ export class FlowChatStore {
       });
       
       const stateCommitStartedAt = nowMs();
+      let committedTurnCount = dialogTurns.length;
+      let preserveLiveSparkStateMachine = false;
       this.setState(prev => {
         const session = prev.sessions.get(sessionId);
         if (!session) return prev;
@@ -8176,25 +8222,50 @@ export class FlowChatStore {
         const restoredAgentType = resolveRestoredAgentType(
           restoredSessionInfo?.agentType, session.mode, session.config.agentType,
         );
-        const mergedTurns = dialogTurns.map(loaded => {
-          const existing = session.dialogTurns.find(turn => turn.id === loaded.id);
-          // Disk hydrate is the persisted record, so the same ownership rule
-          // applies: it may not overwrite the Turn the runtime stream owns.
-          if (
-            existing &&
-            !persistedReadMayReplaceTurn(
-              sessionId,
-              existing,
-              loaded,
-              activeTurnId,
-              Boolean(restoredRuntimeEventSnapshot),
-              Boolean(restoredSessionInfo?.state),
-            )
-          ) {
-            return existing;
+        const mergedTurns = (() => {
+          const base = dialogTurns.map(loaded => {
+            const existing = session.dialogTurns.find(turn => turn.id === loaded.id);
+            // Disk hydrate is the persisted record, so the same ownership rule
+            // applies: it may not overwrite the Turn the runtime stream owns.
+            if (
+              existing &&
+              !persistedReadMayReplaceTurn(
+                sessionId,
+                existing,
+                loaded,
+                activeTurnId,
+                Boolean(restoredRuntimeEventSnapshot),
+                Boolean(restoredSessionInfo?.state),
+              )
+            ) {
+              return existing;
+            }
+            return existing ? preserveLiveTurnMetrics(existing, loaded) : loaded;
+          });
+          if (!isHiddenSparkSessionId(sessionId) || session.dialogTurns.length === 0) {
+            return base;
           }
-          return existing ? preserveLiveTurnMetrics(existing, loaded) : loaded;
-        });
+          // iframe 重绑场景：绝不允许空结果覆盖 Store 中已有的实时 Spark 轮次，并保留尚未出现在磁盘投影中的实时轮次
+          if (base.length === 0) {
+            return session.dialogTurns;
+          }
+          const loadedIds = new Set(base.map(turn => turn.id));
+          const liveOnly = session.dialogTurns.filter(turn => !loadedIds.has(turn.id));
+          return liveOnly.length > 0 ? [...base, ...liveOnly] : base;
+        })();
+
+        committedTurnCount = mergedTurns.length;
+        if (
+          isHiddenSparkSessionId(sessionId) &&
+          mergedTurns.some(
+            turn =>
+              turn.status === 'processing' ||
+              turn.status === 'pending' ||
+              turn.status === 'finishing',
+          )
+        ) {
+          preserveLiveSparkStateMachine = true;
+        }
 
         const updatedSession = {
           ...session,
@@ -8203,8 +8274,8 @@ export class FlowChatStore {
           historyState: 'ready' as const,
           contextRestoreState,
           isPartial: restoredHistoryPartial,
-          loadedTurnCount: restoredLoadedTurnCount ?? dialogTurns.length,
-          totalTurnCount: restoredTotalTurnCount ?? dialogTurns.length,
+          loadedTurnCount: restoredLoadedTurnCount ?? mergedTurns.length,
+          totalTurnCount: restoredTotalTurnCount ?? mergedTurns.length,
           turnCatalog: selectPreferredTurnCatalog(session.turnCatalog, restoredTurnCatalog),
           error: null,
           config: {
@@ -8242,14 +8313,14 @@ export class FlowChatStore {
         remote,
         sessionId,
         sessionTraceId,
-        turnCount: dialogTurns.length,
+        turnCount: committedTurnCount,
         totalTurnCount: restoredTotalTurnCount,
         isPartial: restoredHistoryPartial,
         durationMs: elapsedMs(stateCommitStartedAt),
       });
       recordHistorySessionDiagnosticEvent(sessionId, 'store_state_commit_finished', {
         remote,
-        dialogTurnCount: dialogTurns.length,
+        dialogTurnCount: committedTurnCount,
         totalTurnCount: restoredTotalTurnCount,
         isPartial: restoredHistoryPartial,
       });
@@ -8257,7 +8328,7 @@ export class FlowChatStore {
         remote,
         sessionId,
         sessionTraceId,
-        turnCount: dialogTurns.length,
+        turnCount: committedTurnCount,
         totalTurnCount: restoredTotalTurnCount,
         isPartial: restoredHistoryPartial,
         durationMs: elapsedMs(traceStartedAt),
@@ -8271,7 +8342,8 @@ export class FlowChatStore {
       // their DialogTurnStarted event happened before the controller attached.
       // An in-flight Runtime attach already owns that machine; resetting here
       // would drop the journal replay and freeze in-progress tool cards.
-      if (!isRuntimeSessionAttachmentInFlight(scope.surfaceId, sessionId)) {
+      // Spark iframe 重绑时若 Store 已保留活跃实时轮次，同样不得 reset 执行状态机，避免打断后续流式分片。
+      if (!isRuntimeSessionAttachmentInFlight(scope.surfaceId, sessionId) && !preserveLiveSparkStateMachine) {
         stateMachineManager.reset(sessionId);
         if (activeTurnId) {
           await stateMachineManager.transition(sessionId, SessionExecutionEvent.START, {

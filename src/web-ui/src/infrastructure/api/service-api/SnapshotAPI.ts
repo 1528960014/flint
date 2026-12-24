@@ -145,12 +145,55 @@ export interface CleanupSandboxDataRequest {
   maxAgeDays: number;
 }
 
+const MAX_MISSING_OPERATION_SUMMARIES = 512;
+// 严格低于上层 operationSummaryResource 的 10 分钟 TTL，且命中不续期，避免晚落盘摘要被永久锁死
+export const MISSING_OPERATION_SUMMARY_CACHE_TTL_MS = 60_000;
+
+interface MissingOperationSummaryEntry {
+  error: Error;
+  expiresAt: number;
+}
+
+function isOperationNotFoundError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /operation not found/i.test(message);
+}
+
 export class SnapshotAPI {
   private readonly inFlightRequests = new Map<string, Promise<unknown>>();
+  // 有界短 TTL 负缓存：按结构化 (surface, epoch, command, workspaceId, sessionId, operationId) 隔离，命中不续期
+  private readonly missingOperationSummaries = new Map<string, MissingOperationSummaryEntry>();
 
-  private dedupeInFlight<T>(requestKey: string, load: () => Promise<T>): Promise<T> {
+  private rememberMissingOperationSummary(cacheKey: string, error: unknown): void {
+    const normalized = error instanceof Error ? error : new Error(String(error ?? 'Operation not found'));
+    const expiresAt = Date.now() + MISSING_OPERATION_SUMMARY_CACHE_TTL_MS;
+    if (this.missingOperationSummaries.has(cacheKey)) {
+      this.missingOperationSummaries.delete(cacheKey);
+    } else if (this.missingOperationSummaries.size >= MAX_MISSING_OPERATION_SUMMARIES) {
+      const oldestKey = this.missingOperationSummaries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.missingOperationSummaries.delete(oldestKey);
+      }
+    }
+    this.missingOperationSummaries.set(cacheKey, { error: normalized, expiresAt });
+  }
+
+  private getValidMissingOperationSummary(cacheKey: string): Error | undefined {
+    const entry = this.missingOperationSummaries.get(cacheKey);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      this.missingOperationSummaries.delete(cacheKey);
+      return undefined;
+    }
+    // 命中时刷新 Map 尾部维持真 LRU 淘汰顺序，但严格保留原 expiresAt 绝不续期
+    this.missingOperationSummaries.delete(cacheKey);
+    this.missingOperationSummaries.set(cacheKey, entry);
+    return entry.error;
+  }
+
+  private dedupeInFlight<T>(requestParts: Array<string | number | undefined | null>, load: () => Promise<T>): Promise<T> {
     const scope = getActiveSurfaceScope();
-    const key = scope.key(scope.epoch, requestKey);
+    const key = scope.key(scope.epoch, ...requestParts);
     const existing = this.inFlightRequests.get(key) as Promise<T> | undefined;
     if (existing) {
       return existing;
@@ -174,8 +217,8 @@ export class SnapshotAPI {
   }> {
     try {
       const scope = requireSessionSnapshotScope(sessionId, workspaceId);
-      const key = `get_session_stats:${snapshotScopeKey(scope)}:${sessionId}`;
-      return await this.dedupeInFlight(key, async () => invokePrepared('get_session_stats', async () => ({
+      const keyParts = ['get_session_stats', snapshotScopeKey(scope), sessionId];
+      return await this.dedupeInFlight(keyParts, async () => invokePrepared('get_session_stats', async () => ({
         request: { session_id: sessionId, ...await snapshotWorkspaceRequest(scope.workspaceId) }
       })));
     } catch (error) {
@@ -187,8 +230,8 @@ export class SnapshotAPI {
   async getSessionFiles(sessionId: string, workspaceId?: string): Promise<string[]> {
     try {
       const scope = requireSessionSnapshotScope(sessionId, workspaceId);
-      const key = `get_session_files:${snapshotScopeKey(scope)}:${sessionId}`;
-      return await this.dedupeInFlight(key, async () => invokePrepared('get_session_files', async () => ({
+      const keyParts = ['get_session_files', snapshotScopeKey(scope), sessionId];
+      return await this.dedupeInFlight(keyParts, async () => invokePrepared('get_session_files', async () => ({
         request: { session_id: sessionId, ...await snapshotWorkspaceRequest(scope.workspaceId) }
       })));
     } catch (error) {
@@ -225,8 +268,8 @@ export class SnapshotAPI {
   ): Promise<SessionFileDiffStats> {
     try {
       const scope = requireSessionSnapshotScope(sessionId, workspaceId);
-      const key = `get_session_file_diff_stats:${snapshotScopeKey(scope)}:${sessionId}:${filePath}`;
-      return await this.dedupeInFlight(key, async () => invokePrepared('get_session_file_diff_stats', async () => ({
+      const keyParts = ['get_session_file_diff_stats', snapshotScopeKey(scope), sessionId, filePath];
+      return await this.dedupeInFlight(keyParts, async () => invokePrepared('get_session_file_diff_stats', async () => ({
         request: { sessionId, filePath, ...await snapshotWorkspaceRequest(scope.workspaceId) },
       })));
     } catch (error) {
@@ -243,13 +286,34 @@ export class SnapshotAPI {
     operationId: string,
     workspaceId?: string,
   ): Promise<SandboxOperationSummary> {
+    let cacheKey: string | undefined;
+    const surfaceScope = getActiveSurfaceScope();
     try {
       const scope = requireSessionSnapshotScope(sessionId, workspaceId);
-      const key = `get_operation_summary:${snapshotScopeKey(scope)}:${sessionId}:${operationId}`;
-      return await this.dedupeInFlight(key, async () => invokePrepared('get_operation_summary', async () => ({
+      const keyParts = ['get_operation_summary', snapshotScopeKey(scope), sessionId, operationId];
+      // 使用结构化多字段 key（由 surfaceScope.key 序列化），避免含冒号的 sessionId/operationId 碰撞
+      cacheKey = surfaceScope.key(surfaceScope.epoch, ...keyParts);
+      const cachedMiss = this.getValidMissingOperationSummary(cacheKey);
+      if (cachedMiss) {
+        throw cachedMiss;
+      }
+      const summary = await this.dedupeInFlight(keyParts, async () => invokePrepared('get_operation_summary', async () => ({
         request: { sessionId, operationId, ...await snapshotWorkspaceRequest(scope.workspaceId) }
       })));
+      if (cacheKey) {
+        this.missingOperationSummaries.delete(cacheKey);
+      }
+      return summary;
     } catch (error) {
+      if (
+        cacheKey &&
+        surfaceScope.isCurrent() &&
+        !isSurfaceChangedError(error) &&
+        isOperationNotFoundError(error) &&
+        !this.getValidMissingOperationSummary(cacheKey)
+      ) {
+        this.rememberMissingOperationSummary(cacheKey, error);
+      }
       throw createTauriCommandError('get_operation_summary', error, {
         sessionId,
         operationId,

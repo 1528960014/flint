@@ -2,7 +2,7 @@ import { modelPoolAPI, supportsModelPools } from '@/infrastructure/api/service-a
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { isRuntimeSessionProjectionStale } from '@/infrastructure/peer-device/runtimeSessionEventGate';
 import { sessionWorkspaceId, sessionProjectWorkspacePath } from '../../utils/sessionWorkspace';
-import { shouldIncludeInternalSession } from '../../utils/internalSession';
+import { isHiddenSparkSessionId, shouldIncludeInternalSession } from '../../utils/internalSession';
 /**
  * Event handling module
  * Initializes event listeners and handles various Agentic events
@@ -1327,10 +1327,6 @@ function flushPendingBatchedEvents(context: FlowChatContext): void {
   if (context.eventBatcher.getBufferSize() > 0) {
     context.eventBatcher.flushNow();
   }
-}
-
-function isHiddenSparkSessionId(sessionId?: string | null): boolean {
-  return typeof sessionId === 'string' && sessionId.startsWith('spark-');
 }
 
 function finalizeTurnCompletionState(

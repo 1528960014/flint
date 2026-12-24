@@ -787,6 +787,67 @@ test('resolveWispUrl prefers freshly saved route over stale boot-time FLINT_WISP
   }
 });
 
+test('saved Chrome/Edge route takes precedence over ambient FLINT_WISP_BIDI_URL for subsequent web.open/web.read', async () => {
+  const home = tempHome();
+  const server = await startWispServer();
+  try {
+    await withEnv({ AGENT_DESKTOP_HOME: home.home, FLINT_WISP_BIDI_URL: server.url }, async () => {
+      // 模拟 Chrome 连接成功后写入的路由文件（含 flags 且非 wisp 引擎）
+      const chromeRoute = webPage.routeFor({ browser: 'chrome' });
+      writeFileSync(home.home + '-web-route.json', JSON.stringify(chromeRoute), 'utf8');
+      assert.equal(wisp.resolveWispUrl(), undefined);
+
+      const calls = [];
+      const page = createWeb({
+        flags: ['--session', chromeRoute.session, '--auto-connect'],
+        call: async args => {
+          calls.push(args);
+          if (args.includes('open')) return { url: 'https://example.test', title: 'Chrome Tab' };
+          if (args.includes('snapshot')) return { origin: 'https://example.test', snapshot: '- heading "Chrome Tab"' };
+          return {};
+        },
+        step: async (_name, _subject, run) => run(),
+      });
+      try {
+        await page.web.open('https://example.test');
+        const text = await page.web.read();
+        assert.match(text, /Chrome Tab/);
+        assert.ok(calls.some(args => args.includes('open')), 'web.open must dispatch to Chrome channel');
+        assert.ok(calls.some(args => args.includes('snapshot')), 'web.read must dispatch to Chrome channel');
+        assert.equal(server.state.sockets, 0, 'ambient FLINT_WISP_BIDI_URL must not hijack Chrome commands');
+      } finally {
+        await page.release();
+      }
+
+      // Edge 路由同样必须压过环境 FLINT_WISP_BIDI_URL
+      const edgeRoute = webPage.routeFor({ cdp: 'ws://127.0.0.1:9333/devtools/browser/e', browser: 'edge' });
+      writeFileSync(home.home + '-web-route.json', JSON.stringify(edgeRoute), 'utf8');
+      assert.equal(wisp.resolveWispUrl(), undefined);
+
+      // 断开 Chrome/Edge 路由后，残留有效 Wisp 环境变量仍可自动接管
+      webPage.disconnect();
+      assert.equal(wisp.resolveWispUrl(), server.url);
+
+      // 损坏或非 loopback 的 Wisp 路由应回退尝试校验通过的 FLINT_WISP_BIDI_URL，而不是返回 undefined
+      writeFileSync(
+        home.home + '-web-route.json',
+        JSON.stringify({ session: 'agent-desktop-web', engine: 'wisp', bidi: 'not-a-valid-url' }),
+        'utf8',
+      );
+      assert.equal(wisp.resolveWispUrl(), server.url);
+      writeFileSync(
+        home.home + '-web-route.json',
+        JSON.stringify({ session: 'agent-desktop-web', engine: 'wisp', bidi: 'ws://10.0.0.1:9333/session' }),
+        'utf8',
+      );
+      assert.equal(wisp.resolveWispUrl(), server.url);
+    });
+  } finally {
+    await server.close();
+    home.drop();
+  }
+});
+
 test('wisp-client withPage and connect unwrap plain values, fetch with cookies, and always release the BiDi slot', async () => {
   const wispClient = require('../lib/wisp-client');
   let active = 0;

@@ -259,9 +259,20 @@ export class WorkspaceAPI {
   }
 
    
-  async readWorkspaceFile(workspaceId: string, filePath: string, encoding?: string, connectionId?: string): Promise<string> {
+  async readWorkspaceFile(
+    workspaceId: string,
+    filePath: string,
+    encoding?: string,
+    connectionId?: string,
+    options?: { assistantBootstrapProbe?: boolean },
+  ): Promise<string> {
     return invokePrepared<string>('read_file_content', async () => ({
-      request: { ...await fileWorkspaceRequest(workspaceId, connectionId), filePath, encoding },
+      request: {
+        ...await fileWorkspaceRequest(workspaceId, connectionId),
+        filePath,
+        encoding,
+        ...(options?.assistantBootstrapProbe ? { assistantBootstrapProbe: true } : {}),
+      },
     }));
   }
 
@@ -334,9 +345,17 @@ export class WorkspaceAPI {
     return this.invokeWorkspaceFileCommand<string>('decompress_path', workspaceId, { path });
   }
 
-  async getWorkspaceFileMetadata(workspaceId: string, path: string): Promise<FileMetadata> {
+  async getWorkspaceFileMetadata(
+    workspaceId: string,
+    path: string,
+    options?: { assistantBootstrapProbe?: boolean },
+  ): Promise<FileMetadata> {
     const raw = await invokePrepared<Record<string, unknown>>('get_file_metadata', async () => ({
-      request: { ...await fileWorkspaceRequest(workspaceId), path },
+      request: {
+        ...await fileWorkspaceRequest(workspaceId),
+        path,
+        ...(options?.assistantBootstrapProbe ? { assistantBootstrapProbe: true } : {}),
+      },
     }));
     return this.fileMetadataFromRaw(raw, path);
   }

@@ -33,6 +33,7 @@ import { resourceBudget } from '@/shared/utils/resourceBudget';
 import { rollbackSessionToTurn } from '../services/SessionRollbackService';
 import { editAndRerunUserMessage } from '../services/UserMessageEditService';
 import { useSessionMutationStore } from './sessionMutationStore';
+import { convertPersistedTurnsToDialogTurns } from './streaming/dialogTurnConversion';
 import { useCheckpointStore } from '@/features/turn-checkpoint/useCheckpointStore';
 import { HARNESS_IDS } from '@/shared/agents/identity';
 import {
@@ -82,6 +83,7 @@ const apiMocks = vi.hoisted(() => ({
   restoreSession: vi.fn(),
   restoreSessionView: vi.fn(),
   restoreSessionWithTurns: vi.fn(),
+  sparkAgentLoadSessionHistory: vi.fn(),
   loadSessionTurnWindow: vi.fn(),
   cancelSession: vi.fn(),
   cancelDispatchJob: vi.fn(),
@@ -158,6 +160,12 @@ vi.mock('@/infrastructure/api/service-api/AgentAPI', () => ({
     onPermissionRequestEvent: apiMocks.onPermissionRequestEvent,
     subscribePermissionRequests: apiMocks.subscribePermissionRequests,
     listPendingPermissionRequests: apiMocks.listPendingPermissionRequests,
+  },
+}));
+
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({
+  sparkAPI: {
+    agentLoadSessionHistory: (...args: unknown[]) => apiMocks.sparkAgentLoadSessionHistory(...args),
   },
 }));
 
@@ -10488,5 +10496,301 @@ describe('read receipts of unloaded sessions', () => {
     expect(persisted).toEqual([['rr-1', undefined, target]]);
     expect(flowChatStore.getState().sessions.get('rr-1')?.unreadCompletionReceipt).toBeUndefined();
     workspaceFixtures.delete('rr-ws');
+  });
+});
+
+describe('hidden spark session restore guards', () => {
+  it('restores spark-* private history via sparkAPI.agentLoadSessionHistory without calling main-chat restore or loadSessionTurns', async () => {
+    const sparkId = 'spark-fd6ac95a-1111-4222-8333-444444444444';
+    const session = createSession({
+      sessionId: sparkId,
+      workspaceId: 'spark-ws-1',
+      workspacePath: '/tmp/spark',
+      sparkAppId: 'ppt-live',
+      isHistorical: true,
+      historyState: 'metadata-only',
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([[sparkId, session]]),
+      activeSessionId: sparkId,
+    }));
+    apiMocks.restoreSessionView.mockClear();
+    apiMocks.loadSessionTurns.mockClear();
+    apiMocks.sparkAgentLoadSessionHistory.mockReset();
+    apiMocks.sparkAgentLoadSessionHistory.mockResolvedValueOnce({
+      found: true,
+      authoritativeEmpty: false,
+      turns: [
+        {
+          turnId: 'spark-turn-0',
+          turnIndex: 0,
+          sessionId: sparkId,
+          timestamp: 1_700_000_000_000,
+          kind: 'user_dialog',
+          userMessage: { id: 'u-0', content: 'Build Q4 deck', timestamp: 1_700_000_000_000 },
+          modelRounds: [],
+          status: 'completed',
+        },
+      ],
+    });
+
+    await flowChatStore.loadSessionHistory(sparkId, { includeInternal: true, sparkAppId: 'ppt-live' });
+    expect(apiMocks.restoreSessionView).not.toHaveBeenCalled();
+    expect(apiMocks.loadSessionTurns).not.toHaveBeenCalled();
+    expect(apiMocks.sparkAgentLoadSessionHistory).toHaveBeenCalledWith('ppt-live', sparkId, { limit: undefined });
+    const hydrated = flowChatStore.getState().sessions.get(sparkId);
+    expect(hydrated?.historyState).toBe('ready');
+    expect(hydrated?.dialogTurns).toHaveLength(1);
+    expect(hydrated?.dialogTurns[0]?.id).toBe('spark-turn-0');
+
+    const peerResult = await flowChatStore.refreshPeerSessionSnapshot(sparkId);
+    expect(peerResult).toEqual({ applied: false, backendState: 'Unknown' });
+
+    const reconciled = await flowChatStore.reconcileSettledDialogTurn(sparkId, 'spark-turn-0');
+    expect(reconciled).toBe(false);
+
+    expect(apiMocks.restoreSessionView).not.toHaveBeenCalled();
+  });
+
+  it('rejects found:false and unconfirmed empty spark-* results so callers never mark them hydrated', async () => {
+    const sparkId = 'spark-11112222-3333-4444-5555-666666666666';
+    const session = createSession({
+      sessionId: sparkId,
+      workspaceId: 'spark-ws-1',
+      workspacePath: '/tmp/spark',
+      sparkAppId: 'ppt-live',
+      isHistorical: true,
+      historyState: 'metadata-only',
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([[sparkId, session]]),
+      activeSessionId: sparkId,
+    }));
+    apiMocks.restoreSessionView.mockClear();
+    apiMocks.loadSessionTurns.mockClear();
+    apiMocks.sparkAgentLoadSessionHistory.mockReset();
+    apiMocks.sparkAgentLoadSessionHistory
+      .mockResolvedValueOnce({ found: false, turns: [], authoritativeEmpty: false })
+      .mockResolvedValueOnce({ found: true, turns: [], authoritativeEmpty: false });
+
+    await expect(
+      flowChatStore.loadSessionHistory(sparkId, { includeInternal: true, sparkAppId: 'ppt-live' }),
+    ).rejects.toThrow('Spark session history not found');
+    expect(flowChatStore.getState().sessions.get(sparkId)?.historyState).toBe('failed');
+
+    await expect(
+      flowChatStore.loadSessionHistory(sparkId, { includeInternal: true, sparkAppId: 'ppt-live' }),
+    ).rejects.toThrow('unconfirmed empty');
+    expect(flowChatStore.getState().sessions.get(sparkId)?.historyState).toBe('failed');
+    expect(apiMocks.restoreSessionView).not.toHaveBeenCalled();
+    expect(apiMocks.loadSessionTurns).not.toHaveBeenCalled();
+  });
+
+  it('never overwrites existing live dialogTurns or resets active state machine during spark-* iframe rebind', async () => {
+    const sparkId = 'spark-22223333-4444-5555-6666-777777777777';
+    const liveTurn = {
+      id: 'live-turn-1',
+      sessionId: sparkId,
+      userMessage: { id: 'u-live', content: 'Live turn', timestamp: 10 },
+      modelRounds: [
+        {
+          id: 'round-live-1',
+          index: 0,
+          items: [
+            {
+              id: 'text-live-1',
+              type: 'text' as const,
+              content: 'Streaming',
+              isStreaming: true,
+              timestamp: 10,
+            },
+          ],
+          isStreaming: true,
+          isComplete: false,
+          status: 'streaming' as const,
+          startTime: 10,
+        },
+      ],
+      status: 'processing' as const,
+      startTime: 10,
+    };
+    const session = createSession({
+      sessionId: sparkId,
+      workspaceId: 'spark-ws-1',
+      workspacePath: '/tmp/spark',
+      sparkAppId: 'ppt-live',
+      dialogTurns: [liveTurn],
+    });
+    flowChatStore.setState(() => ({
+      sessions: new Map([[sparkId, session]]),
+      activeSessionId: sparkId,
+    }));
+    stateMachineManagerMock.reset.mockClear();
+    apiMocks.sparkAgentLoadSessionHistory.mockReset();
+    apiMocks.sparkAgentLoadSessionHistory.mockResolvedValueOnce({
+      found: true,
+      turns: [],
+      authoritativeEmpty: true,
+    });
+
+    await flowChatStore.loadSessionHistory(sparkId, { includeInternal: true, sparkAppId: 'ppt-live' });
+    const after = flowChatStore.getState().sessions.get(sparkId);
+    expect(after?.dialogTurns.map(t => t.id)).toEqual(['live-turn-1']);
+    expect(after?.loadedTurnCount).toBe(1);
+    expect(after?.totalTurnCount).toBe(1);
+    expect(stateMachineManagerMock.reset).not.toHaveBeenCalled();
+
+    // 后续实时流事件仍可正常更新保留的活跃轮次
+    flowChatStore.updateModelRoundItem(sparkId, 'live-turn-1', 'text-live-1', {
+      content: 'Streaming continued after rebind',
+      isStreaming: true,
+    });
+    const updatedItem = flowChatStore.getState().sessions.get(sparkId)?.dialogTurns[0]?.modelRounds[0]?.items[0];
+    expect(updatedItem && 'content' in updatedItem ? updatedItem.content : undefined).toBe(
+      'Streaming continued after rebind',
+    );
+  });
+
+  it('routes spark-* private history locally even when a non-local peer surface is active', async () => {
+    const sparkId = 'spark-33334444-5555-6666-7777-888888888888';
+    try {
+      activateSurface('peer-device-spark-test');
+      const session = createSession({
+        sessionId: sparkId,
+        workspaceId: 'spark-ws-1',
+        workspacePath: '/tmp/spark',
+        sparkAppId: 'ppt-live',
+        isHistorical: true,
+        historyState: 'metadata-only',
+      });
+      flowChatStore.setState(() => ({
+        sessions: new Map([[sparkId, session]]),
+        activeSessionId: sparkId,
+      }));
+      apiMocks.subscribeRelaySession.mockClear();
+      apiMocks.restoreSessionView.mockClear();
+      apiMocks.sparkAgentLoadSessionHistory.mockReset();
+      apiMocks.sparkAgentLoadSessionHistory.mockResolvedValueOnce({
+        found: true,
+        authoritativeEmpty: false,
+        turns: [
+          {
+            turnId: 'spark-peer-turn-0',
+            turnIndex: 0,
+            sessionId: sparkId,
+            timestamp: 1_700_000_000_000,
+            kind: 'user_dialog',
+            userMessage: { id: 'u-peer-0', content: 'Controller-local Spark turn', timestamp: 1_700_000_000_000 },
+            modelRounds: [],
+            status: 'completed',
+          },
+        ],
+      });
+
+      await flowChatStore.loadSessionHistory(sparkId, { includeInternal: true, sparkAppId: 'ppt-live' });
+      expect(apiMocks.sparkAgentLoadSessionHistory).toHaveBeenCalledWith('ppt-live', sparkId, { limit: undefined });
+      expect(apiMocks.subscribeRelaySession).not.toHaveBeenCalled();
+      expect(apiMocks.restoreSessionView).not.toHaveBeenCalled();
+      expect(flowChatStore.getState().sessions.get(sparkId)?.dialogTurns.map(t => t.id)).toEqual([
+        'spark-peer-turn-0',
+      ]);
+    } finally {
+      activateSurface(LOCAL_SURFACE_ID);
+      flowChatStore.discardSurfaceState('peer-device-spark-test');
+    }
+  });
+
+  it('preserves multiple Gemini tool calls with unique Turn-level display IDs through real dialogTurnConversion', () => {
+    const sparkId = 'spark-44445555-6666-7777-8888-999999999999';
+    // 模拟后端 spark_agent.rs 投影出的同一 Turn 内双无原始 ID（原均为 gcall_1）+ 一条被中断工具调用
+    const persistedTurns = [
+      {
+        turnId: 'gemini-dup-turn-1',
+        turnIndex: 0,
+        sessionId: sparkId,
+        timestamp: 1_700_000_000_000,
+        kind: 'user_dialog',
+        userMessage: { id: 'gemini-dup-turn-1-user', content: 'Read two files then grep', timestamp: 1_700_000_000_000 },
+        modelRounds: [
+          {
+            id: 'gemini-dup-turn-1-round-0',
+            turnId: 'gemini-dup-turn-1',
+            roundIndex: 0,
+            timestamp: 1_700_000_000_000,
+            textItems: [],
+            thinkingItems: [],
+            toolItems: [
+              {
+                id: 'e_1:0:tool-0',
+                toolName: 'Read',
+                toolCall: { id: 'e_1:0:tool-0', input: { path: 'first.md' } },
+                toolResult: { result: 'First file body', success: true },
+                startTime: 1_700_000_000_100,
+                endTime: 1_700_000_000_200,
+                orderIndex: 0,
+                status: 'completed',
+              },
+              {
+                id: 'e_3:0:tool-1',
+                toolName: 'Read',
+                toolCall: { id: 'e_3:0:tool-1', input: { path: 'second.md' } },
+                toolResult: { result: 'Second file body', success: true },
+                startTime: 1_700_000_000_300,
+                endTime: 1_700_000_000_400,
+                orderIndex: 1,
+                status: 'completed',
+              },
+              {
+                id: 'e_5:0:tool-2',
+                toolName: 'Grep',
+                toolCall: { id: 'e_5:0:tool-2', input: { pattern: 'TODO' } },
+                toolResult: {
+                  result: '[interrupted by the user before this finished]',
+                  success: false,
+                  error: '[interrupted by the user before this finished]',
+                },
+                startTime: 1_700_000_000_500,
+                endTime: 1_700_000_000_600,
+                orderIndex: 2,
+                status: 'cancelled',
+              },
+            ],
+            startTime: 1_700_000_000_000,
+            endTime: 1_700_000_000_600,
+            status: 'cancelled',
+          },
+        ],
+        startTime: 1_700_000_000_000,
+        endTime: 1_700_000_000_600,
+        status: 'cancelled',
+        hasFinalResponse: false,
+      },
+    ];
+
+    const converted = convertPersistedTurnsToDialogTurns(persistedTurns);
+    expect(converted).toHaveLength(1);
+    const toolItems = converted[0].modelRounds[0].items.filter(item => item.type === 'tool');
+    expect(toolItems).toHaveLength(3);
+    expect(toolItems.map(item => item.id)).toEqual(['e_1:0:tool-0', 'e_3:0:tool-1', 'e_5:0:tool-2']);
+    expect(toolItems[0]).toMatchObject({
+      toolName: 'Read',
+      status: 'completed',
+      toolCall: { id: 'e_1:0:tool-0', input: { path: 'first.md' } },
+      toolResult: { result: 'First file body', success: true },
+    });
+    expect(toolItems[1]).toMatchObject({
+      toolName: 'Read',
+      status: 'completed',
+      toolCall: { id: 'e_3:0:tool-1', input: { path: 'second.md' } },
+      toolResult: { result: 'Second file body', success: true },
+    });
+    expect(toolItems[2]).toMatchObject({
+      toolName: 'Grep',
+      status: 'cancelled',
+      toolResult: {
+        result: '[interrupted by the user before this finished]',
+        success: false,
+      },
+    });
   });
 });

@@ -276,6 +276,7 @@
       "browserDebugUrlCopied": "Copied chrome://inspect/#remote-debugging — paste it into Chrome and enable remote debugging",
       "browserConnectSuccess": "Connected to Chrome",
       "browserConnectFailed": "Failed to connect to Chrome",
+      "browserConnectWispRefused": "A saved Wisp engine route is no longer running. Launch the browser profile or disconnect the stale route before retrying",
       "browserDisconnectSuccess": "Disconnected from Chrome (your tabs remain open)",
       "browserDisconnectFailed": "Failed to disconnect browser",
       "defaultBrowser": "Default web browser",

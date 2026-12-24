@@ -7,13 +7,19 @@ import { sessionComposerStore } from '@/flow_chat/store/sessionComposerStore';
 import type { Session } from '@/flow_chat/types/flow-chat';
 import { activateSurface, resetDeviceSurfaceForTest } from '@/infrastructure/peer-device/deviceSurface';
 
-const { readWorkspaceFile, submit, t } = vi.hoisted(() => ({
+const { workspacePathExists, getWorkspaceFileMetadata, readWorkspaceFile, submit, t, logWarn } = vi.hoisted(() => ({
+  workspacePathExists: vi.fn(),
+  getWorkspaceFileMetadata: vi.fn(),
   readWorkspaceFile: vi.fn(),
   submit: vi.fn(),
   t: (key: string) => key,
+  logWarn: vi.fn(),
 }));
 vi.mock('@/infrastructure/api/service-api/WorkspaceAPI', () => ({
-  workspaceAPI: { readWorkspaceFile },
+  workspaceAPI: { workspacePathExists, getWorkspaceFileMetadata, readWorkspaceFile },
+}));
+vi.mock('@/shared/utils/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarn, error: vi.fn() }),
 }));
 vi.mock('@/infrastructure/api/service-api/AgentAPI', () => ({
   agentAPI: { ensureAssistantBootstrap: submit, startDialogTurn: submit },
@@ -44,6 +50,8 @@ describe('assistant bootstrap draft', () => {
     resetDeviceSurfaceForTest();
     sessionComposerStore.setState({ drafts: {} });
     vi.clearAllMocks();
+    workspacePathExists.mockResolvedValue(true);
+    getWorkspaceFileMetadata.mockResolvedValue({ isFile: true, isDir: false });
     readWorkspaceFile.mockResolvedValue('# Bootstrap');
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -58,9 +66,19 @@ describe('assistant bootstrap draft', () => {
     await act(async () => root.render(<Composer target={target} assistant={assistant} />));
   };
 
-  it('prefills an empty Claw composer without starting a turn', async () => {
+  it('prefills an empty Claw composer after verifying BOOTSTRAP.md is a readable file without starting a turn', async () => {
     await render();
-    expect(readWorkspaceFile).toHaveBeenCalledWith('assistant-default', '/assistants/default/BOOTSTRAP.md');
+    expect(workspacePathExists).toHaveBeenCalledWith('assistant-default', '/assistants/default/BOOTSTRAP.md');
+    expect(getWorkspaceFileMetadata).toHaveBeenCalledWith('assistant-default', '/assistants/default/BOOTSTRAP.md', {
+      assistantBootstrapProbe: true,
+    });
+    expect(readWorkspaceFile).toHaveBeenCalledWith(
+      'assistant-default',
+      '/assistants/default/BOOTSTRAP.md',
+      undefined,
+      undefined,
+      { assistantBootstrapProbe: true },
+    );
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('nav.sessions.assistantBootstrapDraft');
     expect(sessionComposerStore.getState().getDraft('claw-1').prefillSource).toBe('assistant-bootstrap');
     expect(submit).not.toHaveBeenCalled();
@@ -74,34 +92,83 @@ describe('assistant bootstrap draft', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('leaves initialized assistants and existing conversations alone', async () => {
-    readWorkspaceFile.mockRejectedValueOnce(new Error('No such file'));
+  it('leaves initialized assistants and existing conversations alone without reading or warning', async () => {
+    workspacePathExists.mockResolvedValueOnce(false);
     await render();
+    expect(getWorkspaceFileMetadata).not.toHaveBeenCalled();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(logWarn).not.toHaveBeenCalled();
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
-    readWorkspaceFile.mockClear();
+    workspacePathExists.mockClear();
     await render(session({ sessionId: 'existing', totalTurnCount: 3 }));
-    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(workspacePathExists).not.toHaveBeenCalled();
     await render(session({ sessionId: 'code', mode: 'Standard' }));
+    expect(workspacePathExists).not.toHaveBeenCalled();
+  });
+
+  it('skips prefill and logs a warning when BOOTSTRAP.md is a directory instead of a regular file', async () => {
+    getWorkspaceFileMetadata.mockResolvedValueOnce({ isFile: false, isDir: true });
+    await render();
     expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
+    expect(logWarn).toHaveBeenCalledWith(
+      'Skipping assistant bootstrap because BOOTSTRAP.md is not a regular file',
+      expect.objectContaining({ sessionId: 'claw-1', workspaceId: 'assistant-default', isDir: true }),
+    );
+  });
+
+  it('skips prefill and preserves warning logs when BOOTSTRAP.md is unreadable even if its path contains ENOENT', async () => {
+    const pathWithEnoent = '/assistants/ENOENT-dir';
+    readWorkspaceFile.mockRejectedValueOnce(
+      new Error(`Failed to read file '${pathWithEnoent}/BOOTSTRAP.md': Permission denied (os error 13)`),
+    );
+    await render(session({ workspacePath: pathWithEnoent }));
+    expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
+    expect(logWarn).toHaveBeenCalledWith(
+      'Failed to prepare assistant bootstrap draft',
+      expect.objectContaining({ sessionId: 'claw-1', workspaceId: 'assistant-default' }),
+    );
+  });
+
+  it('stays silent on TOCTOU deletion between workspacePathExists and getWorkspaceFileMetadata', async () => {
+    getWorkspaceFileMetadata.mockRejectedValueOnce(
+      new Error('Failed to stat /assistants/default/BOOTSTRAP.md: No such file or directory (os error 2)'),
+    );
+    await render();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
+  it('stays silent on SSH remote metadata missing error during bootstrap probe', async () => {
+    getWorkspaceFileMetadata.mockRejectedValueOnce(
+      new Error('Remote file does not exist: /home/user/assistant/BOOTSTRAP.md'),
+    );
+    await render(session({
+      workspaceId: 'remote-assistant', remoteConnectionId: 'ssh-host', workspacePath: '/home/user/assistant',
+    }));
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
+    expect(logWarn).not.toHaveBeenCalled();
   });
 
   it('does not replace a user draft or restore an explicitly cleared template', async () => {
     sessionComposerStore.getState().setValue('claw-1', 'My own request');
     await render();
-    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(workspacePathExists).not.toHaveBeenCalled();
     sessionComposerStore.getState().clearDraft('claw-1');
     await render(session({ sessionId: 'other', mode: 'Standard' }));
     await render();
-    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(workspacePathExists).not.toHaveBeenCalled();
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
   });
 
   it('preserves typing while the bootstrap check is in flight', async () => {
-    let finish!: (content: string) => void;
-    readWorkspaceFile.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    let finish!: (exists: boolean) => void;
+    workspacePathExists.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
     await render();
     sessionComposerStore.getState().setValue('claw-1', 'Already typing');
-    await act(async () => finish('# Bootstrap'));
+    await act(async () => finish(true));
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('Already typing');
   });
 
@@ -115,42 +182,43 @@ describe('assistant bootstrap draft', () => {
         userMessage: { id: 'user-1', content: 'Initialize', timestamp: 1 }, modelRounds: [],
       }],
     }));
-    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(workspacePathExists).toHaveBeenCalledTimes(1);
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
     expect(submit).not.toHaveBeenCalled();
   });
 
   it('discards a late result after changing sessions', async () => {
-    let finish!: (content: string) => void;
-    readWorkspaceFile.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    let finish!: (exists: boolean) => void;
+    workspacePathExists.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
     await render();
     await render(session({ sessionId: 'other', mode: 'Standard' }));
-    await act(async () => finish('# Bootstrap'));
+    await act(async () => finish(true));
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
     expect(sessionComposerStore.getState().getDraft('other').value).toBe('');
   });
 
-  it('routes remote workspace reads through the owning workspace ID and never falls back to a local file', async () => {
-    readWorkspaceFile.mockRejectedValueOnce(new Error('Remote host is offline'));
+  it('routes remote workspace probes through the owning workspace ID and never falls back to a local file', async () => {
+    workspacePathExists.mockRejectedValueOnce(new Error('Remote host is offline'));
     await render(session({
       workspaceId: 'remote-assistant', remoteConnectionId: 'ssh-host', workspacePath: '/home/user/assistant/',
     }));
-    expect(readWorkspaceFile).toHaveBeenCalledExactlyOnceWith('remote-assistant', '/home/user/assistant/BOOTSTRAP.md');
+    expect(workspacePathExists).toHaveBeenCalledExactlyOnceWith('remote-assistant', '/home/user/assistant/BOOTSTRAP.md');
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
   });
 
   it('does not read anything for a session without a workspace ID', async () => {
     await render(session({ workspaceId: undefined }));
-    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(workspacePathExists).not.toHaveBeenCalled();
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
   });
 
   it('rejects a late peer result even when the new surface has the same session id', async () => {
-    let finish!: (content: string) => void;
-    readWorkspaceFile.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    let finish!: (exists: boolean) => void;
+    workspacePathExists.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
     await render();
     activateSurface('peer:other');
-    await act(async () => finish('# Bootstrap'));
+    await act(async () => finish(true));
     expect(sessionComposerStore.getState().getDraft('claw-1').value).toBe('');
   });
 });

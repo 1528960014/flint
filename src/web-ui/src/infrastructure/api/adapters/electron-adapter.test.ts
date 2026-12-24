@@ -160,6 +160,61 @@ describe('ElectronTransportAdapter', () => {
       { request: { sessionId: 's1', operationId: 'op1' } },
       new Error('Failed to get operation summary: Operation not found: op1'),
     )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('No such file or directory (os error 2)'),
+    )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'get_file_metadata',
+      { request: { path: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('Failed to stat /home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md: No such file or directory (os error 2)'),
+    )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'get_file_metadata',
+      { request: { path: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('Remote file does not exist: /home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md'),
+    )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'get_file_metadata',
+      { request: { path: '/home/user/repo/BOOTSTRAP.md' } },
+      new Error('Remote file does not exist: /home/user/repo/BOOTSTRAP.md'),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'get_file_metadata',
+      { request: { path: '/abs/ENOENT/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('Failed to stat /abs/ENOENT/BOOTSTRAP.md: Permission denied (os error 13)'),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/repo/docs/BOOTSTRAP.md' } },
+      new Error('No such file or directory (os error 2)'),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: 'BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error("Failed to read file '/abs/ENOENT/BOOTSTRAP.md': Permission denied (os error 13)"),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/project/docs/bootstrap.md', assistantBootstrapProbe: true } },
+      new Error('No such file or directory (os error 2)'),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('File not found'),
+    )).toBe(true);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/home/user/.flint/personal_assistant/workspace/BOOTSTRAP.md', assistantBootstrapProbe: true } },
+      new Error('Permission denied (os error 13)'),
+    )).toBe(false);
+    expect(isExpectedTauriRequestError(
+      'read_file_content',
+      { request: { filePath: '/home/user/.flint/personal_assistant/workspace/SOUL.md', assistantBootstrapProbe: true } },
+      new Error('No such file or directory (os error 2)'),
+    )).toBe(false);
   });
 
   it('only treats the exact Antigravity sign-in prerequisite on a connect request as expected', async () => {

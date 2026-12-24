@@ -116,8 +116,11 @@ function routeFor({ cdp, browser } = {}) {
 async function connect(binary, { cdp, browser } = {}) {
   const kind = connectTarget(browser);
   if (kind === 'edge' && !cdp) cdp = edgeCdpUrl();
-  const bidi = bidiTarget(cdp) ?? (cdp ? undefined : resolveWispUrl());
-  if (bidi && kind === 'edge') throw invalid('connect --browser edge takes a DevTools address, not a Wisp BiDi engine address.');
+  // 显式指定 chrome 时禁止回落到遗留 Wisp BiDi 路由或环境变量，避免误连已退出的 Camoufox 端口
+  const bidi = bidiTarget(cdp) ?? (cdp || kind === 'chrome' ? undefined : resolveWispUrl());
+  if (bidi && (kind === 'edge' || kind === 'chrome')) {
+    throw invalid(`connect --browser ${kind} takes a DevTools address, not a Wisp BiDi engine address.`);
+  }
   if (bidi) return wispConnect(bidi);
   if (!binary) throw new Error('Set AGENT_BROWSER_BIN to the installed agent-browser executable.');
   const route = routeFor({ cdp, browser: kind });

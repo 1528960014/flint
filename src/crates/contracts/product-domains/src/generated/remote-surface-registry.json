@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:a6bbe60d18f4a465",
+  "digest": "fnv1a64:9ae65fe1b4c5f5dd",
   "retiredCommandPrefixes": [
     {
       "prefix": "lsp_",
@@ -2875,6 +2875,18 @@
     },
     {
       "id": "flint_spark_agent_ensure_session",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "flint_spark_agent_load_session_history",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {

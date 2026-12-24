@@ -247,6 +247,35 @@ describe('isPeerLocalOnlyCommand', () => {
     expect(isPeerLocalOnlyCommand('check_path_exists')).toBe(false);
     expect(peerInvokePriorityFor('check_path_exists')).toBe('high');
   });
+
+  it('keeps flint_spark_agent_load_session_history controller-local and never forwards it to peer RPC', async () => {
+    expect(isPeerLocalOnlyCommand('flint_spark_agent_ensure_session')).toBe(true);
+    expect(isPeerLocalOnlyCommand('flint_spark_agent_load_session_history')).toBe(true);
+    expect(isPeerLocalOnlyCommand('flint_spark_agent_run')).toBe(true);
+
+    const deviceRpc = vi.fn();
+    const adapter = new PeerDeviceTransportAdapter('peer-spark-1', deviceRpc);
+    const localTransport = (adapter as unknown as {
+      local: { connect: () => Promise<void>; request: <T>(action: string, params?: unknown) => Promise<T> };
+    }).local;
+    const localConnectSpy = vi.spyOn(localTransport, 'connect').mockResolvedValue(undefined);
+    const expectedPayload = { found: true, turns: [], authoritativeEmpty: true };
+    const localRequestSpy = vi.spyOn(localTransport, 'request').mockResolvedValue(expectedPayload);
+
+    const params = { request: { appId: 'ppt-live', sessionId: 'spark-11111111-2222-4333-8444-555555555555' } };
+    await expect(
+      adapter.request('flint_spark_agent_load_session_history', params),
+    ).resolves.toEqual(expectedPayload);
+    expect(localRequestSpy).toHaveBeenCalledWith(
+      'flint_spark_agent_load_session_history',
+      params,
+      undefined,
+    );
+    expect(deviceRpc).not.toHaveBeenCalled();
+
+    localConnectSpy.mockRestore();
+    localRequestSpy.mockRestore();
+  });
 });
 
 describe('peerInvokePriorityFor', () => {
