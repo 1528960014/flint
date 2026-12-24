@@ -2898,6 +2898,30 @@ impl InfraExtStore {
         false
     }
 
+    /// 破坏性人设重置专用的严格工作区解析：
+    /// 显式传入非空 workspaceId 但查找不到时必须报错，严禁回退到当前活跃工作区或 workspacePath。
+    async fn resolve_workspace_root_strict(
+        &self,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(root) = self.workspace_store.get_workspace_root(ws_id).await {
+                return Ok(root);
+            }
+            return Err(format!(
+                "Workspace not found for destructive persona reset: '{ws_id}'"
+            ));
+        }
+        if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(PathBuf::from(ws_path));
+        }
+        Err(
+            "Destructive persona reset requires an explicit 'workspaceId' or 'workspacePath'"
+                .to_string(),
+        )
+    }
+
     async fn resolve_workspace_root(
         &self,
         workspace_id: Option<&str>,
@@ -3113,6 +3137,58 @@ fn handle_set_workspace_icon(
     serde_json::to_value(current).map_err(|e| format!("Failed to serialize icon snapshot: {e}"))
 }
 
+/// 通过“写同目录独立临时文件 -> 解绑旧路径/链接 -> rename 替换”安全覆盖单个人设文件，
+/// 即使旧路径是指向 MEMORY.md 等文件的硬链接或软链接，也只会解绑该人设路径自身，绝不截断目标文件。
+fn replace_persona_file_isolated(root: &Path, file_name: &str, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let target = root.join(file_name);
+    let tmp_name = format!(
+        ".flint-reset-{file_name}-{}-{}.tmp",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = root.join(tmp_name);
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to create temporary file for {file_name}: {e}"))?;
+        file.write_all(content.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                format!("Failed to write temporary file for {file_name}: {e}")
+            })?;
+    }
+
+    // 使用 symlink_metadata（不跟随软链接），确保软链接/悬空软链接/硬链接均先解除自身绑定
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Failed to reset {file_name}: target is a directory"));
+            }
+            if let Err(e) = fs::remove_file(&target) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Failed to unlink existing {file_name}: {e}"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to inspect {file_name}: {e}"));
+        }
+    }
+
+    fs::rename(&tmp_path, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed to replace {file_name}: {e}")
+    })
+}
+
+/// 仅重置明确白名单内的人设模板文件（SOUL.md / IDENTITY.md / USER.md），
+/// 严禁触碰或删除 MEMORY.md 等用户长期记忆或其它工作区文件。
 fn reset_persona_files_sync(root: &Path) -> Result<(), String> {
     if !root.is_dir() {
         return Err(format!(
@@ -3122,14 +3198,17 @@ fn reset_persona_files_sync(root: &Path) -> Result<(), String> {
     }
     let soul_default = "# SOUL\n\nYou are Flint, a helpful, concise, and reliable personal assistant.\n";
     let identity_default = "# IDENTITY\n\n- Name: Flint Assistant\n- Role: Personal Assistant\n";
-    fs::write(root.join("SOUL.md"), soul_default)
-        .map_err(|e| format!("Failed to reset SOUL.md: {e}"))?;
-    fs::write(root.join("IDENTITY.md"), identity_default)
-        .map_err(|e| format!("Failed to reset IDENTITY.md: {e}"))?;
-    for optional_file in ["USER.md", "MEMORY.md"] {
-        let p = root.join(optional_file);
-        if p.exists() {
-            let _ = fs::remove_file(&p);
+    replace_persona_file_isolated(root, "SOUL.md", soul_default)?;
+    replace_persona_file_isolated(root, "IDENTITY.md", identity_default)?;
+    let user_path = root.join("USER.md");
+    match fs::symlink_metadata(&user_path) {
+        Ok(_) => {
+            fs::remove_file(&user_path)
+                .map_err(|e| format!("Failed to reset USER.md: {e}"))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("Failed to inspect USER.md: {e}"));
         }
     }
     Ok(())
@@ -7311,7 +7390,7 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                 let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                 let workspace_path = param_str(req, &["workspacePath", "workspace_path", "path"]);
                 let root = store
-                    .resolve_workspace_root(workspace_id, workspace_path)
+                    .resolve_workspace_root_strict(workspace_id, workspace_path)
                     .await?;
                 let root_clone = root.clone();
                 tokio::task::spawn_blocking(move || reset_persona_files_sync(&root_clone))
@@ -7618,7 +7697,7 @@ fn register_workspace_fs_ext_commands(router: &mut DaemonRouter, store: &Arc<Inf
                 let workspace_id = param_str(req, &["workspaceId", "workspace_id"]);
                 let workspace_path = param_str(req, &["workspacePath", "workspace_path", "path"]);
                 let root = store
-                    .resolve_workspace_root(workspace_id, workspace_path)
+                    .resolve_workspace_root_strict(workspace_id, workspace_path)
                     .await?;
                 let root_for_scan = root.clone();
                 let (languages, statistics) = tokio::task::spawn_blocking(move || {
@@ -14818,5 +14897,189 @@ mod tests {
 
         assert!(err.contains("rate limit"), "unexpected error: {err}");
         assert!(err.contains("https://leiyuyun.com"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn reset_workspace_persona_files_preserves_memory_md_and_resets_only_persona_whitelist() {
+        let (base, _store, router, bus) = build_test_harness("reset-persona-memory-sentinel");
+        let ws_root = base.join("assistant-ws");
+        fs::create_dir_all(&ws_root).unwrap();
+
+        let sentinel_memory = "# MEMORY\n\n- 长期记忆哨兵：不可在重置人设时被删除或改写（UTF-8 & 二进制精确一致）\n";
+        let custom_notes = "untouched workspace note\n";
+        fs::write(ws_root.join("SOUL.md"), "# Custom Soul\n").unwrap();
+        fs::write(ws_root.join("IDENTITY.md"), "# Custom Identity\n").unwrap();
+        fs::write(ws_root.join("USER.md"), "# Custom User\n").unwrap();
+        fs::write(ws_root.join("MEMORY.md"), sentinel_memory).unwrap();
+        fs::write(ws_root.join("notes.txt"), custom_notes).unwrap();
+
+        let mut rx = bus.subscribe();
+        let res = router
+            .dispatch(
+                "reset_workspace_persona_files",
+                serde_json::json!({
+                    "request": {
+                        "workspacePath": ws_root.to_string_lossy().to_string(),
+                    }
+                }),
+                bus.clone(),
+            )
+            .await;
+        assert!(res.error.is_none(), "reset_workspace_persona_files failed: {:?}", res.error);
+
+        // 仅白名单内的人设模板文件被恢复或清空
+        let soul = fs::read_to_string(ws_root.join("SOUL.md")).unwrap();
+        let identity = fs::read_to_string(ws_root.join("IDENTITY.md")).unwrap();
+        assert!(soul.starts_with("# SOUL\n"), "SOUL.md should be reset: {soul}");
+        assert!(identity.starts_with("# IDENTITY\n"), "IDENTITY.md should be reset: {identity}");
+        assert!(!ws_root.join("USER.md").exists(), "USER.md should be cleared");
+
+        // MEMORY.md 与无关工作区文件必须逐字节原样完好
+        assert_eq!(
+            fs::read(ws_root.join("MEMORY.md")).unwrap(),
+            sentinel_memory.as_bytes(),
+            "MEMORY.md must never be deleted or modified when resetting persona files"
+        );
+        assert_eq!(fs::read_to_string(ws_root.join("notes.txt")).unwrap(), custom_notes);
+
+        let evt = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected workspace://persona-reset event")
+            .unwrap();
+        assert_eq!(evt.event, "workspace://persona-reset");
+
+        // 当 USER.md 无法被删除（例如是目录）时必须显式报错，不可静默忽略
+        fs::create_dir_all(ws_root.join("USER.md")).unwrap();
+        let err_res = router
+            .dispatch(
+                "reset_workspace_persona_files",
+                serde_json::json!({
+                    "request": {
+                        "workspacePath": ws_root.to_string_lossy().to_string(),
+                    }
+                }),
+                bus.clone(),
+            )
+            .await;
+        assert!(
+            err_res.error.is_some(),
+            "failing to clear USER.md must surface an error instead of silently succeeding"
+        );
+        assert_eq!(
+            fs::read(ws_root.join("MEMORY.md")).unwrap(),
+            sentinel_memory.as_bytes(),
+            "MEMORY.md must remain intact even when USER.md reset fails"
+        );
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn reset_workspace_persona_files_rejects_unknown_workspace_id_without_touching_active_workspace() {
+        let (base, store, router, bus) = build_test_harness("reset-persona-strict-ws-id");
+        let active_root = base.join("active-assistant-a");
+        fs::create_dir_all(&active_root).unwrap();
+
+        let original_soul = "# Active Assistant A Soul\n";
+        let original_user = "# Active Assistant A User\n";
+        let original_memory = "# Active Assistant A Memory\n";
+        fs::write(active_root.join("SOUL.md"), original_soul).unwrap();
+        fs::write(active_root.join("USER.md"), original_user).unwrap();
+        fs::write(active_root.join("MEMORY.md"), original_memory).unwrap();
+
+        // 注册并激活工作区 A
+        let ws_a = store
+            .workspace_store
+            .open_path(&active_root.to_string_lossy())
+            .await
+            .unwrap();
+        store
+            .workspace_store
+            .set_active(&ws_a.id)
+            .await
+            .unwrap();
+
+        // 传入不存在的 workspaceId="missing-b"，必须显式报错且绝不能回退重置活跃工作区 A
+        let res = router
+            .dispatch(
+                "reset_workspace_persona_files",
+                serde_json::json!({
+                    "request": {
+                        "workspaceId": "missing-b",
+                    }
+                }),
+                bus.clone(),
+            )
+            .await;
+        assert!(
+            res.error.is_some(),
+            "unknown explicit workspaceId must fail instead of falling back to active workspace"
+        );
+        assert_eq!(fs::read_to_string(active_root.join("SOUL.md")).unwrap(), original_soul);
+        assert_eq!(fs::read_to_string(active_root.join("USER.md")).unwrap(), original_user);
+        assert_eq!(fs::read_to_string(active_root.join("MEMORY.md")).unwrap(), original_memory);
+
+        // 既不传 workspaceId 也不传 workspacePath 时同样必须报错，绝不隐式回退到活跃工作区
+        let empty_res = router
+            .dispatch(
+                "reset_workspace_persona_files",
+                serde_json::json!({ "request": {} }),
+                bus,
+            )
+            .await;
+        assert!(empty_res.error.is_some(), "missing target must fail for destructive reset");
+        assert_eq!(fs::read_to_string(active_root.join("SOUL.md")).unwrap(), original_soul);
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn reset_workspace_persona_files_unlinks_hardlink_and_symlink_aliases_without_mutating_memory_md() {
+        let (base, _store, router, bus) = build_test_harness("reset-persona-link-isolation");
+        let ws_root = base.join("assistant-alias-ws");
+        fs::create_dir_all(&ws_root).unwrap();
+
+        let sentinel_memory = "# MEMORY\n\nDO NOT TRUNCATE VIA HARDLINK OR SYMLINK ALIAS!\n";
+        let memory_path = ws_root.join("MEMORY.md");
+        fs::write(&memory_path, sentinel_memory).unwrap();
+
+        // 构造 SOUL.md 作为 MEMORY.md 的硬链接别名
+        fs::hard_link(&memory_path, ws_root.join("SOUL.md")).unwrap();
+
+        // 在 Unix 上构造 IDENTITY.md 作为 MEMORY.md 的软链接别名（Windows 非提权环境则同样构造硬链接）
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&memory_path, ws_root.join("IDENTITY.md")).unwrap();
+        #[cfg(not(unix))]
+        fs::hard_link(&memory_path, ws_root.join("IDENTITY.md")).unwrap();
+
+        // 构造 USER.md 作为 MEMORY.md 的硬链接，验证清除 USER.md 也绝不损坏 MEMORY.md
+        fs::hard_link(&memory_path, ws_root.join("USER.md")).unwrap();
+
+        let res = router
+            .dispatch(
+                "reset_workspace_persona_files",
+                serde_json::json!({
+                    "request": {
+                        "workspacePath": ws_root.to_string_lossy().to_string(),
+                    }
+                }),
+                bus,
+            )
+            .await;
+        assert!(res.error.is_none(), "reset_workspace_persona_files failed: {:?}", res.error);
+
+        // SOUL.md / IDENTITY.md 已替换为独立的新默认模板文件，USER.md 已解绑
+        assert!(fs::read_to_string(ws_root.join("SOUL.md")).unwrap().starts_with("# SOUL\n"));
+        assert!(fs::read_to_string(ws_root.join("IDENTITY.md")).unwrap().starts_with("# IDENTITY\n"));
+        assert!(fs::symlink_metadata(ws_root.join("USER.md")).is_err());
+
+        // MEMORY.md 原文件逐字节完好无损！
+        assert_eq!(
+            fs::read(&memory_path).unwrap(),
+            sentinel_memory.as_bytes(),
+            "MEMORY.md must stay byte-identical when persona paths were hardlinks or symlinks to it"
+        );
+
+        let _ = fs::remove_dir_all(base);
     }
 }

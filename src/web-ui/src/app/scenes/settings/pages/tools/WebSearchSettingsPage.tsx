@@ -16,6 +16,7 @@ import { copyTextToClipboard } from '@/shared/utils/textSelection';
 import { Button, Icon, IconButton, Input, Select, type SelectOption, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { settingsCopy } from '../shared/settingsCopy';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 const log = createLogger('WebSearchSettings');
 
@@ -169,8 +170,9 @@ function normalizeConfig(value: unknown): WebSearchConfig {
   };
 }
 
-const WebSearchSettingsPage: React.FC = () => {
+const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t, currentLanguage } = useI18n('settings/web-search');
+  const webSearchAnchor = useSettingsSectionAnchor('web-search');
   const copy = useMemo(() => ({
     requiresKey: settingsCopy(currentLanguage, 'This service requires an API key.', '此服务需要 API Key。', '此服務需要 API Key。'),
     notice: settingsCopy(currentLanguage, 'Only save credentials on a host you trust.', '请只在可信主机上保存凭据。', '請只在信任的主機上儲存憑據。'),
@@ -403,7 +405,7 @@ const WebSearchSettingsPage: React.FC = () => {
 
   useSettingsDraft({
     id: 'web-search-settings',
-    pageId: 'tools.web-search',
+    pageId: 'tools.mcp',
     label: t('title'),
     dirty: draftDirty,
     saving: saving || credentialBusy,
@@ -459,43 +461,42 @@ const WebSearchSettingsPage: React.FC = () => {
   }, [notifyError, notifySuccess, t]);
 
   if (loading) {
+    const content = <ConfigLoadingState label={t('messages.loading')} rows={5} />;
+    if (embedded) return <div id={webSearchAnchor}>{content}</div>;
     return (
       <ConfigPageLayout>
         <ConfigPageHeader
           title={t('title')}
           subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
         />
-        <ConfigPageContent><ConfigLoadingState label={t('messages.loading')} rows={5} /></ConfigPageContent>
+        <ConfigPageContent>{content}</ConfigPageContent>
       </ConfigPageLayout>
     );
   }
 
   if (loadFailed) {
+    const content = (
+      <ConfigRetryState
+        message={t('messages.loadFailed')}
+        retryLabel={t('actions.retry')}
+        onRetry={() => void loadConfiguration()}
+        loading={loading}
+      />
+    );
+    if (embedded) return <div id={webSearchAnchor}>{content}</div>;
     return (
       <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
         <ConfigPageHeader
           title={t('title')}
           subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
         />
-        <ConfigPageContent>
-          <ConfigRetryState
-            message={t('messages.loadFailed')}
-            retryLabel={t('actions.retry')}
-            onRetry={() => void loadConfiguration()}
-            loading={loading}
-          />
-        </ConfigPageContent>
+        <ConfigPageContent>{content}</ConfigPageContent>
       </ConfigPageLayout>
     );
   }
 
-  return (
-    <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
-      <ConfigPageHeader
-        title={t('title')}
-        subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
-      />
-      <ConfigPageContent>
+  const sectionsBody = (
+    <>
         <ConfigMessage message={operationMessage} />
         <ConfigActionBar
           status={draftMessage?.type === 'error'
@@ -514,6 +515,7 @@ const WebSearchSettingsPage: React.FC = () => {
           onDiscard={discardDraft}
         />
         <ConfigPageSection
+          id={embedded ? webSearchAnchor : undefined}
           title={t('sections.provider.title')}
         >
           <ConfigPageRow
@@ -711,9 +713,26 @@ const WebSearchSettingsPage: React.FC = () => {
           </ConfigPageSection>
         ) : null}
 
-      </ConfigPageContent>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="openbitfun-web-search-embedded">{sectionsBody}</div>;
+  }
+
+  return (
+    <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
+      <ConfigPageHeader
+        title={t('title')}
+        subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
+      />
+      <ConfigPageContent>{sectionsBody}</ConfigPageContent>
     </ConfigPageLayout>
   );
 };
+
+export const WebSearchSettingsSection: React.FC = () => <WebSearchSettingsView embedded />;
+
+const WebSearchSettingsPage: React.FC = () => <WebSearchSettingsView />;
 
 export default WebSearchSettingsPage;

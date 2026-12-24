@@ -1,6 +1,8 @@
 import ChiefOrchestrationSection from './ChiefOrchestrationSection';
 import ExecutionBudgetSection from './ExecutionBudgetSection';
+import { PermissionsSection } from './PermissionsSettingsPage';
 import SubagentModelOverrideSection from './SubagentModelOverrideSection';
+import { AutomationSection } from '../tools/AutomationSettingsPage';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
 import '@/app/scenes/settings/pages/shared/RuntimeSettings.scss';
 import {
@@ -131,6 +133,8 @@ const ExecutionSettingsPage: React.FC = () => {
         <ConfigLoadingState label={t('loading.text')} />
       ) : (
         <>
+          <PermissionsSection />
+
           <ChiefOrchestrationSection />
 
           <ExecutionBudgetSection />
@@ -191,6 +195,8 @@ const ExecutionSettingsPage: React.FC = () => {
             </ConfigPageRow>
             <SubagentModelOverrideSection />
           </ConfigPageSection>
+
+          <AutomationSection />
         </>
       )}
     </SettingsPage>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -58,11 +58,19 @@ import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDevi
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import {
   SharedJsonConfigModal,
   type SharedJsonConfigValidationResult,
 } from './SharedJsonConfigModal';
 import './McpSettingsPage.scss';
+
+const LazyWebSearchSettingsSection = lazy(() =>
+  import('./WebSearchSettingsPage').then((mod) => ({ default: mod.WebSearchSettingsSection })),
+);
+const LazyModulesPanelsSection = lazy(() =>
+  import('./ModulesPanelsSettingsPage').then((mod) => ({ default: mod.ModulesPanelsSection })),
+);
 
 const log = createLogger('McpSettingsPage');
 
@@ -1141,6 +1149,8 @@ const McpSettingsPage: React.FC = () => {
     </div>
   );
 
+  const mcpAnchor = useSettingsSectionAnchor('mcp');
+
   return (
     <ConfigPageLayout
       className="mcp-settings-page"
@@ -1148,11 +1158,12 @@ const McpSettingsPage: React.FC = () => {
       data-openbitfun-part="root"
     >
       <ConfigPageHeader
-        title={tPage('title')}
+        title={tSettings('navigation.pages.mcp.label', { defaultValue: tPage('title') })}
         subtitle={tSettings('navigation.pages.mcp.description', { defaultValue: '' }) || undefined}
       />
 
       <ConfigPageContent data-openbitfun-component="mcp-tools-config" data-openbitfun-part="content">
+        <div id={mcpAnchor} />
         <ConfigPageSection
           title={tMcp('section.serverList.title')}
           extra={desktopConfigAvailable ? sectionExtra : undefined}
@@ -1532,6 +1543,10 @@ const McpSettingsPage: React.FC = () => {
             </>
           )}
         </ConfigPageSection>
+        <Suspense fallback={null}>
+          <LazyWebSearchSettingsSection />
+          <LazyModulesPanelsSection />
+        </Suspense>
       </ConfigPageContent>
 
       {desktopConfigAvailable && (

@@ -390,7 +390,7 @@ export const GlobalPermissionRulesDialog: React.FC<GlobalPermissionRulesDialogPr
 
   useSettingsDraft({
     id: 'global-permission-rules',
-    pageId: 'ai.permissions',
+    pageId: 'ai.execution',
     label: t('permissionPolicy.globalRulesDialogTitle'),
     dirty: isOpen && rulesDirty,
     saving: isSaving,

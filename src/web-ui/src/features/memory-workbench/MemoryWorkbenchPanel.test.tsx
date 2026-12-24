@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryWorkbenchUnavailableError, type MemoryWorkbenchApi } from './memoryWorkbenchApi';
+import { requestMemoryWorkbenchScope, useMemoryWorkbenchNavigationStore } from './memoryWorkbenchNavigation';
 import { MemoryWorkbenchPanel } from './MemoryWorkbenchPanel';
 import type { MemoryEntry, MemoryEntryPatch, MemoryWorkbenchSnapshot } from './types';
 
@@ -143,6 +144,7 @@ describe('memory workbench panel', () => {
   const entry = (id: string) => host.querySelector(`[data-testid="memory-entry-${id}"]`);
 
   beforeEach(() => {
+    useMemoryWorkbenchNavigationStore.setState({ pendingScope: null, pendingTarget: null });
     api = createApi();
     host = document.createElement('div');
     document.body.append(host);
@@ -278,5 +280,98 @@ describe('memory workbench panel', () => {
       host.querySelector<HTMLButtonElement>('.memory-workbench__notice--error button')!.click();
     });
     expect(entry('g1')).not.toBeNull();
+  });
+
+  it('binds remember, update, forget, consolidate, diff, and rollback to assistant B target context', async () => {
+    const assistantBTarget = {
+      workspaceId: 'ws-b',
+      workspacePath: '/assistants/b',
+      assistantId: 'asst-b',
+      isAssistantWorkspace: true,
+    };
+    const bEntry: MemoryEntry = {
+      id: 'b1',
+      scope: 'assistant',
+      title: 'Assistant B fact',
+      text: 'Belongs to assistant B',
+      durability: 'evergreen',
+      pinned: false,
+      tags: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-03-01T00:00:00Z',
+      supersededBy: null,
+      supersededAt: null,
+    };
+    const rememberMemory = vi.fn(async () => bEntry);
+    const consolidateMemories = vi.fn(async () => ({ changed: true, summary: 'Merged B' }));
+    api.api.rememberMemory = rememberMemory;
+    api.api.consolidateMemories = consolidateMemories;
+    api.listMemories.mockResolvedValue({
+      entries: [bEntry],
+      scopes: [{ id: 'assistant', entryCount: 1, evergreenCount: 1, episodicCount: 0, path: '/assistants/b' }],
+      generatedAt: '2026-03-01T00:00:00Z',
+    });
+    api.updateMemory.mockImplementation(async (_id, patch) => ({ ...bEntry, ...patch }));
+
+    requestMemoryWorkbenchScope('assistant', assistantBTarget);
+    await render();
+
+    expect(api.listMemories).toHaveBeenCalledWith({
+      includeSuperseded: true,
+      ...assistantBTarget,
+    });
+
+    // 新增记忆绑定助理 B
+    const findButtonByText = (label: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
+        btn => btn.textContent?.trim() === label,
+      )!;
+    await act(async () => {
+      findButtonByText('workbench.add').click();
+    });
+    const addTitle = host.querySelector<HTMLInputElement>('[aria-label="workbench.actions.title"]')!;
+    const addText = host.querySelector<HTMLTextAreaElement>('[aria-label="workbench.actions.text"]')!;
+    await act(async () => {
+      setNativeValue(addTitle, 'B new');
+      setNativeValue(addText, 'Saved into assistant B');
+    });
+    await act(async () => {
+      findButtonByText('workbench.actions.save').click();
+    });
+    expect(rememberMemory).toHaveBeenCalledWith({
+      scope: 'assistant',
+      title: 'B new',
+      text: 'Saved into assistant B',
+      ...assistantBTarget,
+    });
+
+    // 整合记忆绑定助理 B
+    await act(async () => {
+      findButtonByText('workbench.consolidate.label').click();
+    });
+    expect(consolidateMemories).toHaveBeenCalledWith('assistant', assistantBTarget);
+
+    // 编辑 / 置顶绑定助理 B
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="memory-entry-b1-pin"]')?.click();
+    });
+    expect(api.updateMemory).toHaveBeenCalledWith('b1', { pinned: true }, assistantBTarget);
+
+    // 查看差异 & 回滚绑定助理 B
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="memory-workbench-diff-toggle"]')?.click();
+    });
+    expect(api.getConsolidationDiff).toHaveBeenCalledWith(assistantBTarget);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="memory-workbench-rollback"]')?.click();
+    });
+    expect(api.rollbackConsolidation).toHaveBeenCalledWith('commit-1', assistantBTarget);
+
+    // 删除绑定助理 B
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="memory-entry-b1-forget"]')?.click();
+    });
+    expect(api.forgetMemory).toHaveBeenCalledWith('b1', assistantBTarget);
   });
 });

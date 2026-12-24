@@ -35,11 +35,11 @@ vi.mock('./settingsRegistry', () => {
       categoryId: 'application',
       component: () => <div data-testid="appearance-page" />,
     },
-    'tools.automation': {
-      id: 'tools.automation',
-      categoryId: 'tools',
+    'ai.execution': {
+      id: 'ai.execution',
+      categoryId: 'ai',
       sections: [{ id: 'hooks' }],
-      component: ({ sectionId }: { sectionId?: string }) => <div data-testid="automation-page" data-section={sectionId} />,
+      component: ({ sectionId }: { sectionId?: string }) => <div data-testid="execution-page" data-section={sectionId} />,
     },
   };
   return {
@@ -80,6 +80,7 @@ describe('SettingsScene canonical page routing', () => {
       pageTransitionMotion: 'instant',
       pageTransitionSequence: 0,
       searchQuery: '',
+      locateQuery: '',
     });
   });
 
@@ -101,7 +102,7 @@ describe('SettingsScene canonical page routing', () => {
       viewId: 'hooks',
     });
     await act(async () => root.render(<SettingsScene />));
-    expect(container.querySelector('[data-testid="automation-page"]')?.getAttribute('data-section')).toBe('hooks');
+    expect(container.querySelector('[data-testid="execution-page"]')?.getAttribute('data-section')).toBe('hooks');
   });
 
   it('switches pages without retaining the outgoing page for instant navigation', async () => {
@@ -172,12 +173,12 @@ describe('SettingsScene canonical page routing', () => {
     }));
     useSettingsStore.getState().openPage('application.appearance');
     await act(async () => root.render(<SettingsScene />));
-    await act(async () => useSettingsStore.getState().openPage('tools.automation'));
+    await act(async () => useSettingsStore.getState().openPage('ai.execution'));
     await act(async () => finishAppearance());
-    expect(container.querySelector('h2')?.textContent).toBe('tools.automation');
+    expect(container.querySelector('h2')?.textContent).toBe('ai.execution');
     expect(container.querySelector('[data-testid="appearance-page"]')).toBeNull();
     await act(async () => finishAutomation());
-    expect(container.querySelector('[data-testid="automation-page"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="execution-page"]')).not.toBeNull();
   });
 
   it('shows an in-place retry when preparation fails and recovers without leaving settings', async () => {

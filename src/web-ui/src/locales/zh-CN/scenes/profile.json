@@ -69,7 +69,7 @@
     "vibePlaceholderShort": "设置气质风格",
     "resetTooltip": "重置助手人设",
     "resetConfirmTitle": "重置助手人设",
-    "resetConfirmMessage": "这会将 BOOTSTRAP.md、SOUL.md、USER.md 和 IDENTITY.md 恢复为默认模板，并覆盖当前内容。确定继续吗？",
+    "resetConfirmMessage": "这会将 SOUL.md 和 IDENTITY.md 恢复为默认模板，并清空 USER.md 的自定义内容，不会影响 MEMORY.md 长期记忆。确定继续吗？",
     "resetConfirmAction": "确认重置",
     "resetCancel": "取消",
     "resetSuccess": "已重置助手人设",
@@ -201,16 +201,54 @@
     }
   },
   "settings": {
-    "backToList": "返回",
+    "backToList": "助理列表",
     "avatarDialogTitle": "自定义助理形象",
     "avatarDialogDescription": "选择吉祥物、配色与服饰，或上传自定义图片。",
+    "topbar": {
+      "moreActions": "更多操作"
+    },
+    "tabs": {
+      "ariaLabel": "助理设置分区",
+      "general": "基础与引擎",
+      "persona": "人设与提示词",
+      "schedules": "定时任务",
+      "advanced": "协作与高级"
+    },
+    "identityCard": {
+      "subtitle": "修改头像、称呼与简介，所有改动将自动保存。",
+      "nameLabel": "名称",
+      "descLabel": "一句话简介"
+    },
+    "globalLinks": {
+      "prefix": "全局配置：",
+      "permissions": "权限策略",
+      "mcp": "MCP",
+      "skills": "技能",
+      "vector": "向量检索"
+    },
+    "persona": {
+      "tabs": {
+        "soul": "SOUL.md · 性格与准则",
+        "user": "USER.md · 对我的偏好",
+        "identity": "IDENTITY.md · 身份档案"
+      },
+      "unsaved": "有未保存改动",
+      "sourceMode": "源码",
+      "previewMode": "预览",
+      "resetTemplate": "恢复默认模板",
+      "noWorkspace": "当前助理尚未绑定本地工作目录，暂无法编辑人设文档。",
+      "frontmatterLabel": "文档头部属性（YAML）",
+      "placeholder": "在这里直接编写人设、风格或协作约定，停止输入后会自动保存…"
+    },
     "groups": {
       "agent": "智能体",
+      "engineAndModel": "运行引擎与模型",
       "scheduleAndMemory": "计划与记忆维护",
       "soulAndMemory": "灵魂与记忆",
       "toolsAndSkills": "工具与技能",
       "sessions": "近期会话",
-      "manage": "管理操作"
+      "manage": "管理操作",
+      "workspaceAndDanger": "工作区与管理"
     },
     "rows": {
       "engine": {
@@ -221,7 +259,8 @@
         "label": "默认模型",
         "description": "该助理的默认对话与推理模型",
         "followGlobal": "跟随全局默认",
-        "loading": "正在加载可用模型…"
+        "loading": "正在加载可用模型…",
+        "incompatibleHint": "已保留之前选择的模型「{{model}}」；若当前引擎不支持，请从下拉列表重选或切回跟随全局默认"
       },
       "reasoning": {
         "label": "思考强度",
@@ -244,6 +283,8 @@
       "workspace": {
         "label": "工作目录",
         "localHost": "本机",
+        "copyPath": "复制路径",
+        "copied": "已复制",
         "openFolder": "打开目录",
         "openFolderFailed": "无法打开工作目录"
       },
@@ -267,8 +308,9 @@
         "quickFiles": "全部人设文档"
       },
       "memory": {
-        "label": "记忆",
-        "description": "管理该助理专属的 MEMORY.md 长期记忆",
+        "label": "专属记忆",
+        "cardTitle": "长期记忆",
+        "description": "该助理独立沉淀的个人记忆，可在记忆工作台中查看或整理",
         "count": "{{count}} 条记忆",
         "openWorkbench": "打开记忆工作台"
       },
@@ -310,7 +352,9 @@
       "hiddenSuccess": "已隐藏助理",
       "hideFailed": "隐藏助理失败",
       "delete": "删除个人助理",
+      "deleteHint": "永久移除此助理及其配置，操作不可撤销",
       "reset": "重置默认助理",
+      "resetHint": "将默认助理恢复为初始模板，保留工作区目录",
       "resetConfirmTitle": "重置默认助理",
       "resetConfirmMessage": "将「{{name}}」恢复为初始模板并保留工作区。确定继续吗？",
       "resetConfirm": "确认重置",
@@ -322,24 +366,28 @@
       "configure": "前往设置"
     },
     "superAgent": {
-      "l1TierBadge": "L1 常驻助理",
+      "l1TierBadge": "常驻助理",
       "standbyBadge": "1v1 待命",
-      "crossHarnessMcpNote": "{{engine}} 会自动注入 Flint 本地 MCP 服务，可通过 ACP 协议跨引擎调度其它子代理（Codex / Claude Code / Antigravity / Oh My Pi）。",
-      "groupTitle": "Super-Agent 能力画像与调度偏好",
-      "profileTitle": "大助理能力画像卡（活表 #2）",
-      "profileDescription": "由 L2 大助理只读汇总并用于跨领域派单，支持随时手动微调",
-      "specialtiesLabel": "擅长领域标签（逗号分隔）",
-      "specialtiesPlaceholder": "例如：Rust 后端, React 交互, 自动化测试",
-      "preferredEnginesLabel": "偏好抽调的 L0 无状态子代理引擎",
-      "notesLabel": "给大助理的调度备注",
-      "notesPlaceholder": "例如：涉及数据库迁移时优先串行验证，避免并行改动同一张表",
-      "recentPitfalls": "近期踩坑记录：{{items}}",
-      "profileMirrorHint": "保存后会同步更新 SQLite 与 chief/profiles Markdown 镜像",
-      "saveProfile": "保存能力画像",
-      "profileSaved": "能力画像卡已同步至大助理",
-      "threeTierMemoryNote": "三层隔离记忆：L0 工人交接自动压缩写入本助理私有记忆；L2 大助理通过事件直报（轨道 1）+ 1v1 冷静期蒸馏（轨道 2）单向只读吸收，绝不篡改私有文件。",
-      "chiefMemoryRowLabel": "L2 大助理全局记忆与向量模型开关",
-      "chiefMemoryRowDesc": "查看三张活表、热插拔大助理引擎或开关 Cloud/Ollama 向量检索"
+      "crossHarnessMcpNote": "{{engine}} 会自动接入 Flint 本地工具，支持与其他引擎的助理顺畅协同。",
+      "groupTitle": "团队分工偏好",
+      "profileTitle": "分工偏好",
+      "profileDescription": "告诉大助理这位助理最擅长什么，方便在多助理协作时精准分工。",
+      "specialtiesLabel": "擅长领域",
+      "specialtiesHint": "输入关键词后按回车生成标签，点击 × 可移除",
+      "specialtiesPlaceholder": "输入擅长领域后按回车，如：前端交互、文案润色",
+      "specialtiesAddMore": "继续添加标签…",
+      "removeTag": "移除标签 {{tag}}",
+      "preferredEnginesLabel": "偏好协助引擎",
+      "notesLabel": "协作注意事项",
+      "notesPlaceholder": "例如：涉及数据库改动时先做单步验证，避免并行修改同一份配置",
+      "recentPitfalls": "近期注意事项：{{items}}",
+      "profileMirrorHint": "保存后会同步更新团队协作分工配置",
+      "profileSyncHint": "保存后立即用于团队协作分工参考",
+      "saveProfile": "保存分工偏好",
+      "profileSaved": "分工偏好已保存",
+      "threeTierMemoryNote": "每位助理的专属记忆彼此隔离，仅在协作需要时提供只读摘要，绝不改写私有记忆文件。",
+      "chiefMemoryRowLabel": "全局记忆与语义检索",
+      "chiefMemoryRowDesc": "查看跨助理全局记忆摘要，或前往设置调整语义检索"
     },
     "status": {
       "enabled": "全局已开启",
@@ -347,50 +395,56 @@
     }
   },
   "chief": {
-    "zoneTitle": "L2 Super Agent",
+    "zoneTitle": "总控大助理",
     "title": "Super Agent",
-    "tierBadge": "L2 · 全局统筹",
-    "subtitle": "跨助理全局记忆与统一过审中枢，热插拔引擎并通过本地 MCP + ACP 调度全池子代理。",
-    "spotlightSubtitle": "吸收全员只读记忆摘要，维护全局时间线、助理能力画像与跨助理冲突线索，统一串行合并过审。",
+    "tierBadge": "总控大助理",
+    "subtitle": "统筹多助理分工、跨助理全局记忆与关键改动过审，支持随时切换运行引擎与默认模型。",
+    "spotlightSubtitle": "汇总各助理只读工作摘要，协调跨助理协作与关键改动过审。",
     "groups": {
-      "engineAndGuardrails": "大助理引擎与调度护栏",
-      "memoryAndVector": "全局记忆与可插拔向量模型开关",
-      "livingTables": "大助理三张活表"
+      "orchestration": "统筹与巡检",
+      "orchestrationDesc": "控制并行任务上限、失败重试与主动巡检提醒。",
+      "engineAndGuardrails": "运行引擎与并发限制",
+      "memoryAndVector": "全局记忆与语义检索",
+      "livingTables": "全局记忆与分工概览"
     },
     "metrics": {
-      "writeSlots": "并发写 Worktree",
-      "pendingApprovals": "统一待过审",
-      "activeAlerts": "主动巡检提醒",
-      "vectorSearch": "语义向量检索",
-      "vectorOn": "已开启 (混合 RRF)",
-      "vectorFtsOnly": "关闭 (纯 FTS5)"
+      "writeSlots": "并发写槽",
+      "pendingApprovals": "待过审",
+      "activeAlerts": "巡检提醒",
+      "vectorSearch": "语义检索",
+      "vectorOn": "已开启",
+      "vectorFtsOnly": "关键词检索"
     },
     "rows": {
       "engine": {
-        "label": "大助理运行引擎（可热插拔）",
-        "description": "支持随时切换为 Antigravity / Claude Code / Codex / Oh My Pi / Flint 内置引擎",
-        "crossHarnessHint": "无论大助理使用 Antigravity 还是其它 ACP 引擎，Flint 都会注入本地 MCP 工具，使大助理可跨引擎派单并编排其它 Harness。"
+        "label": "运行引擎",
+        "description": "可随时切换运行后端，新建对话将立即生效",
+        "crossHarnessHint": "无论选择哪款运行引擎，Flint 都会自动接入本地工具，支持跨引擎协调其他助理。"
       },
       "displayName": {
         "label": "大助理名称"
       },
       "model": {
-        "label": "默认模型 ID（留空跟随引擎默认）"
+        "label": "默认模型"
       },
       "maxWriteWorkers": {
-        "label": "全局最大并发写 Worktree 数",
-        "hint": "只读研究子代理不受此并发上限限制"
+        "label": "并发写槽上限",
+        "hint": "限制同时修改代码的并行任务数，只读调研不受此限制"
       },
       "maxRetryRounds": {
-        "label": "单任务自动重试熔断轮次",
-        "hint": "超过轮次后自动升级为待你裁决的审批项"
+        "label": "自动重试上限",
+        "hint": "任务连续失败达到该轮次后，会自动暂停并交给你决定"
       },
       "proactive": {
-        "label": "主动巡检与异常提醒",
-        "description": "无副作用巡检自动运行；涉及合并、终止或开团的建议一律以草案待你确认"
+        "label": "主动巡检",
+        "description": "自动检查卡住的任务和异常提醒；涉及合并或终止的建议始终先征求你的确认"
+      },
+      "commandCenter": {
+        "label": "Super Agent 指挥中心",
+        "description": "集中查看多助理协作进度、待过审改动与全局提醒"
       }
     },
-    "guardrailsHint": "严格遵循 L2 → L1 → L0 拓扑：禁止 L1 直派 L1，禁止 L0 递归派生。",
+    "guardrailsHint": "所有多助理协作均由总控大助理统一协调，避免助理之间互相循环派单。",
     "actions": {
       "openDashboard": "打开 Super Agent",
       "configureChief": "配置",

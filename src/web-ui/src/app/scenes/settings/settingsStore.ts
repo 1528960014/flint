@@ -22,6 +22,10 @@ interface SettingsState {
   setActiveView: (viewId: SettingsViewId) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  /** 从搜索结果跳转目标页后的定位高亮词（保留上下文并自动展开命中折叠区）。 */
+  locateQuery: string;
+  setLocateQuery: (query: string) => void;
+  clearSearchAndLocate: () => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -33,6 +37,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   pageTransitionMotion: 'instant',
   pageTransitionSequence: 0,
   searchQuery: '',
+  locateQuery: '',
 
   openDestination: (destination, motion = 'instant') => {
     const resolvedDestination = resolveSettingsDestination(destination);
@@ -56,6 +61,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         pageTransitionTarget: resolvedDestination.pageId,
         pageTransitionMotion: motion,
         pageTransitionSequence: state.pageTransitionSequence + 1,
+        locateQuery: '',
       })),
     );
   },
@@ -81,5 +87,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       })),
     );
   },
-  setSearchQuery: (query) => set({ searchQuery: query }),
+  setSearchQuery: (query) => set((state) => ({
+    searchQuery: query,
+    locateQuery: query.trim() ? '' : state.locateQuery,
+  })),
+  setLocateQuery: (query) => set({ locateQuery: query }),
+  clearSearchAndLocate: () => set({ searchQuery: '', locateQuery: '' }),
 }));

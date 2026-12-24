@@ -3869,6 +3869,7 @@ const ModelSettingsPage: React.FC = () => {
             <div className="openbitfun-model-settings__advanced-sections">
               <ConfigPageSection
                 id={streamTimeoutAnchor}
+                bodySurface={false}
                 title={t('streamIdleTimeout.title')}
                 description={isZh
                   ? '上方显示已保存设置在新会话中的等待上限。首次响应同时受空闲超时限制。'
@@ -3926,6 +3927,7 @@ const ModelSettingsPage: React.FC = () => {
               </ConfigPageSection>
 
               <ConfigPageSection
+                bodySurface={false}
                 title={tDefault('sections.proxy')}
               >
                 <ConfigPageRow
@@ -3937,7 +3939,7 @@ const ModelSettingsPage: React.FC = () => {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => useSettingsStore.getState().openPage('application.network')}
+                    onClick={() => useSettingsStore.getState().openDestination({ pageId: 'application.general', sectionId: 'proxy' })}
                   >
                     {t('openNetworkProxyPage', { defaultValue: '前往网络与代理' })}
                   </Button>
@@ -4016,7 +4018,7 @@ const ModelSettingsPage: React.FC = () => {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => useSettingsStore.getState().openPage('ai.media')}
+                onClick={() => useSettingsStore.getState().openDestination({ pageId: 'ai.session', sectionId: 'voice-input' })}
               >
                 {t('openMediaVoicePage', { defaultValue: '前往语音与媒体' })}
               </Button>

@@ -26,7 +26,9 @@ import {
 } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
+import { RemoteDevicesSection } from '../application/RemoteDevicesSettingsPage';
 import BrowserLinkSettingsSection from './BrowserLinkSettingsSection';
 import ExternalControlSection from './ExternalControlSection';
 import FingerprintBrowserSection from './FingerprintBrowserSection';
@@ -528,9 +530,12 @@ const DeviceControlSettingsPage: React.FC = () => {
       .catch(error => log.warn('getSystemInfo failed', error));
   }, [isDesktop, peerModeActive, renderedPeerDeviceId, refreshComputerUseStatus]);
 
+  const desktopControlAnchor = useSettingsSectionAnchor('desktop-control');
   return (
     <SettingsPage pageId="tools.desktop-control" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="browser-desktop-control">
-      <BrowserLinkSettingsSection />
+      <div id={desktopControlAnchor}>
+        <BrowserLinkSettingsSection />
+      </div>
       {isDesktop && !peerModeActive && (
         <FingerprintBrowserSection onStatusChanged={() => void refreshComputerUseStatus()} />
       )}
@@ -759,8 +764,9 @@ const DeviceControlSettingsPage: React.FC = () => {
           )}
         </ConfigPageSection>
       )}
+      <RemoteDevicesSection />
       {isDesktop && !peerModeActive && (
-        <Disclosure summary="高级：本地对外控制 HTTP API 与令牌签发">
+        <Disclosure summary={t('externalControl.disclosureSummary')}>
           <ExternalControlSection />
         </Disclosure>
       )}

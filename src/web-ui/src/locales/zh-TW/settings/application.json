@@ -247,6 +247,24 @@
         "bottom": "底部面板"
       }
     },
+    "appearance": {
+      "fontFamilyLabel": "終端機字體",
+      "fontFamilyDescription": "留空則跟隨系統等寬字體",
+      "fontSizeLabel": "終端機字號",
+      "cursorStyleLabel": "游標樣式",
+      "cursorStyleOptions": {
+        "block": "方塊 (Block)",
+        "bar": "直線 (Bar)",
+        "underline": "底線 (Underline)"
+      },
+      "cursorBlinkLabel": "游標閃爍"
+    },
+    "buffer": {
+      "disclosureSummary": "進階緩衝設定",
+      "sectionTitle": "歷史回捲緩衝",
+      "scrollbackLabel": "回捲行數（Scrollback）",
+      "scrollbackDescription": "終端機保留的最大輸出歷史行數"
+    },
     "messages": {
       "loading": "載入中...",
       "loadFailed": "載入設定失敗",

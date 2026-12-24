@@ -159,6 +159,7 @@ describe('SettingsNav shared component composition', () => {
     expect(results.querySelector('.is-highlighted > button')?.id).toBe('settings-nav-result-1');
     await act(async () => pressKey(results, 'Enter'));
     expect(useSettingsStore.getState().activePageId).toBe('application.appearance');
+    expect(useSettingsStore.getState().locateQuery).toBe('settings');
     expect(input.value).toBe('');
     expect(container.querySelector('[role="listbox"]')).toBeNull();
   });

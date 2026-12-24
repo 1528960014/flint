@@ -474,5 +474,8 @@
   },
   "executionAdvanced": {
     "summary": "進階引擎、工具協定與審核容量"
+  },
+  "externalControl": {
+    "disclosureSummary": "進階：本機對外控制 HTTP API 與權杖簽發"
   }
 }

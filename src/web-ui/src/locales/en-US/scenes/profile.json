@@ -69,7 +69,7 @@
     "vibePlaceholderShort": "Set style vibe",
     "resetTooltip": "Reset assistant persona",
     "resetConfirmTitle": "Reset assistant persona",
-    "resetConfirmMessage": "This will restore BOOTSTRAP.md, SOUL.md, USER.md, and IDENTITY.md to their default templates and overwrite the current contents. Continue?",
+    "resetConfirmMessage": "This will restore SOUL.md and IDENTITY.md to their default templates and clear custom USER.md content. Your MEMORY.md long-term memories will not be affected. Continue?",
     "resetConfirmAction": "Reset",
     "resetCancel": "Cancel",
     "resetSuccess": "Assistant persona reset",
@@ -201,16 +201,54 @@
     }
   },
   "settings": {
-    "backToList": "Back",
+    "backToList": "Assistants",
     "avatarDialogTitle": "Customize assistant picture",
     "avatarDialogDescription": "Choose a mascot, palette, and outfit, or upload a custom image.",
+    "topbar": {
+      "moreActions": "More actions"
+    },
+    "tabs": {
+      "ariaLabel": "Assistant settings sections",
+      "general": "Basics & Engine",
+      "persona": "Persona & Prompts",
+      "schedules": "Schedules",
+      "advanced": "Collaboration & Advanced"
+    },
+    "identityCard": {
+      "subtitle": "Update avatar, name, role, and summary. All changes save automatically.",
+      "nameLabel": "Name",
+      "descLabel": "Short bio"
+    },
+    "globalLinks": {
+      "prefix": "Global settings:",
+      "permissions": "Permissions",
+      "mcp": "MCP",
+      "skills": "Skills",
+      "vector": "Vector search"
+    },
+    "persona": {
+      "tabs": {
+        "soul": "SOUL.md · Persona",
+        "user": "USER.md · Preferences",
+        "identity": "IDENTITY.md · Profile"
+      },
+      "unsaved": "Unsaved changes",
+      "sourceMode": "Source",
+      "previewMode": "Preview",
+      "resetTemplate": "Reset to template",
+      "noWorkspace": "This assistant has no local workspace directory yet, so persona files cannot be edited.",
+      "frontmatterLabel": "Document header (YAML)",
+      "placeholder": "Write persona rules, style, or preferences directly. Changes save automatically after you pause typing..."
+    },
     "groups": {
       "agent": "Agent",
+      "engineAndModel": "Engine & Model",
       "scheduleAndMemory": "Schedule & Memory Maintenance",
       "soulAndMemory": "Soul & Memory",
       "toolsAndSkills": "Tools & Skills",
       "sessions": "Recent Sessions",
-      "manage": "Manage"
+      "manage": "Manage",
+      "workspaceAndDanger": "Workspace & Management"
     },
     "rows": {
       "engine": {
@@ -221,7 +259,8 @@
         "label": "Default model",
         "description": "Primary chat and reasoning model for this assistant",
         "followGlobal": "Follow global default",
-        "loading": "Loading models..."
+        "loading": "Loading models...",
+        "incompatibleHint": "Kept previously selected model \"{{model}}\". If the current engine does not support it, pick another model or switch to Follow global default."
       },
       "reasoning": {
         "label": "Reasoning effort",
@@ -244,6 +283,8 @@
       "workspace": {
         "label": "Working directory",
         "localHost": "This computer",
+        "copyPath": "Copy path",
+        "copied": "Copied",
         "openFolder": "Open folder",
         "openFolderFailed": "Could not open working directory"
       },
@@ -267,8 +308,9 @@
         "quickFiles": "All persona files"
       },
       "memory": {
-        "label": "Memory",
-        "description": "Browse assistant-scoped MEMORY.md entries in Memory Workbench",
+        "label": "Dedicated Memory",
+        "cardTitle": "Long-term memory",
+        "description": "Private long-term memories for this assistant, editable in Memory Workbench",
         "count": "{{count}} memories",
         "openWorkbench": "Open Memory Workbench"
       },
@@ -310,7 +352,9 @@
       "hiddenSuccess": "Assistant hidden",
       "hideFailed": "Could not hide assistant",
       "delete": "Delete personal assistant",
+      "deleteHint": "Permanently remove this assistant and its settings",
       "reset": "Reset primary assistant",
+      "resetHint": "Restore default templates while keeping the workspace directory",
       "resetConfirmTitle": "Reset primary assistant",
       "resetConfirmMessage": "Restore \"{{name}}\" back to its default template while keeping the workspace?",
       "resetConfirm": "Reset",
@@ -322,24 +366,28 @@
       "configure": "Open settings"
     },
     "superAgent": {
-      "l1TierBadge": "L1 Persistent Assistant",
+      "l1TierBadge": "Assistant",
       "standbyBadge": "1v1 Standby",
-      "crossHarnessMcpNote": "{{engine}} automatically receives Flint local MCP tools, enabling cross-harness delegation to Codex, Claude Code, Antigravity, or Oh My Pi via ACP.",
-      "groupTitle": "Super-Agent Capability Profile & Dispatch Preferences",
-      "profileTitle": "Chief Capability Profile Card (Living Table #2)",
-      "profileDescription": "Aggregated read-only by the L2 Chief for cross-domain routing and editable at any time",
-      "specialtiesLabel": "Specialties (comma-separated)",
-      "specialtiesPlaceholder": "e.g. Rust backend, React UI, Integration QA",
-      "preferredEnginesLabel": "Preferred L0 Stateless Worker Engines",
-      "notesLabel": "Routing notes for L2 Chief",
-      "notesPlaceholder": "e.g. Run DB migration verification serially before merging UI worktrees",
-      "recentPitfalls": "Recent pitfalls: {{items}}",
-      "profileMirrorHint": "Updates SQLite and the chief/profiles Markdown mirror on save",
-      "saveProfile": "Save profile card",
-      "profileSaved": "Capability profile synced to L2 Chief",
-      "threeTierMemoryNote": "3-tier isolated memory: L0 worker handoffs compress into this assistant private memory; L2 Chief reads Track 1 events + Track 2 1v1 cooldown distillations unidirectionally without mutating private files.",
-      "chiefMemoryRowLabel": "L2 Chief Global Memory & Vector Model Switch",
-      "chiefMemoryRowDesc": "Inspect the 3 living tables, hot-swap Chief engine, or toggle Cloud/Ollama vector search"
+      "crossHarnessMcpNote": "{{engine}} automatically connects to Flint local tools so assistants can collaborate across engines.",
+      "groupTitle": "Team Collaboration Preferences",
+      "profileTitle": "Collaboration Preferences",
+      "profileDescription": "Share what this assistant does best so the coordinator can route multi-assistant work smoothly.",
+      "specialtiesLabel": "Specialties",
+      "specialtiesHint": "Type a keyword and press Enter to add a tag; click × to remove",
+      "specialtiesPlaceholder": "Type a specialty and press Enter, e.g. Frontend UI, Copywriting",
+      "specialtiesAddMore": "Add another tag...",
+      "removeTag": "Remove tag {{tag}}",
+      "preferredEnginesLabel": "Preferred helper engines",
+      "notesLabel": "Collaboration notes",
+      "notesPlaceholder": "e.g. Verify database changes step-by-step before editing shared configs in parallel",
+      "recentPitfalls": "Recent reminders: {{items}}",
+      "profileMirrorHint": "Updates team collaboration routing preferences on save",
+      "profileSyncHint": "Used immediately for multi-assistant routing",
+      "saveProfile": "Save preferences",
+      "profileSaved": "Collaboration preferences saved",
+      "threeTierMemoryNote": "Each assistant keeps its private memory isolated and shares only read-only summaries when collaborating.",
+      "chiefMemoryRowLabel": "Global Memory & Semantic Search",
+      "chiefMemoryRowDesc": "Review shared memory digests or adjust semantic retrieval in Settings"
     },
     "status": {
       "enabled": "Enabled globally",
@@ -347,50 +395,56 @@
     }
   },
   "chief": {
-    "zoneTitle": "L2 Super Agent",
+    "zoneTitle": "Coordinator",
     "title": "Super Agent",
-    "tierBadge": "L2 · Global",
-    "subtitle": "Global memory, proactive patrol, and unified approval hub with a hot-swappable engine and cross-harness MCP + ACP dispatch.",
-    "spotlightSubtitle": "Absorbs read-only memory digests from all assistants, maintains the global timeline, capability profiles, and conflict threads, and runs serial merge approvals.",
+    "tierBadge": "Coordinator",
+    "subtitle": "Coordinates multi-assistant work, shared memory summaries, and review approvals with swappable engines and models.",
+    "spotlightSubtitle": "Reviews read-only progress summaries across assistants and keeps multi-assistant changes organized.",
     "groups": {
-      "engineAndGuardrails": "Chief Engine & Orchestration Guardrails",
-      "memoryAndVector": "Global Memory & Pluggable Vector Model Switch",
-      "livingTables": "Chief 3 Living Tables"
+      "orchestration": "Orchestration & Patrol",
+      "orchestrationDesc": "Control parallel write limits, automatic retries, and proactive patrol alerts.",
+      "engineAndGuardrails": "Engine & Concurrency Limits",
+      "memoryAndVector": "Global Memory & Semantic Search",
+      "livingTables": "Global Memory & Team Overview"
     },
     "metrics": {
-      "writeSlots": "Write Worktree Slots",
-      "pendingApprovals": "Pending Approvals",
-      "activeAlerts": "Proactive Alerts",
-      "vectorSearch": "Vector Recall",
-      "vectorOn": "Enabled (Hybrid RRF)",
-      "vectorFtsOnly": "Off (FTS5 Only)"
+      "writeSlots": "Write Slots",
+      "pendingApprovals": "Pending Reviews",
+      "activeAlerts": "Patrol Alerts",
+      "vectorSearch": "Semantic Search",
+      "vectorOn": "Enabled",
+      "vectorFtsOnly": "Keyword Only"
     },
     "rows": {
       "engine": {
-        "label": "Chief Runtime Engine (Hot-Swappable)",
-        "description": "Switch between Antigravity, Claude Code, Codex, Oh My Pi, or Flint Built-in at any time",
-        "crossHarnessHint": "Whether the Chief runs on Antigravity or another ACP harness, Flint injects local MCP tools so it can orchestrate any target harness via ACP."
+        "label": "Runtime engine",
+        "description": "Switch the runtime backend at any time; new chats apply immediately",
+        "crossHarnessHint": "Flint connects local tools automatically so the coordinator can work smoothly across any runtime engine."
       },
       "displayName": {
-        "label": "Chief Display Name"
+        "label": "Coordinator name"
       },
       "model": {
-        "label": "Default Model ID (blank follows engine default)"
+        "label": "Default model"
       },
       "maxWriteWorkers": {
-        "label": "Global Concurrent Write Worktree Cap",
-        "hint": "Read-only research workers do not consume write slots"
+        "label": "Concurrent write limit",
+        "hint": "Caps parallel tasks that edit files; read-only research is not limited"
       },
       "maxRetryRounds": {
-        "label": "Retry Circuit Breaker Rounds",
-        "hint": "Escalates to a user decision approval item once exceeded"
+        "label": "Auto-retry limit",
+        "hint": "Pauses and asks for your decision after reaching this many failed attempts"
       },
       "proactive": {
-        "label": "Proactive Patrol & Alerts",
-        "description": "Side-effect-free patrols run automatically; side-effect actions always surface as draft proposals for your approval"
+        "label": "Proactive patrol",
+        "description": "Automatically checks for stuck work and alerts; merge or stop suggestions always wait for your approval"
+      },
+      "commandCenter": {
+        "label": "Super Agent Command Center",
+        "description": "View active multi-assistant tasks, pending reviews, and alerts in one place"
       }
     },
-    "guardrailsHint": "Enforces strict L2 -> L1 -> L0 topology: no direct L1-to-L1 delegation and no recursive L0 spawning.",
+    "guardrailsHint": "Multi-assistant tasks are coordinated centrally to prevent circular handoffs.",
     "actions": {
       "openDashboard": "Open Super Agent",
       "configureChief": "Settings",

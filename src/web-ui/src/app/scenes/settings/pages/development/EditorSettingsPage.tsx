@@ -19,6 +19,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import { DEFAULT_EDITOR_CONFIG, type EditorConfigPartial, type EditorConfig as EditorConfigType } from '@/tools/editor/config';
 import { resolveEditorFontFamily } from '@/tools/editor/config/defaults';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { Disclosure, NumberInput, Select, Switch } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -230,7 +231,12 @@ function reconcileEditorPatch(
   return next as unknown as EditorConfigType;
 }
 
-const EditorSettingsPage: React.FC = () => {
+interface EditorSettingsViewProps {
+  embedded?: boolean;
+}
+
+const EditorSettingsView: React.FC<EditorSettingsViewProps> = ({ embedded = false }) => {
+  const editorAnchor = useSettingsSectionAnchor('editor');
   const { t } = useI18n('settings/editor');
   const { t: tSettings } = useI18n('settings');
 
@@ -409,47 +415,48 @@ const EditorSettingsPage: React.FC = () => {
   }, [doSave]);
 
   if (isLoading || loadFailed) {
+    const stateContent = isLoading ? (
+      <ConfigLoadingState label={t('messages.loading')} />
+    ) : (
+      <ConfigRetryState
+        message={t('messages.loadFailedLocked')}
+        retryLabel={t('messages.retry')}
+        onRetry={() => void loadConfig()}
+      />
+    );
+    if (embedded) {
+      return (
+        <div id={editorAnchor} className="openbitfun-editor-config__embedded" data-openbitfun-component="editor-config" data-openbitfun-state="loading">
+          {stateContent}
+        </div>
+      );
+    }
     return (
       <ConfigPageLayout className="openbitfun-editor-config" data-openbitfun-component="editor-config" data-openbitfun-part="root" data-openbitfun-state="loading">
         <ConfigPageHeader
           title={t('title')}
           subtitle={tSettings('navigation.pages.editor.description', { defaultValue: '' }) || undefined}
         />
-        <ConfigPageContent>
-          {isLoading ? (
-            <ConfigLoadingState label={t('messages.loading')} />
-          ) : (
-            <ConfigRetryState
-              message={t('messages.loadFailedLocked')}
-              retryLabel={t('messages.retry')}
-              onRetry={() => void loadConfig()}
-            />
-          )}
-        </ConfigPageContent>
+        <ConfigPageContent>{stateContent}</ConfigPageContent>
       </ConfigPageLayout>
     );
   }
 
-  return (
-    <ConfigPageLayout className="openbitfun-editor-config" data-openbitfun-component="editor-config" data-openbitfun-part="root">
-      <ConfigPageHeader
-        title={t('title')}
-        subtitle={tSettings('navigation.pages.editor.description', { defaultValue: '' }) || undefined}
-        extra={isSaving || statusMessage ? (
-          <ConfigFieldStatus
-            status={isSaving
-              ? 'saving'
-              : statusMessage?.type === 'error'
-                ? 'error'
-                : 'saved'}
-            message={statusMessage?.text}
-          />
-        ) : undefined}
-      />
-
-      <ConfigPageContent className="openbitfun-editor-config__content" data-openbitfun-component="editor-config" data-openbitfun-part="content">
+  const sectionsBody = (
+    <>
         <ConfigPageSection
+          id={embedded ? editorAnchor : undefined}
           title={t('sections.appearance.title')}
+          extra={embedded && (isSaving || statusMessage) ? (
+            <ConfigFieldStatus
+              status={isSaving
+                ? 'saving'
+                : statusMessage?.type === 'error'
+                  ? 'error'
+                  : 'saved'}
+              message={statusMessage?.text}
+            />
+          ) : undefined}
         >
           <ConfigPageRow label={t('appearance.font')} align="center">
             <Select
@@ -494,13 +501,13 @@ const EditorSettingsPage: React.FC = () => {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label="自动保存" description="文件修改后自动写回磁盘" align="center">
+          <ConfigPageRow label={t('behavior.autoSave')} description={t('behavior.autoSaveDesc')} align="center">
             <Select
               options={[
-                { value: 'off', label: '关闭' },
-                { value: 'afterDelay', label: '延迟自动保存' },
-                { value: 'onFocusChange', label: '失焦时保存' },
-                { value: 'onWindowChange', label: '切换窗口时保存' },
+                { value: 'off', label: t('behavior.autoSaveOptions.off') },
+                { value: 'afterDelay', label: t('behavior.autoSaveOptions.afterDelay') },
+                { value: 'onFocusChange', label: t('behavior.autoSaveOptions.onFocusChange') },
+                { value: 'onWindowChange', label: t('behavior.autoSaveOptions.onWindowChange') },
               ]}
               value={config.autoSave}
               onValueChange={(v) => updateConfig('autoSave', v as typeof config.autoSave)}
@@ -515,8 +522,8 @@ const EditorSettingsPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        <Disclosure summary="高级显示与 Monaco 细粒度选项">
-          <ConfigPageSection title={t('sections.behavior.title')}>
+        <Disclosure summary={t('advanced.disclosureSummary')}>
+          <ConfigPageSection bodySurface={false} title={t('sections.behavior.title')}>
             <ConfigPageRow label={t('appearance.fontWeight')} align="center">
               <Select
                 options={fontWeightOptionsTranslated}
@@ -597,7 +604,7 @@ const EditorSettingsPage: React.FC = () => {
             </ConfigPageRow>
           </ConfigPageSection>
 
-          <ConfigPageSection title={t('sections.display.title')}>
+          <ConfigPageSection bodySurface={false} title={t('sections.display.title')}>
             <ConfigPageRow label={t('display.minimap')} description={t('display.minimapDesc')} align="center">
               <Switch
                 checked={config.minimap.enabled}
@@ -642,7 +649,7 @@ const EditorSettingsPage: React.FC = () => {
             </ConfigPageRow>
           </ConfigPageSection>
 
-          <ConfigPageSection title={t('sections.advanced.title')}>
+          <ConfigPageSection bodySurface={false} title={t('sections.advanced.title')}>
             <ConfigPageRow label={t('advanced.semanticHighlighting')} description={t('advanced.semanticHighlightingDesc')} align="center">
               <Switch
                 checked={config.semanticHighlighting}
@@ -671,9 +678,43 @@ const EditorSettingsPage: React.FC = () => {
         </Disclosure>
 
         <ConfigMessage message={statusMessage} />
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="openbitfun-editor-config__content" data-openbitfun-component="editor-config" data-openbitfun-part="content">
+        {sectionsBody}
+      </div>
+    );
+  }
+
+  return (
+    <ConfigPageLayout className="openbitfun-editor-config" data-openbitfun-component="editor-config" data-openbitfun-part="root">
+      <ConfigPageHeader
+        title={t('title')}
+        subtitle={tSettings('navigation.pages.editor.description', { defaultValue: '' }) || undefined}
+        extra={isSaving || statusMessage ? (
+          <ConfigFieldStatus
+            status={isSaving
+              ? 'saving'
+              : statusMessage?.type === 'error'
+                ? 'error'
+                : 'saved'}
+            message={statusMessage?.text}
+          />
+        ) : undefined}
+      />
+
+      <ConfigPageContent className="openbitfun-editor-config__content" data-openbitfun-component="editor-config" data-openbitfun-part="content">
+        {sectionsBody}
       </ConfigPageContent>
     </ConfigPageLayout>
   );
 };
+
+export const EditorSettingsSection: React.FC = () => <EditorSettingsView embedded />;
+
+const EditorSettingsPage: React.FC = () => <EditorSettingsView />;
 
 export default EditorSettingsPage;

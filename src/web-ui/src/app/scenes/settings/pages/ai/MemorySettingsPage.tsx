@@ -108,8 +108,8 @@ function UnifiedChiefVectorSection({ sectionId, navigationRequestId }: SettingsP
     <Disclosure open={open} onOpenChange={setOpen} summary={t('memoryExtra.chiefVectorDisclosure', { defaultValue: 'Super-Agent Chief 向量检索（支持本地 Ollama / OpenAI 兼容）' })}>
       <ConfigPageSection
         id={anchor}
+        bodySurface={false}
         title={t('memoryExtra.chiefVectorTitle', { defaultValue: 'Chief 混合检索（FTS5 + Vector RRF）' })}
-        description={t('memoryExtra.chiefVectorDesc', { defaultValue: '统一管理 Chief 语义向量检索服务与索引维度' })}
       >
         <ConfigPageRow label={t('memoryExtra.chiefVectorEnable', { defaultValue: '启用 Chief 向量混合检索' })} align="center">
           <Switch checked={enabled} disabled={locked} onChange={(e) => edit({ enabled: e.target.checked })} />
@@ -173,7 +173,11 @@ function UnifiedChiefVectorSection({ sectionId, navigationRequestId }: SettingsP
             />
           </ConfigPageRow>
         )}
-        <ConfigPageRow label={t('memoryExtra.chiefVectorSaveLabel', { defaultValue: '保存向量检索配置' })} align="center">
+        <ConfigPageRow
+          label={t('memoryExtra.chiefVectorSaveLabel', { defaultValue: '保存向量检索配置' })}
+          align="center"
+          data-settings-search-preserve="true"
+        >
           {draft && (
             <Button size="sm" variant="outline" disabled={locked} onClick={() => setDraft(null)}>
               {t('changeActions.discard')}

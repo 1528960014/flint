@@ -474,5 +474,8 @@
   },
   "executionAdvanced": {
     "summary": "高级引擎、工具协议与审核容量"
+  },
+  "externalControl": {
+    "disclosureSummary": "高级：本地对外控制 HTTP API 与令牌签发"
   }
 }

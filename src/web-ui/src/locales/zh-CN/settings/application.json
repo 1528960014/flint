@@ -247,6 +247,24 @@
         "bottom": "底部面板"
       }
     },
+    "appearance": {
+      "fontFamilyLabel": "终端字体",
+      "fontFamilyDescription": "留空则跟随系统等宽字体",
+      "fontSizeLabel": "终端字号",
+      "cursorStyleLabel": "光标样式",
+      "cursorStyleOptions": {
+        "block": "方块 (Block)",
+        "bar": "竖线 (Bar)",
+        "underline": "下划线 (Underline)"
+      },
+      "cursorBlinkLabel": "光标闪烁"
+    },
+    "buffer": {
+      "disclosureSummary": "高级缓冲设置",
+      "sectionTitle": "历史回滚缓冲",
+      "scrollbackLabel": "回滚行数（Scrollback）",
+      "scrollbackDescription": "终端保留的最大输出历史行数"
+    },
     "messages": {
       "loading": "加载中...",
       "loadFailed": "加载配置失败",

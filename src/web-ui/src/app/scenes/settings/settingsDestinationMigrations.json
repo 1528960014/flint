@@ -1,15 +1,15 @@
 {
   "pages": {
     "external-sources": {
-      "pageId": "data.backup",
+      "pageId": "data.storage",
       "sectionId": "external-import"
     },
     "tools.integrations": {
-      "pageId": "data.backup",
+      "pageId": "data.storage",
       "sectionId": "external-import"
     },
     "tools.external-import": {
-      "pageId": "data.backup",
+      "pageId": "data.storage",
       "sectionId": "external-import"
     },
     "basics": {
@@ -31,7 +31,12 @@
       "pageId": "application.general"
     },
     "extensions": {
-      "pageId": "tools.modules"
+      "pageId": "tools.mcp",
+      "sectionId": "modules"
+    },
+    "tools.modules": {
+      "pageId": "tools.mcp",
+      "sectionId": "modules"
     },
     "application.voice": {
       "pageId": "application.input"
@@ -56,32 +61,61 @@
       "pageId": "application.input",
       "sectionId": "shortcuts"
     },
+    "ai.media": {
+      "pageId": "ai.session",
+      "sectionId": "voice-input"
+    },
     "voice-input": {
-      "pageId": "ai.media"
+      "pageId": "ai.session",
+      "sectionId": "voice-input"
+    },
+    "application.network": {
+      "pageId": "application.general",
+      "sectionId": "proxy"
     },
     "proxy": {
-      "pageId": "application.network"
+      "pageId": "application.general",
+      "sectionId": "proxy"
     },
     "network": {
-      "pageId": "application.network"
+      "pageId": "application.general",
+      "sectionId": "proxy"
+    },
+    "application.remote": {
+      "pageId": "tools.desktop-control",
+      "sectionId": "remote-devices"
     },
     "remote": {
-      "pageId": "application.remote"
+      "pageId": "tools.desktop-control",
+      "sectionId": "remote-devices"
     },
     "application.development": {
-      "pageId": "development.terminal"
+      "pageId": "development.workspace",
+      "sectionId": "terminal"
     },
     "application.terminal": {
-      "pageId": "development.terminal"
+      "pageId": "development.workspace",
+      "sectionId": "terminal"
+    },
+    "development.terminal": {
+      "pageId": "development.workspace",
+      "sectionId": "terminal"
     },
     "application.editor": {
-      "pageId": "development.editor"
+      "pageId": "development.workspace",
+      "sectionId": "editor"
+    },
+    "development.editor": {
+      "pageId": "development.workspace",
+      "sectionId": "editor"
     },
     "editor": {
-      "pageId": "development.editor"
+      "pageId": "development.workspace",
+      "sectionId": "editor"
     },
     "terminal": {
-      "pageId": "development.terminal"
+      "pageId": "development.workspace",
+      "sectionId": "terminal"
     },
     "models": {
       "pageId": "ai.models"
@@ -102,8 +136,13 @@
       "pageId": "ai.session",
       "sectionId": "session"
     },
+    "ai.permissions": {
+      "pageId": "ai.execution",
+      "sectionId": "permissions"
+    },
     "session-permissions": {
-      "pageId": "ai.permissions"
+      "pageId": "ai.execution",
+      "sectionId": "permissions"
     },
     "tools.execution": {
       "pageId": "ai.execution"
@@ -142,19 +181,29 @@
       "pageId": "development.workspace",
       "sectionId": "worktrees"
     },
+    "tools.automation": {
+      "pageId": "ai.execution",
+      "sectionId": "automation"
+    },
     "quick-actions": {
-      "pageId": "tools.automation",
+      "pageId": "ai.execution",
       "sectionId": "quick-actions"
     },
     "hooks": {
-      "pageId": "tools.automation",
+      "pageId": "ai.execution",
       "sectionId": "hooks"
     },
+    "tools.web-search": {
+      "pageId": "tools.mcp",
+      "sectionId": "web-search"
+    },
     "tools.webSearch": {
-      "pageId": "tools.web-search"
+      "pageId": "tools.mcp",
+      "sectionId": "web-search"
     },
     "mcp-tools": {
-      "pageId": "tools.mcp"
+      "pageId": "tools.mcp",
+      "sectionId": "mcp"
     },
     "tools.acp": {
       "pageId": "tools.external-agents"
@@ -162,23 +211,40 @@
     "acp-agents": {
       "pageId": "tools.external-agents"
     },
+    "data.usage": {
+      "pageId": "data.diagnostics",
+      "sectionId": "usage"
+    },
     "usage-statistics": {
-      "pageId": "data.usage"
+      "pageId": "data.diagnostics",
+      "sectionId": "usage"
+    },
+    "data.backup": {
+      "pageId": "data.storage",
+      "sectionId": "backup"
+    },
+    "data.archived": {
+      "pageId": "data.storage",
+      "sectionId": "archived"
     },
     "archived-sessions": {
-      "pageId": "data.archived"
+      "pageId": "data.storage",
+      "sectionId": "archived"
     },
     "data.history": {
-      "pageId": "data.usage"
+      "pageId": "data.diagnostics",
+      "sectionId": "usage"
     },
     "logging": {
-      "pageId": "data.diagnostics"
+      "pageId": "data.diagnostics",
+      "sectionId": "diagnostics"
     }
   },
   "views": {
     "tools.execution": {
       "common": {
-        "pageId": "ai.permissions"
+        "pageId": "ai.execution",
+        "sectionId": "permissions"
       },
       "advanced": {
         "pageId": "ai.execution"
@@ -186,11 +252,11 @@
     },
     "tools.automation": {
       "quick-actions": {
-        "pageId": "tools.automation",
+        "pageId": "ai.execution",
         "sectionId": "quick-actions"
       },
       "hooks": {
-        "pageId": "tools.automation",
+        "pageId": "ai.execution",
         "sectionId": "hooks"
       }
     }
@@ -210,23 +276,27 @@
     },
     "feature.computer-use": {
       "destination": {
-        "pageId": "tools.desktop-control"
+        "pageId": "tools.desktop-control",
+        "sectionId": "desktop-control"
       }
     },
     "setting.application.general": {
       "items": {
         "remote-devices": {
-          "pageId": "application.remote"
+          "pageId": "tools.desktop-control",
+          "sectionId": "remote-devices"
         }
       }
     },
     "setting.ai.models": {
       "items": {
         "proxy": {
-          "pageId": "application.network"
+          "pageId": "application.general",
+          "sectionId": "proxy"
         },
         "media-voice": {
-          "pageId": "ai.media"
+          "pageId": "ai.session",
+          "sectionId": "voice-input"
         }
       }
     },
@@ -256,16 +326,20 @@
     "setting.tools.execution": {
       "items": {
         "computer-use": {
-          "pageId": "tools.desktop-control"
+          "pageId": "tools.desktop-control",
+          "sectionId": "desktop-control"
         },
         "computer-use-permissions": {
-          "pageId": "tools.desktop-control"
+          "pageId": "tools.desktop-control",
+          "sectionId": "desktop-control"
         },
         "browser-auto-connect": {
-          "pageId": "tools.desktop-control"
+          "pageId": "tools.desktop-control",
+          "sectionId": "desktop-control"
         },
         "browser-setup": {
-          "pageId": "tools.desktop-control"
+          "pageId": "tools.desktop-control",
+          "sectionId": "desktop-control"
         }
       }
     }
@@ -275,6 +349,18 @@
       "desktop-cards": {
         "pageId": "application.appearance",
         "sectionId": "desktop-cards"
+      }
+    },
+    "application.network": {
+      "proxy-auth": {
+        "pageId": "application.general",
+        "sectionId": "proxy-auth"
+      }
+    },
+    "application.remote": {
+      "weixin": {
+        "pageId": "tools.desktop-control",
+        "sectionId": "weixin"
       }
     },
     "application.input": {
@@ -287,6 +373,12 @@
       "btw-close-confirmation": {
         "pageId": "ai.session",
         "sectionId": "btw"
+      }
+    },
+    "ai.media": {
+      "image-generation": {
+        "pageId": "ai.session",
+        "sectionId": "image-generation"
       }
     },
     "ai.session-memory": {
@@ -305,6 +397,26 @@
       "memory-workbench": {
         "pageId": "ai.memory",
         "sectionId": "memory-workbench"
+      }
+    },
+    "tools.automation": {
+      "quick-actions": {
+        "pageId": "ai.execution",
+        "sectionId": "quick-actions"
+      },
+      "hooks": {
+        "pageId": "ai.execution",
+        "sectionId": "hooks"
+      }
+    },
+    "data.backup": {
+      "backup": {
+        "pageId": "data.storage",
+        "sectionId": "backup"
+      },
+      "external-import": {
+        "pageId": "data.storage",
+        "sectionId": "external-import"
       }
     }
   }

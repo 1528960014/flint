@@ -70,7 +70,15 @@
     "tabSizeDesc": "每個定位點佔用的字元欄數；使用空格縮排時，也決定每級縮排寬度",
     "detectIndentation": "自動偵測縮排",
     "detectIndentationDesc": "開啟檔案時優先辨識既有縮排，否則使用上方預設值。關閉後一律使用預設值。狀態列中的調整僅套用於目前檔案",
-    "detectIndentationUnsupported": "目前主機不支援儲存縮排偵測設定，升級主機後可啟用此選項。"
+    "detectIndentationUnsupported": "目前主機不支援儲存縮排偵測設定，升級主機後可啟用此選項。",
+    "autoSave": "自動儲存",
+    "autoSaveDesc": "檔案修改後自動寫回磁碟",
+    "autoSaveOptions": {
+      "off": "關閉",
+      "afterDelay": "延遲自動儲存",
+      "onFocusChange": "失焦時儲存",
+      "onWindowChange": "切換視窗時儲存"
+    }
   },
   "display": {
     "minimap": "顯示縮略圖",
@@ -106,7 +114,8 @@
     "formatOnSave": "儲存時格式化",
     "formatOnPaste": "粘貼時格式化",
     "trimAutoWhitespace": "清理自動插入的空白",
-    "trimAutoWhitespaceDesc": "移除自動縮排等操作留下的行尾空白"
+    "trimAutoWhitespaceDesc": "移除自動縮排等操作留下的行尾空白",
+    "disclosureSummary": "進階顯示與 Monaco 細粒度選項"
   },
   "messages": {
     "loading": "載入中...",

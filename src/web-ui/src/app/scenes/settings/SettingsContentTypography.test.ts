@@ -26,11 +26,9 @@ describe('Settings content typography', () => {
     expect(pageHeaderStyles).toContain('font-size: var(--openbitfun-type-body-lg-font-size);');
     expect(pageHeaderStyles).toContain('font-weight: var(--openbitfun-type-body-lg-font-weight);');
 
-    expect(layoutStyles).toContain('font-size: var(--openbitfun-type-heading-section-font-size);');
-    expect(layoutStyles).toContain('font-weight: var(--openbitfun-type-heading-section-font-weight);');
-    expect(layoutStyles).toContain('font-size: var(--openbitfun-type-body-sm-font-size);');
-    expect(layoutStyles).toContain('font-weight: var(--openbitfun-type-body-sm-font-weight);');
-    expect(layoutStyles).toContain('font-size: var(--openbitfun-type-label-selected-font-size);');
+    expect(layoutStyles).toContain('font-size: var(--openbitfun-type-body-xs-font-size);');
+    expect(layoutStyles).toContain('color: var(--openbitfun-color-content-muted);');
+    expect(layoutStyles).toContain('font-size: var(--openbitfun-type-body-md-font-size);');
     expect(layoutStyles).toContain('font-weight: var(--openbitfun-type-label-selected-font-weight);');
     expect(layoutStyles).toContain('font-size: var(--openbitfun-type-support-font-size);');
     expect(layoutStyles).toContain('line-height: var(--openbitfun-type-modifier-leading-support-line-height);');

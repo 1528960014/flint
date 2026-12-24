@@ -88,6 +88,84 @@ describe('memory workbench api', () => {
     });
   });
 
+  it('forwards explicit assistant workspace context in listMemories and omits empty target fields', async () => {
+    const invoke = createInvoke();
+    const api = createMemoryWorkbenchApi(invoke);
+
+    invoke.mockResolvedValueOnce({ entries: [], scopes: [], generatedAt: '' });
+    await api.listMemories({
+      scope: 'assistant',
+      includeSuperseded: false,
+      workspaceId: 'ws-2',
+      workspacePath: '/assistants/two',
+      assistantId: 'asst-2',
+      isAssistantWorkspace: true,
+    });
+    expect(invoke).toHaveBeenCalledWith(MEMORY_WORKBENCH_COMMANDS.list, {
+      request: {
+        scope: 'assistant',
+        includeSuperseded: false,
+        workspaceId: 'ws-2',
+        workspacePath: '/assistants/two',
+        assistantId: 'asst-2',
+        isAssistantWorkspace: true,
+      },
+    });
+  });
+
+  it('forwards explicit assistant target context across remember, update, forget, consolidate, diff, rollback, and reindex', async () => {
+    const invoke = createInvoke();
+    const api = createMemoryWorkbenchApi(invoke);
+    const target = {
+      workspaceId: 'ws-b',
+      workspacePath: '/assistants/b',
+      assistantId: 'asst-b',
+      isAssistantWorkspace: true,
+    };
+
+    invoke.mockResolvedValueOnce(entry('b-1'));
+    await api.rememberMemory({ scope: 'assistant', title: 'B fact', text: 'Only for B', ...target });
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.remember, {
+      request: { scope: 'assistant', title: 'B fact', text: 'Only for B', ...target },
+    });
+
+    invoke.mockResolvedValueOnce(entry('b-1'));
+    await api.updateMemory('b-1', { title: 'B updated' }, target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.update, {
+      request: { id: 'b-1', patch: { title: 'B updated' }, ...target },
+    });
+
+    invoke.mockResolvedValueOnce(true);
+    await api.forgetMemory('b-1', target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.forget, {
+      request: { id: 'b-1', ...target },
+    });
+
+    invoke.mockResolvedValueOnce({ changed: true, summary: 'Consolidated B' });
+    await api.consolidateMemories('assistant', target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.consolidate, {
+      request: { scope: 'assistant', ...target },
+    });
+
+    invoke.mockResolvedValueOnce(null);
+    await api.getConsolidationDiff(target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.consolidationDiff, {
+      request: { ...target },
+    });
+
+    invoke.mockResolvedValueOnce({ commitId: 'c-b', restoredFiles: 1 });
+    await api.rollbackConsolidation('c-b', target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.rollbackConsolidation, {
+      request: { commitId: 'c-b', ...target },
+    });
+
+    invoke.mockResolvedValueOnce({ indexedCount: 2 });
+    await api.reindexMemories?.(target);
+    expect(invoke).toHaveBeenLastCalledWith(MEMORY_WORKBENCH_COMMANDS.reindex, {
+      request: { ...target },
+    });
+  });
+
   it('rejects malformed update responses but accepts valid entries', async () => {
     const invoke = createInvoke();
     const api = createMemoryWorkbenchApi(invoke);

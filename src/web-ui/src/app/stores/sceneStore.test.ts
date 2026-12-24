@@ -63,7 +63,7 @@ describe('sceneStore transition snapshots', () => {
 
   it('redirects legacy external-import scenes into the settings destination', () => {
     useSceneStore.getState().openScene('ecosystem-compatibility');
-    expect(useSettingsStore.getState().activePageId).toBe('data.backup');
+    expect(useSettingsStore.getState().activePageId).toBe('data.storage');
     expect(useSceneStore.getState().activeTabId).toBe('settings');
     expect(useSceneStore.getState().openTabs.map(tab => tab.id)).toEqual(['settings']);
   });

@@ -2,31 +2,19 @@ import type { I18nNamespace } from '@/infrastructure/i18n/types';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { lazyWithRecovery, type RecoverableLazyComponent } from '@/shared/utils/lazyWithRecovery';
 import {
-  Archive,
   Bot,
   Brain,
-  ChartNoAxesCombined,
-  Code2,
   Cpu,
-  DatabaseBackup,
   FolderGit2,
-  Globe,
   HardDrive,
   Keyboard,
-  LayoutGrid,
   MessageSquare,
-  Mic,
   MousePointerClick,
-  Network,
   Palette,
   Play,
   Plug,
   Settings2,
-  ShieldCheck,
-  Smartphone,
-  SquareTerminal,
   Stethoscope,
-  Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -90,15 +78,19 @@ function definePage(definition: SettingsPageDefinition): SettingsPageManifest {
 const phrase = (namespace: I18nNamespace, key: string): SettingsSearchPhrase => ({ namespace, key });
 
 export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
-  // 一、应用与环境（5 页）
+  // 一、应用与环境（3 页）
   definePage({
     id: 'application.general',
     categoryId: 'application',
     icon: Settings2,
     labelKey: 'navigation.pages.general.label',
     descriptionKey: 'navigation.pages.general.description',
-    keywords: ['startup', 'launch', 'update', 'sleep', 'window', 'tray', 'notification', 'language', 'locale', 'about', '更新', '托盘', '关于', '开机自启'],
-    namespaces: ['settings', 'settings/application'],
+    keywords: [
+      'startup', 'launch', 'update', 'sleep', 'window', 'tray', 'notification', 'language', 'locale', 'about',
+      'proxy', 'network', 'http', 'https', 'socks5',
+      '更新', '托盘', '关于', '开机自启', '语言', '代理', '网络',
+    ],
+    namespaces: ['settings', 'settings/application', 'settings/models', 'settings/default-model'],
     searchPhrases: [
       phrase('settings/application', 'appearance.language'),
       phrase('settings/application', 'applicationGroups.startup.title'),
@@ -106,6 +98,9 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
       phrase('settings/application', 'launchAtLogin.toggleLabel'),
       phrase('settings/application', 'preventSleep.toggleLabel'),
       phrase('settings/application', 'notifications.title'),
+      phrase('settings/default-model', 'sections.proxy'),
+      phrase('settings/models', 'proxy.enable'),
+      phrase('settings/models', 'proxy.url'),
     ],
     sections: [
       {
@@ -113,6 +108,22 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
         labelKey: 'navigation.sections.updates',
         keywords: ['update', 'release', 'version', 'preview', 'stable', '更新', '版本', '自动更新', '自動更新'],
         searchPhrases: [phrase('settings/application', 'updates.title')],
+      },
+      {
+        id: 'proxy',
+        labelKey: 'navigation.sections.proxy',
+        keywords: ['proxy', 'network', 'http', 'https', 'socks5', '代理', '网络', '网络代理'],
+        searchPhrases: [
+          phrase('settings/default-model', 'sections.proxy'),
+          phrase('settings/models', 'proxy.enable'),
+          phrase('settings/models', 'proxy.url'),
+        ],
+      },
+      {
+        id: 'proxy-auth',
+        labelKey: 'networkProxy.authDisclosure',
+        keywords: ['代理认证', '代理認證', 'proxy auth'],
+        searchPhrases: [phrase('settings/models', 'proxy.username'), phrase('settings/models', 'proxy.password')],
       },
     ],
     load: () => import('./pages/application/GeneralSettingsPage'),
@@ -201,50 +212,8 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     ],
     load: () => import('./pages/application/InputSettingsPage'),
   }),
-  definePage({
-    id: 'application.network',
-    categoryId: 'application',
-    icon: Network,
-    labelKey: 'navigation.pages.network.label',
-    descriptionKey: 'navigation.pages.network.description',
-    keywords: ['proxy', 'network', 'http', 'https', 'socks5', '代理', '网络'],
-    namespaces: ['settings', 'settings/models', 'settings/default-model'],
-    searchPhrases: [
-      phrase('settings/default-model', 'sections.proxy'),
-      phrase('settings/models', 'proxy.enable'),
-      phrase('settings/models', 'proxy.url'),
-    ],
-    sections: [
-      {
-        id: 'proxy-auth',
-        labelKey: 'networkProxy.authDisclosure',
-        keywords: ['代理认证', '代理認證', 'proxy auth'],
-        searchPhrases: [phrase('settings/models', 'proxy.username'), phrase('settings/models', 'proxy.password')],
-      },
-    ],
-    load: () => import('./pages/application/NetworkProxySettingsPage'),
-  }),
-  definePage({
-    id: 'application.remote',
-    categoryId: 'application',
-    icon: Smartphone,
-    labelKey: 'navigation.pages.remote.label',
-    descriptionKey: 'navigation.pages.remote.description',
-    keywords: ['ssh', 'remote', 'device', 'mobile', 'companion', 'relay', 'port forward', '远程', '设备', '远程设备', '遠端裝置', '手机', '端口转发'],
-    namespaces: ['settings', 'settings/application'],
-    searchPhrases: [],
-    sections: [
-      {
-        id: 'weixin',
-        labelKey: 'remoteDevices.weixin.title',
-        keywords: ['微信', '微信连接', '扫码', '扫码连接', '微信推送', '微信連線', '掃碼', 'wechat', 'weixin', 'qr code'],
-        searchPhrases: [phrase('settings', 'remoteDevices.weixin.scanConnect')],
-      },
-    ],
-    load: () => import('./pages/application/RemoteDevicesSettingsPage'),
-  }),
 
-  // 二、AI 与智能体（6 页）
+  // 二、AI 与智能体（4 页）
   definePage({
     id: 'ai.models',
     categoryId: 'ai',
@@ -276,13 +245,17 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     load: () => import('./pages/ai/ModelSettingsPage'),
   }),
   definePage({
-    id: 'ai.media',
+    id: 'ai.session',
     categoryId: 'ai',
-    icon: Mic,
-    labelKey: 'navigation.pages.media.label',
-    descriptionKey: 'mediaVoice.voiceInput.description',
-    keywords: ['image', 'generation', 'picture', 'illustration', 'dashscope', 'dall-e', 'media', 'voice', 'stt', 'speech', 'audio', 'microphone', '生图', '语音', '语音输入', '麦克风'],
-    namespaces: ['settings', 'settings/media', 'settings/models', 'settings/default-model'],
+    icon: MessageSquare,
+    labelKey: 'navigation.pages.session.label',
+    descriptionKey: 'navigation.pages.session.description',
+    keywords: [
+      'session', 'harness', 'mode', 'title', 'prompt', 'suggestion', 'btw', 'side question',
+      'image', 'generation', 'picture', 'illustration', 'dashscope', 'dall-e', 'media', 'voice', 'stt', 'speech', 'audio', 'microphone',
+      '会话', '默认模式', '标题', '提示词建议', '侧问', '生图', '语音', '语音输入', '麦克风',
+    ],
+    namespaces: ['settings', 'settings/runtime', 'settings/models', 'settings/default-model', 'settings/media', 'settings/application', 'flow-chat'],
     searchPhrases: [
       phrase('settings/media', 'title'),
       phrase('settings/media', 'subtitle'),
@@ -290,25 +263,6 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
       phrase('settings/media', 'dialect.openaiImages.name'),
       phrase('settings/media', 'dialect.dashscopeNative.name'),
     ],
-    sections: [
-      {
-        id: 'image-generation',
-        labelKey: 'settings/media:title',
-        keywords: ['图像生成', '生图', '生成图片', 'image generation', '绘图'],
-        searchPhrases: [phrase('settings/media', 'title')],
-      },
-    ],
-    load: () => import('./pages/ai/MediaVoiceSettingsPage'),
-  }),
-  definePage({
-    id: 'ai.session',
-    categoryId: 'ai',
-    icon: MessageSquare,
-    labelKey: 'navigation.pages.session.label',
-    descriptionKey: 'navigation.pages.session.description',
-    keywords: ['session', 'harness', 'mode', 'title', 'prompt', 'suggestion', 'btw', 'side question', '会话', '默认模式', '标题', '提示词建议', '侧问'],
-    namespaces: ['settings', 'settings/runtime', 'settings/models', 'settings/application', 'flow-chat'],
-    searchPhrases: [],
     sections: [
       {
         id: 'session',
@@ -327,6 +281,18 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
         labelKey: 'navigation.sections.btw',
         keywords: ['btw', 'side question', 'side conversation', 'model', 'close', 'confirmation', '侧问'],
         searchPhrases: [phrase('settings/models', 'btwModel.title'), phrase('settings/models', 'btwModel.label'), phrase('settings/application', 'btwCloseConfirmation.label')],
+      },
+      {
+        id: 'voice-input',
+        labelKey: 'navigation.sections.voice-input',
+        keywords: ['voice', 'stt', 'speech', 'audio', 'microphone', '麦克风', '语音输入', '语音'],
+        searchPhrases: [phrase('settings', 'mediaVoice.voiceInput.description')],
+      },
+      {
+        id: 'image-generation',
+        labelKey: 'settings/media:title',
+        keywords: ['图像生成', '生图', '生成图片', 'image generation', '绘图'],
+        searchPhrases: [phrase('settings/media', 'title')],
       },
     ],
     load: () => import('./pages/ai/SessionSettingsPage'),
@@ -374,12 +340,33 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     icon: Play,
     labelKey: 'navigation.pages.execution.label',
     descriptionKey: 'navigation.pages.execution.description',
-    keywords: ['chief', 'super agent', 'patrol', 'orchestration', 'concurrency', 'max rounds', 'budget', '编排', '巡检', '并发', '最大轮次'],
-    namespaces: ['settings', 'settings/runtime', 'settings/agentic-tools', 'scenes/profile'],
+    keywords: [
+      'chief', 'super agent', 'patrol', 'orchestration', 'concurrency', 'max rounds', 'budget',
+      'permission', 'approval', 'auto approve', 'decision model', 'rules', 'allow', 'deny', 'full access',
+      'automation', 'quick action', 'hook', 'lifecycle', 'command', 'scheduled', 'cron',
+      '编排', '巡检', '并发', '最大轮次', '权限', '审批', '自动审批', '规则', '安全', '定时任务', '计划任务', '快捷动作', '自动化',
+    ],
+    namespaces: ['settings', 'settings/runtime', 'settings/agentic-tools', 'settings/quick-actions', 'settings/hooks', 'scenes/profile'],
     searchPhrases: [
       phrase('settings/agentic-tools', 'config.subagentMaxConcurrency'),
+      phrase('settings/runtime', 'permissionPolicy.sectionTitle'),
+      phrase('settings/runtime', 'permissionPolicy.globalRules'),
+      phrase('settings/runtime', 'permissionPolicy.approvalModel'),
+      phrase('settings/runtime', 'permissionPolicy.approvalTimeout'),
+      phrase('settings/runtime', 'permissionPolicy.showInChatInput'),
     ],
     sections: [
+      {
+        id: 'permissions',
+        labelKey: 'navigation.sections.permissions',
+        keywords: ['permission', 'approval', 'auto approve', 'decision model', 'rules', 'allow', 'deny', 'full access', '权限', '审批', '自动审批模型', '审批超时', '全局规则', '安全'],
+        searchPhrases: [
+          phrase('settings/runtime', 'permissionPolicy.sectionTitle'),
+          phrase('settings/runtime', 'permissionPolicy.globalRules'),
+          phrase('settings/runtime', 'permissionPolicy.approvalModel'),
+          phrase('settings/runtime', 'permissionPolicy.approvalTimeout'),
+        ],
+      },
       {
         id: 'execution-budget',
         labelKey: 'executionBudget.maxRounds',
@@ -398,36 +385,46 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
         keywords: ['chief', 'super agent', 'patrol', 'worker', '总控', '巡检', '编排'],
         searchPhrases: [phrase('scenes/profile', 'chief.title')],
       },
+      {
+        id: 'automation',
+        labelKey: 'navigation.sections.automation',
+        keywords: ['automation', 'scheduled', 'cron', '定时任务', '计划任务', '自动化'],
+        searchPhrases: [phrase('settings', 'automationExtra.scheduledJobsTitle')],
+      },
+      {
+        id: 'quick-actions',
+        labelKey: 'navigation.sections.quick-actions',
+        keywords: ['quick action', 'commit', 'pull request', 'post coding', '快捷动作'],
+        searchPhrases: [
+          phrase('settings/quick-actions', 'page.title'),
+          phrase('settings/quick-actions', 'page.subtitle'),
+        ],
+      },
+      {
+        id: 'hooks',
+        labelKey: 'navigation.sections.hooks',
+        keywords: ['hook', 'hooks', 'lifecycle', 'command'],
+        searchPhrases: [phrase('settings/hooks', 'title'), phrase('settings/hooks', 'activation.title')],
+      },
     ],
     load: () => import('./pages/ai/ExecutionSettingsPage'),
   }),
-  definePage({
-    id: 'ai.permissions',
-    categoryId: 'ai',
-    icon: ShieldCheck,
-    labelKey: 'navigation.pages.permissions.label',
-    descriptionKey: 'navigation.pages.permissions.description',
-    keywords: ['permission', 'approval', 'auto approve', 'decision model', 'rules', 'allow', 'deny', 'full access', '权限', '审批', '自动审批', '规则', '安全'],
-    namespaces: ['settings', 'settings/runtime'],
-    searchPhrases: [
-      phrase('settings/runtime', 'permissionPolicy.sectionTitle'),
-      phrase('settings/runtime', 'permissionPolicy.globalRules'),
-      phrase('settings/runtime', 'permissionPolicy.approvalModel'),
-      phrase('settings/runtime', 'permissionPolicy.approvalTimeout'),
-      phrase('settings/runtime', 'permissionPolicy.showInChatInput'),
-    ],
-    load: () => import('./pages/ai/PermissionsSettingsPage'),
-  }),
 
-  // 三、开发（3 页）
+  // 三、开发（1 页）
   definePage({
-    id: 'development.editor',
+    id: 'development.workspace',
     categoryId: 'development',
-    icon: Code2,
-    labelKey: 'navigation.pages.editor.label',
-    descriptionKey: 'navigation.pages.editor.description',
-    keywords: ['editor', 'font', 'indent', 'minimap', 'word wrap', 'format', 'auto save', 'line numbers', 'cursor', 'bracket', '缩略图', '代码缩略图', '自动换行', '行号', '自动保存', '括号', '光标', '换行'],
-    namespaces: ['settings/editor'],
+    icon: FolderGit2,
+    labelKey: 'navigation.pages.workspaceGit.label',
+    descriptionKey: 'navigation.pages.workspaceGit.description',
+    keywords: [
+      'editor', 'font', 'indent', 'minimap', 'word wrap', 'format', 'auto save', 'line numbers', 'cursor', 'bracket',
+      'terminal', 'shell', 'pwsh', 'powershell', 'scrollback',
+      'workspace', 'git', 'worktree', 'isolation', 'branch', 'encoding', 'exclude', 'line ending',
+      '编辑器', '缩略图', '代码缩略图', '自动换行', '行号', '自动保存', '括号', '光标', '换行',
+      '终端', '回滚行数', '工作区', '忽略文件', '编码', '换行符',
+    ],
+    namespaces: ['settings', 'settings/editor', 'settings/application', 'worktrees', 'settings/runtime', 'settings/quick-actions'],
     searchPhrases: [
       phrase('settings/editor', 'title'),
       phrase('settings/editor', 'subtitle'),
@@ -435,33 +432,29 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
       phrase('settings/editor', 'sections.behavior.title'),
       phrase('settings/editor', 'sections.display.title'),
       phrase('settings/editor', 'sections.advanced.title'),
-    ],
-    load: () => import('./pages/development/EditorSettingsPage'),
-  }),
-  definePage({
-    id: 'development.terminal',
-    categoryId: 'development',
-    icon: SquareTerminal,
-    labelKey: 'navigation.pages.terminal.label',
-    descriptionKey: 'navigation.pages.terminal.description',
-    keywords: ['terminal', 'shell', 'pwsh', 'powershell', 'font', 'cursor', 'scrollback', '终端', '光标', '回滚行数', '字体'],
-    namespaces: ['settings', 'settings/application'],
-    searchPhrases: [
       phrase('settings/application', 'terminal.sections.terminal'),
       phrase('settings/application', 'terminal.controls.description'),
     ],
-    load: () => import('./pages/development/TerminalSettingsPage'),
-  }),
-  definePage({
-    id: 'development.workspace',
-    categoryId: 'development',
-    icon: FolderGit2,
-    labelKey: 'navigation.pages.workspaceGit.label',
-    descriptionKey: 'navigation.pages.workspaceGit.description',
-    keywords: ['workspace', 'git', 'worktree', 'isolation', 'branch', 'encoding', 'exclude', 'line ending', '工作区', '忽略文件', '编码', '换行符'],
-    namespaces: ['settings', 'worktrees', 'settings/runtime', 'settings/quick-actions'],
-    searchPhrases: [],
     sections: [
+      {
+        id: 'editor',
+        labelKey: 'navigation.sections.editor',
+        keywords: ['editor', 'font', 'indent', 'minimap', 'word wrap', 'format', 'auto save', 'line numbers', 'bracket', '编辑器', '代码缩略图', '缩略图', '自动换行', '自动保存'],
+        searchPhrases: [
+          phrase('settings/editor', 'title'),
+          phrase('settings/editor', 'sections.appearance.title'),
+          phrase('settings/editor', 'sections.display.title'),
+        ],
+      },
+      {
+        id: 'terminal',
+        labelKey: 'navigation.sections.terminal',
+        keywords: ['terminal', 'shell', 'pwsh', 'powershell', 'scrollback', '终端', '回滚行数'],
+        searchPhrases: [
+          phrase('settings/application', 'terminal.sections.terminal'),
+          phrase('settings/application', 'terminal.controls.description'),
+        ],
+      },
       {
         id: 'workspace-search',
         labelKey: 'navigation.sections.workspace-search',
@@ -484,36 +477,58 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     load: () => import('./pages/development/WorkspaceGitSettingsPage'),
   }),
 
-  // 四、工具与扩展（6 页）
+  // 四、工具与连接（3 页）
   definePage({
     id: 'tools.mcp',
     categoryId: 'tools',
     icon: Plug,
     labelKey: 'navigation.pages.mcp.label',
     descriptionKey: 'navigation.pages.mcp.description',
-    keywords: ['mcp', 'model context protocol', 'server', 'mcp json', '高级 JSON', 'stdio', 'sse', 'tools', 'oauth'],
-    namespaces: ['settings', 'settings/mcp-tools', 'settings/mcp', 'shared'],
+    keywords: [
+      'mcp', 'model context protocol', 'server', 'mcp json', '高级 JSON', 'stdio', 'sse', 'tools', 'oauth',
+      'web search', 'exa', 'tavily', 'deepseek', 'keenable', 'http', 'provider', 'api key',
+      'modules', 'panels', 'extensions', 'plugin', 'local panel', 'import', 'skill market', 'registry', 'opencode',
+      '网页搜索', '搜索引擎', '联网', '插件', '市场', '模块',
+    ],
+    namespaces: ['settings', 'settings/mcp-tools', 'settings/mcp', 'settings/web-search', 'settings/skills', 'common', 'shared'],
     searchPhrases: [
       phrase('settings/mcp-tools', 'title'),
       phrase('settings/mcp', 'section.serverList.title'),
-    ],
-    load: () => import('./pages/tools/McpSettingsPage'),
-  }),
-  definePage({
-    id: 'tools.web-search',
-    categoryId: 'tools',
-    icon: Globe,
-    labelKey: 'navigation.pages.webSearch.label',
-    descriptionKey: 'navigation.pages.webSearch.description',
-    keywords: ['web search', 'exa', 'tavily', 'deepseek', 'keenable', 'http', 'provider', 'api key', '网页搜索', '搜索引擎', '联网'],
-    namespaces: ['settings/web-search'],
-    searchPhrases: [
       phrase('settings/web-search', 'title'),
       phrase('settings/web-search', 'sections.provider.title'),
       phrase('settings/web-search', 'sections.http.title'),
       phrase('settings/web-search', 'sections.credential.title'),
+      phrase('common', 'modules.optionalModulesTitle'),
+      phrase('common', 'modules.importTitle'),
     ],
-    load: () => import('./pages/tools/WebSearchSettingsPage'),
+    sections: [
+      {
+        id: 'mcp',
+        labelKey: 'navigation.sections.mcp',
+        keywords: ['mcp', 'model context protocol', 'server', 'stdio', 'sse', 'oauth'],
+        searchPhrases: [phrase('settings/mcp-tools', 'title'), phrase('settings/mcp', 'section.serverList.title')],
+      },
+      {
+        id: 'web-search',
+        labelKey: 'navigation.sections.web-search',
+        keywords: ['web search', 'exa', 'tavily', 'deepseek', 'keenable', '搜索引擎', '网页搜索', '联网'],
+        searchPhrases: [
+          phrase('settings/web-search', 'title'),
+          phrase('settings/web-search', 'sections.provider.title'),
+          phrase('settings/web-search', 'sections.credential.title'),
+        ],
+      },
+      {
+        id: 'modules',
+        labelKey: 'navigation.sections.modules',
+        keywords: ['modules', 'panels', 'extensions', 'plugin', 'skill market', '插件', '市场', '模块'],
+        searchPhrases: [
+          phrase('common', 'modules.optionalModulesTitle'),
+          phrase('common', 'modules.importTitle'),
+        ],
+      },
+    ],
+    load: () => import('./pages/tools/McpSettingsPage'),
   }),
   definePage({
     id: 'tools.desktop-control',
@@ -524,11 +539,35 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     keywords: [
       'browser', 'chrome', 'edge', '电脑控制', 'desktop', 'computer use', 'slipwing', 'accessibility', 'screen capture', 'mouse', 'keyboard',
       'token', 'external control', 'api', '桌面控制', '浏览器', '外控', '令牌',
+      'ssh', 'remote', 'device', 'mobile', 'companion', 'relay', 'port forward', '远程', '设备', '远程设备', '遠端裝置', '手机', '端口转发',
     ],
-    namespaces: ['settings', 'settings/runtime'],
+    namespaces: ['settings', 'settings/runtime', 'settings/application'],
     searchPhrases: [
       phrase('settings/runtime', 'computerUse.sectionTitle'),
       phrase('settings/runtime', 'externalControl.title'),
+    ],
+    sections: [
+      {
+        id: 'desktop-control',
+        labelKey: 'navigation.sections.desktop-control',
+        keywords: ['browser', 'chrome', 'edge', '电脑控制', 'desktop', 'computer use', 'slipwing', '浏览器', '桌面控制'],
+        searchPhrases: [
+          phrase('settings/runtime', 'computerUse.sectionTitle'),
+          phrase('settings/runtime', 'externalControl.title'),
+        ],
+      },
+      {
+        id: 'remote-devices',
+        labelKey: 'navigation.sections.remote-devices',
+        keywords: ['ssh', 'remote', 'device', 'mobile', 'companion', 'relay', 'port forward', '远程', '设备', '远程设备', '遠端裝置', '端口转发'],
+        searchPhrases: [phrase('settings', 'remoteDevices.ssh.title')],
+      },
+      {
+        id: 'weixin',
+        labelKey: 'remoteDevices.weixin.title',
+        keywords: ['微信', '微信连接', '扫码', '扫码连接', '微信推送', '微信連線', '掃碼', 'wechat', 'weixin', 'qr code'],
+        searchPhrases: [phrase('settings', 'remoteDevices.weixin.scanConnect')],
+      },
     ],
     load: () => import('./pages/tools/DeviceControlSettingsPage'),
   }),
@@ -572,82 +611,34 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     ],
     load: () => import('./pages/tools/ExternalAgentsSettingsPage'),
   }),
-  definePage({
-    id: 'tools.automation',
-    categoryId: 'tools',
-    icon: Workflow,
-    labelKey: 'navigation.pages.automation.label',
-    descriptionKey: 'navigation.pages.automation.description',
-    keywords: ['automation', 'quick action', 'hook', 'lifecycle', 'command', 'scheduled', 'cron', '定时任务', '计划任务', '快捷动作', '自动化'],
-    namespaces: ['settings', 'settings/quick-actions', 'settings/hooks'],
-    searchPhrases: [],
-    sections: [
-      {
-        id: 'quick-actions',
-        labelKey: 'navigation.sections.quick-actions',
-        keywords: ['quick action', 'commit', 'pull request', 'post coding', '快捷动作'],
-        searchPhrases: [
-          phrase('settings/quick-actions', 'page.title'),
-          phrase('settings/quick-actions', 'page.subtitle'),
-        ],
-      },
-      {
-        id: 'hooks',
-        labelKey: 'navigation.sections.hooks',
-        keywords: ['hook', 'hooks', 'lifecycle', 'command'],
-        searchPhrases: [phrase('settings/hooks', 'title'), phrase('settings/hooks', 'activation.title')],
-      },
-    ],
-    load: () => import('./pages/tools/AutomationSettingsPage'),
-  }),
-  definePage({
-    id: 'tools.modules',
-    categoryId: 'tools',
-    icon: LayoutGrid,
-    labelKey: 'navigation.pages.modules.label',
-    descriptionKey: 'navigation.pages.modules.description',
-    keywords: ['modules', 'panels', 'extensions', 'plugin', 'local panel', 'import', 'skill market', 'registry', 'opencode', '插件', '市场', '模块'],
-    namespaces: ['settings', 'common', 'settings/skills'],
-    searchPhrases: [
-      phrase('common', 'modules.optionalModulesTitle'),
-      phrase('common', 'modules.importTitle'),
-    ],
-    load: () => import('./pages/tools/ModulesPanelsSettingsPage'),
-  }),
 
-  // 五、数据与维护（5 页：含过渡期 data.usage）
-  definePage({
-    id: 'data.usage',
-    categoryId: 'data',
-    icon: ChartNoAxesCombined,
-    labelKey: 'navigation.pages.usage.label',
-    descriptionKey: 'navigation.pages.usage.description',
-    keywords: ['usage', 'token', 'cost', 'statistics', 'request', 'cache', 'history', '调用统计', '用量'],
-    namespaces: ['settings/usage'],
-    searchPhrases: [phrase('settings/usage', 'title'), phrase('settings/usage', 'subtitle')],
-    load: () => import('./pages/data/UsageStatisticsSettingsPage'),
-  }),
+  // 五、数据与维护（2 页）
   definePage({
     id: 'data.storage',
     categoryId: 'data',
     icon: HardDrive,
     labelKey: 'navigation.pages.storage.label',
     descriptionKey: 'navigation.pages.storage.description',
-    keywords: ['storage', 'disk', 'space', 'cleanup', 'snapshot', 'history', 'data dir', '存储', '快照', '数据目录', '清理'],
-    namespaces: ['settings'],
-    searchPhrases: [phrase('settings', 'storage.snapshots'), phrase('settings', 'storage.cleanup')],
-    load: () => import('./pages/data/StorageSettingsPage'),
-  }),
-  definePage({
-    id: 'data.backup',
-    categoryId: 'data',
-    icon: DatabaseBackup,
-    labelKey: 'navigation.pages.backup.label',
-    descriptionKey: 'navigation.pages.backup.description',
-    keywords: ['backup', 'export', 'import', 'reset', '导入', '导出', '备份', '重置'],
-    namespaces: ['settings'],
-    searchPhrases: [phrase('settings', 'backupImport.title')],
+    keywords: [
+      'storage', 'disk', 'space', 'cleanup', 'snapshot', 'history', 'data dir',
+      'backup', 'export', 'import', 'reset',
+      'archive', 'archived', 'session', 'restore', 'unarchive', 'delete',
+      '存储', '快照', '数据目录', '清理', '导入', '导出', '备份', '重置', '已归档会话', '撤销归档', '恢复', '归档',
+    ],
+    namespaces: ['settings', 'common'],
+    searchPhrases: [
+      phrase('settings', 'storage.snapshots'),
+      phrase('settings', 'storage.cleanup'),
+      phrase('settings', 'backupImport.title'),
+      phrase('common', 'nav.sessions.archivedSessions'),
+    ],
     sections: [
+      {
+        id: 'storage',
+        labelKey: 'navigation.sections.storage',
+        keywords: ['storage', 'disk', 'space', 'cleanup', 'snapshot', '存储', '清理', '快照'],
+        searchPhrases: [phrase('settings', 'storage.snapshots'), phrase('settings', 'storage.cleanup')],
+      },
       {
         id: 'backup',
         labelKey: 'navigation.sections.backup',
@@ -661,23 +652,18 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
         keywords: ['import', 'json', 'restore', '外部导入', '导入'],
         searchPhrases: [phrase('settings', 'backupImport.importDesc')],
       },
+      {
+        id: 'archived',
+        labelKey: 'navigation.sections.archived',
+        keywords: ['archive', 'archived', 'session', 'restore', 'unarchive', '归档', '已归档会话', '撤销归档'],
+        searchPhrases: [
+          phrase('common', 'nav.sessions.archivedSessions'),
+          phrase('common', 'nav.sessions.archivedSessionsDescription'),
+          phrase('common', 'nav.sessions.restore'),
+        ],
+      },
     ],
-    load: () => import('./pages/data/BackupImportSettingsPage'),
-  }),
-  definePage({
-    id: 'data.archived',
-    categoryId: 'data',
-    icon: Archive,
-    labelKey: 'navigation.pages.archivedSessions.label',
-    descriptionKey: 'navigation.pages.archivedSessions.description',
-    keywords: ['archive', 'archived', 'session', 'restore', 'unarchive', 'delete', 'history', '已归档会话', '撤销归档', '恢复'],
-    namespaces: ['common'],
-    searchPhrases: [
-      phrase('common', 'nav.sessions.archivedSessions'),
-      phrase('common', 'nav.sessions.archivedSessionsDescription'),
-      phrase('common', 'nav.sessions.restore'),
-    ],
-    load: () => import('./pages/data/ArchivedSessionsSettingsPage'),
+    load: () => import('./pages/data/StorageSettingsPage'),
   }),
   definePage({
     id: 'data.diagnostics',
@@ -685,12 +671,36 @@ export const SETTINGS_PAGE_MANIFESTS: readonly SettingsPageManifest[] = [
     icon: Stethoscope,
     labelKey: 'navigation.pages.diagnostics.label',
     descriptionKey: 'navigation.pages.diagnostics.description',
-    keywords: ['log', 'logging', 'diagnostics', 'debug', 'maintenance', 'trace', 'exchange', 'flowchat', '日志', '诊断', '报文追踪'],
-    namespaces: ['settings', 'settings/application'],
+    keywords: [
+      'usage', 'token', 'cost', 'statistics', 'request', 'cache', 'history',
+      'log', 'logging', 'diagnostics', 'debug', 'maintenance', 'trace', 'exchange', 'flowchat',
+      '调用统计', '统计', '用量', '日志', '诊断', '报文追踪',
+    ],
+    namespaces: ['settings', 'settings/application', 'settings/usage'],
     searchPhrases: [
+      phrase('settings/usage', 'title'),
+      phrase('settings/usage', 'subtitle'),
       phrase('settings/application', 'logging.sections.logging'),
       phrase('settings/application', 'logging.sections.level'),
       phrase('settings/application', 'logging.diagnostics.label'),
+    ],
+    sections: [
+      {
+        id: 'usage',
+        labelKey: 'navigation.sections.usage',
+        keywords: ['usage', 'token', 'cost', 'statistics', 'request', 'cache', '调用统计', '统计', '用量'],
+        searchPhrases: [phrase('settings/usage', 'title'), phrase('settings/usage', 'subtitle')],
+      },
+      {
+        id: 'diagnostics',
+        labelKey: 'navigation.sections.diagnostics',
+        keywords: ['log', 'logging', 'diagnostics', 'debug', 'trace', 'exchange', '日志', '诊断', '报文追踪'],
+        searchPhrases: [
+          phrase('settings/application', 'logging.sections.logging'),
+          phrase('settings/application', 'logging.sections.level'),
+          phrase('settings/application', 'logging.diagnostics.label'),
+        ],
+      },
     ],
     load: () => import('./pages/data/DiagnosticsSettingsPage'),
   }),

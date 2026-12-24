@@ -96,7 +96,7 @@ const ActionFormModal: React.FC<ActionFormModalProps> = ({ isOpen, target, onClo
 
   useSettingsDraft({
     id: 'quick-action-editor',
-    pageId: 'tools.automation',
+    pageId: 'ai.execution',
     label: isEdit ? t('modal.editTitle') : t('modal.addTitle'),
     dirty,
     saving,

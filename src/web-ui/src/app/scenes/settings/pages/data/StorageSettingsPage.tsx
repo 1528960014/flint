@@ -12,7 +12,10 @@ import { i18nService } from '@/infrastructure/i18n';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { useNotification } from '@/shared/notification-system';
 import type { SettingsPageProps } from '../../settingsTypes';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
+import { ArchivedSessionsSection } from './ArchivedSessionsSettingsPage';
+import { BackupImportSection } from './BackupImportSettingsPage';
 import styles from './StorageSettingsPage.module.scss';
 
 function size(bytes: number) {
@@ -331,10 +334,15 @@ function LocalDataDirectoriesSection() {
 }
 
 export default function StorageSettingsPage({ isActive = true }: SettingsPageProps) {
+  const storageAnchor = useSettingsSectionAnchor('storage');
   return (
     <SettingsPage pageId="data.storage" data-openbitfun-component="snapshot-storage" data-openbitfun-part="root">
-      <LocalDataDirectoriesSection />
-      <FileSnapshotStorageSection isActive={isActive} />
+      <div id={storageAnchor}>
+        <LocalDataDirectoriesSection />
+        <FileSnapshotStorageSection isActive={isActive} />
+      </div>
+      <BackupImportSection />
+      <ArchivedSessionsSection />
     </SettingsPage>
   );
 }

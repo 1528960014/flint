@@ -2,7 +2,10 @@
   "navigation": {
     "search": {
       "placeholder": "Search settings…",
-      "empty": "No matching settings"
+      "empty": "No matching settings",
+      "pageMatches": "Matched \"{{query}}\" · {{count}} item(s) on this page",
+      "pageNoMatches": "No matches for \"{{query}}\" on this page — pick another page on the left",
+      "clearFilter": "Clear filter"
     },
     "categories": {
       "application": "Application & Environment",
@@ -13,8 +16,8 @@
     },
     "pages": {
       "general": {
-        "label": "General",
-        "description": "Configure language, startup, updates, sleep, window behavior, and notifications"
+        "label": "General & Network",
+        "description": "Configure language, startup, updates, notifications, and network proxy"
       },
       "appearance": {
         "label": "Appearance",
@@ -45,20 +48,20 @@
         "description": "Configure image generation, voice input (STT), and real-time voice call"
       },
       "session": {
-        "label": "Sessions",
-        "description": "Configure default execution mode, session titles, prompt suggestions, and side questions"
+        "label": "Session & Media",
+        "description": "Configure default mode, compaction, side questions, voice input, and image generation"
       },
       "memory": {
         "label": "Memory",
         "description": "Manage long-term memory, unified vector retrieval, and the memory workbench"
       },
       "execution": {
-        "label": "Orchestration & Execution",
-        "description": "Configure Chief orchestration, subagent concurrency, and execution budget guardrails"
+        "label": "Execution & Permissions",
+        "description": "Manage approval policies, Chief orchestration, budgets, quick actions, and hooks"
       },
       "browserDesktopControl": {
-        "label": "Browser & Desktop Control",
-        "description": "Configure link behavior and desktop control permissions, with engine ops under Advanced"
+        "label": "Devices & Remote",
+        "description": "Configure browser and desktop control, SSH hosts, companion devices, and WeChat"
       },
       "automation": {
         "label": "Automation",
@@ -69,11 +72,11 @@
         "description": "Choose the service agents use to search the web"
       },
       "mcp": {
-        "label": "MCP",
-        "description": "Connect MCP servers to give agents access to external tools and data"
+        "label": "Tools & Extensions",
+        "description": "Connect MCP servers, configure web search, optional modules, and skill sources"
       },
       "acp": {
-        "label": "External Agents (ACP)",
+        "label": "External Agents",
         "description": "Connect local or SSH external agents and manage Antigravity accounts"
       },
       "modules": {
@@ -93,8 +96,8 @@
         "description": "View, restore, or permanently delete archived sessions"
       },
       "diagnostics": {
-        "label": "Logs & Diagnostics",
-        "description": "Configure logging, model exchange tracing, and export diagnostics"
+        "label": "Usage & Diagnostics",
+        "description": "View model call statistics, token usage, logging, and diagnostics"
       },
       "input": {
         "label": "Input & Shortcuts",
@@ -109,16 +112,16 @@
         "description": "Configure default approval behavior and global tool permission rules"
       },
       "workspaceGit": {
-        "label": "Workspace & Git",
-        "description": "Configure file defaults, search, Git commit attribution, and worktrees"
+        "label": "Dev & Workspace",
+        "description": "Configure editor, terminal, workspace search, Git attribution, and worktrees"
       },
       "externalImport": {
         "label": "External import",
         "description": "Import and manage content from other AI applications"
       },
       "storage": {
-        "label": "Storage",
-        "description": "View data directories and storage on this device and clean up snapshots"
+        "label": "Data & Storage",
+        "description": "Manage data directories, snapshot cleanup, backup/import/reset, and archived sessions"
       }
     },
     "views": {
@@ -129,23 +132,38 @@
     },
     "sections": {
       "updates": "App Updates",
+      "proxy": "Network Proxy",
       "text-selection": "Text selection",
       "message-sending": "Message sending",
       "shortcuts": "Keyboard Shortcuts",
       "session": "Session Defaults",
+      "voice-input": "Voice Input",
       "memory": "Memory",
       "memoryWorkbench": "Memory workbench",
+      "permissions": "Permissions & Security",
       "chief": "Chief Orchestration",
+      "automation": "Scheduled Jobs & Automation",
+      "editor": "Editor",
+      "terminal": "Terminal",
       "workspace-search": "Workspace Search",
       "worktrees": "Worktrees",
       "git": "Git Commits",
+      "mcp": "MCP Servers",
+      "web-search": "Web Search",
+      "modules": "Modules & Plugins",
+      "desktop-control": "Browser & Desktop Control",
+      "remote-devices": "Remote Devices & SSH",
       "quick-actions": "Quick Actions",
       "hooks": "Event Hooks",
       "desktop-cards": "Desktop cards",
       "sidebar-navigation": "Left sidebar",
       "btw": "Side questions",
+      "storage": "Storage & Snapshots",
       "backup": "Config Backup & Reset",
-      "external-import": "Import from Other AI Apps"
+      "external-import": "Import from Other AI Apps",
+      "archived": "Archived Sessions",
+      "usage": "Call Statistics",
+      "diagnostics": "Logs & Diagnostics"
     }
   },
   "changeGuard": {

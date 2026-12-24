@@ -84,7 +84,7 @@ export async function activateProductAction(
       sceneStore.openScene('skills');
       return;
     case 'surface.ecosystemCompatibility.open':
-      useSettingsStore.getState().openDestination({ pageId: 'data.backup', sectionId: 'external-import' });
+      useSettingsStore.getState().openDestination({ pageId: 'data.storage', sectionId: 'external-import' });
       sceneStore.openScene('settings');
       return;
     case 'surface.miniapps.open':

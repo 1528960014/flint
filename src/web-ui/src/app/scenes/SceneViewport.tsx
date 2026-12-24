@@ -98,7 +98,7 @@ const ReadyPluginInstaller = lazyWithRecovery(async () => {
 });
 
 export function PluginInstallerPrerequisite({ active }: { active: boolean }) {
-  const needed = useSettingsStore(state => active && state.activePageId === 'tools.modules');
+  const needed = useSettingsStore(state => active && state.activePageId === 'tools.mcp');
   return needed ? <ReadyPluginInstaller /> : null;
 }
 

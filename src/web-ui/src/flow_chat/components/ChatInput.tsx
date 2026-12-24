@@ -2738,7 +2738,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // The reset row follows the user-level default, so give it a way to reach the
   // page that owns that default instead of making the user hunt for it.
   const handleOpenPermissionDefaultSettings = useCallback(() => {
-    useSettingsStore.getState().openPage('ai.permissions');
+    useSettingsStore.getState().openDestination({ pageId: 'ai.execution', sectionId: 'permissions' });
     openScene('settings');
   }, [openScene]);
 
@@ -5924,7 +5924,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, []);
 
   const handleOpenVoiceSettings = useCallback(() => {
-    useSettingsStore.getState().openPage('ai.media');
+    useSettingsStore.getState().openDestination({ pageId: 'ai.session', sectionId: 'voice-input' });
     openScene('settings');
   }, [openScene]);
 
