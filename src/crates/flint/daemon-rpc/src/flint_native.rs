@@ -10066,6 +10066,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory2_cross_assistant_target_context_binds_all_reads_and_writes_to_target_assistant() {
+        let dir = fresh_temp_dir("memory2-cross-assistant");
+        let roots = FlintStorageRoots::from_test_root(dir.clone());
+        let assistant_a = dir.join("assistant-a");
+        let assistant_b = dir.join("assistant-b");
+        fs::create_dir_all(&assistant_a).unwrap();
+        fs::create_dir_all(&assistant_b).unwrap();
+
+        let ws_data = json!({
+            "workspaces": {
+                "ws-a": {
+                    "id": "ws-a",
+                    "assistantId": "asst-a",
+                    "name": "Assistant A",
+                    "workspaceKind": "assistant",
+                    "rootPath": assistant_a.to_string_lossy().to_string(),
+                    "openedAt": "2026-01-01",
+                    "lastAccessed": "2026-01-01"
+                },
+                "ws-b": {
+                    "id": "ws-b",
+                    "assistantId": "asst-b",
+                    "name": "Assistant B",
+                    "workspaceKind": "assistant",
+                    "rootPath": assistant_b.to_string_lossy().to_string(),
+                    "openedAt": "2026-01-01",
+                    "lastAccessed": "2026-01-01"
+                }
+            }
+        });
+        if let Some(parent) = roots.workspace_data_file().parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(
+            roots.workspace_data_file(),
+            serde_json::to_vec_pretty(&ws_data).unwrap(),
+        )
+        .unwrap();
+
+        let workspace_store = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots));
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        store.attach_workspace_store(workspace_store);
+        let mut router = DaemonRouter::new();
+        register_flint_native_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(64);
+
+        let target_a = json!({
+            "workspaceId": "ws-a",
+            "workspacePath": assistant_a.to_string_lossy().to_string(),
+            "assistantId": "asst-a",
+            "isAssistantWorkspace": true
+        });
+        let target_b = json!({
+            "workspaceId": "ws-b",
+            "workspacePath": assistant_b.to_string_lossy().to_string(),
+            "assistantId": "asst-b",
+            "isAssistantWorkspace": true
+        });
+
+        // 1. 向助理 B 写入两条记忆
+        let mut req_b1 = target_b.as_object().unwrap().clone();
+        req_b1.insert("scope".into(), json!("assistant"));
+        req_b1.insert("title".into(), json!("Assistant B Pref"));
+        req_b1.insert("text".into(), json!("Assistant B uses strict Rust bindings."));
+        let remembered_b = router
+            .dispatch("memory_workbench_remember", json!({ "request": req_b1 }), events.clone())
+            .await;
+        assert!(remembered_b.error.is_none(), "remember B failed: {:?}", remembered_b.error);
+        let entry_b_id = remembered_b.result.as_ref().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. 验证助理 A 列表为空，助理 B 列表有 1 条
+        let mut list_a_req = target_a.as_object().unwrap().clone();
+        list_a_req.insert("scope".into(), json!("assistant"));
+        let list_a = router
+            .dispatch("memory_workbench_list", json!({ "request": list_a_req }), events.clone())
+            .await;
+        assert!(list_a.error.is_none());
+        assert_eq!(list_a.result.as_ref().unwrap()["entries"].as_array().unwrap().len(), 0);
+
+        let mut list_b_req = target_b.as_object().unwrap().clone();
+        list_b_req.insert("scope".into(), json!("assistant"));
+        let list_b = router
+            .dispatch("memory_workbench_list", json!({ "request": list_b_req }), events.clone())
+            .await;
+        assert!(list_b.error.is_none());
+        assert_eq!(list_b.result.as_ref().unwrap()["entries"].as_array().unwrap().len(), 1);
+
+        // 3. 更新助理 B 的条目
+        let mut update_b_req = target_b.as_object().unwrap().clone();
+        update_b_req.insert("id".into(), json!(entry_b_id));
+        update_b_req.insert("patch".into(), json!({ "title": "Assistant B Updated", "pinned": true }));
+        let updated_b = router
+            .dispatch("memory_workbench_update_entry", json!({ "request": update_b_req }), events.clone())
+            .await;
+        assert!(updated_b.error.is_none(), "update B failed: {:?}", updated_b.error);
+        assert_eq!(updated_b.result.as_ref().unwrap()["title"], "Assistant B Updated");
+
+        // 4. 在助理 B 作用域整合与查看差异
+        let mut consolidate_b_req = target_b.as_object().unwrap().clone();
+        consolidate_b_req.insert("scope".into(), json!("assistant"));
+        let consolidated_b = router
+            .dispatch("memory_workbench_consolidate", json!({ "request": consolidate_b_req }), events.clone())
+            .await;
+        assert!(consolidated_b.error.is_none(), "consolidate B failed: {:?}", consolidated_b.error);
+
+        let diff_b = router
+            .dispatch("memory_workbench_consolidation_diff", json!({ "request": target_b }), events.clone())
+            .await;
+        assert!(diff_b.error.is_none(), "diff B failed: {:?}", diff_b.error);
+
+        // 5. 在助理 B 作用域删除条目，确认删除成功且助理 A 始终零污染
+        let mut forget_b_req = target_b.as_object().unwrap().clone();
+        forget_b_req.insert("id".into(), json!(entry_b_id));
+        let forgotten_b = router
+            .dispatch("memory_workbench_forget_entry", json!({ "request": forget_b_req }), events.clone())
+            .await;
+        assert!(forgotten_b.error.is_none(), "forget B failed: {:?}", forgotten_b.error);
+        assert_eq!(forgotten_b.result, Some(Value::Bool(true)));
+
+        let mut list_b_after_req = target_b.as_object().unwrap().clone();
+        list_b_after_req.insert("scope".into(), json!("assistant"));
+        let list_b_after = router
+            .dispatch("memory_workbench_list", json!({ "request": list_b_after_req }), events.clone())
+            .await;
+        assert_eq!(list_b_after.result.as_ref().unwrap()["entries"].as_array().unwrap().len(), 0);
+
+        let mut list_a_after_req = target_a.as_object().unwrap().clone();
+        list_a_after_req.insert("scope".into(), json!("assistant"));
+        let list_a_after = router
+            .dispatch("memory_workbench_list", json!({ "request": list_a_after_req }), events)
+            .await;
+        assert_eq!(list_a_after.result.as_ref().unwrap()["entries"].as_array().unwrap().len(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn durable_items_full_lifecycle_events_links_and_close_variants() {
         let (dir, _store, router, events) = setup_router("items");
         let mut rx = events.subscribe();

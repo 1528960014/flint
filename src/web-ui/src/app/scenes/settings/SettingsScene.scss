@@ -58,20 +58,20 @@
     color: var(--openbitfun-color-content-secondary);
   }
 
-  // ── 1. Page-level header hierarchy ─────────────────────────
+  // ── 1. Page-level header hierarchy (<= 68px compact header) ──
 
   .openbitfun-config-page-layout {
-    --config-page-section-gap: 28px;
+    --config-page-section-gap: 20px;
   }
 
   .openbitfun-config-page-header {
-    padding-block-start: var(--openbitfun-space-6);
-    margin-bottom: var(--openbitfun-space-6);
+    padding-block-start: var(--openbitfun-space-4);
+    margin-bottom: var(--openbitfun-space-4);
   }
 
   .openbitfun-config-page-header__inner {
-    padding-block-end: var(--openbitfun-space-4);
-    border-block-end: 1px solid var(--flint-hairline);
+    padding-block-end: var(--openbitfun-space-3);
+    border-block-end: var(--settings-hairline) solid var(--flint-hairline);
   }
 
   [data-openbitfun-component='page-header'] {
@@ -98,7 +98,7 @@
   // ── 2. Section-level header vs. row-level label hierarchy ──
 
   .openbitfun-config-page-section {
-    gap: var(--openbitfun-space-2);
+    gap: 6px;
   }
 
   .openbitfun-config-page-section > [data-openbitfun-part='header'] {
@@ -106,22 +106,22 @@
   }
 
   .openbitfun-config-page-section__title {
-    font-size: var(--openbitfun-type-heading-card-font-size);
-    font-weight: var(--openbitfun-type-heading-card-font-weight);
-    color: var(--openbitfun-color-content-primary);
-    letter-spacing: var(--openbitfun-type-body-sm-letter-spacing);
-    line-height: var(--openbitfun-type-heading-card-line-height);
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    font-weight: 500;
+    color: var(--openbitfun-color-content-muted);
+    letter-spacing: var(--openbitfun-type-body-xs-letter-spacing);
+    line-height: var(--openbitfun-type-body-xs-line-height);
   }
 
   .openbitfun-config-page-section__description {
     margin-block-start: 2px;
-    color: var(--openbitfun-color-content-secondary);
+    color: var(--openbitfun-color-content-muted);
     font-size: var(--openbitfun-type-body-xs-font-size);
     font-weight: var(--openbitfun-type-body-xs-font-weight);
     line-height: var(--openbitfun-type-body-xs-line-height);
   }
 
-  // ── 3. Elevated card surfaces & inset hairline row dividers ──
+  // ── 3. Flat hairline card surfaces & inset row dividers (zero heavy shadow) ──
 
   .openbitfun-config-page-section {
     position: relative;
@@ -137,43 +137,39 @@
       content: '';
       position: absolute;
       inset: -6px -8px;
-      border-radius: var(--openbitfun-radius-lg);
+      border-radius: var(--openbitfun-radius-md);
       pointer-events: none;
     }
   }
 
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
     border: var(--settings-hairline) solid var(--flint-hairline);
-    border-radius: var(--openbitfun-radius-lg);
-    box-shadow:
-      0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 3%, transparent),
-      0 1px 1px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 9%, transparent),
-      0 2px 6px -2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 4.5%, transparent),
-      var(--flint-specular-subtle);
-    transition:
-      border-color var(--flint-dur-mid) var(--flint-ease-snappy),
-      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-field-group-background);
+    box-shadow: none;
+    transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover,
     &:focus-within {
       border-color: var(--flint-hairline-elevated);
-      box-shadow:
-        0 0 0 var(--settings-hairline) color-mix(in srgb, var(--openbitfun-color-content-on-light) 4%, transparent),
-        0 1px 2px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent),
-        0 4px 12px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 6%, transparent),
-        var(--flint-specular-top);
+      box-shadow: none;
     }
   }
 
   .openbitfun-config-page-row {
-    min-height: 54px;
-    padding: 13px var(--openbitfun-space-5);
+    min-height: 42px;
+    padding: 9px 16px;
     align-items: center;
     transition: background-color 140ms var(--flint-ease-snappy);
 
     &:focus-within {
       background: color-mix(in srgb, var(--openbitfun-color-content-primary) 2.5%, transparent);
     }
+  }
+
+  .openbitfun-config-page-row--compact {
+    min-height: 38px;
+    padding: 7px 16px;
   }
 
   .openbitfun-config-page-row + .openbitfun-config-page-row {
@@ -184,7 +180,7 @@
       content: '';
       position: absolute;
       inset-block-start: 0;
-      inset-inline: var(--openbitfun-space-5);
+      inset-inline: 16px;
       height: var(--settings-hairline);
       background: var(--flint-hairline);
       pointer-events: none;
@@ -193,14 +189,14 @@
 
   .openbitfun-config-page-row__label {
     font-size: var(--openbitfun-type-body-md-font-size);
-    font-weight: var(--openbitfun-type-body-md-font-weight);
+    font-weight: 500;
     color: var(--openbitfun-color-content-primary);
     letter-spacing: var(--openbitfun-type-body-md-letter-spacing);
     line-height: var(--openbitfun-type-body-md-line-height);
   }
 
   .openbitfun-config-page-row__description {
-    margin-block-start: 4px;
+    margin-block-start: 2px;
     font-size: var(--openbitfun-type-body-xs-font-size);
     font-weight: var(--openbitfun-type-body-xs-font-weight);
     color: var(--openbitfun-color-content-secondary);
@@ -436,34 +432,61 @@
     }
   }
 
-  // ── 8. Disclosure ("高级") elevated collapsible surface ────
+  // ── 8. Disclosure ("高级") flat single-frame collapsible surface (no double borders) ────
 
   [data-openbitfun-component='disclosure'] {
+    border: var(--settings-hairline) solid var(--flint-hairline);
+    border-radius: var(--openbitfun-radius-md);
+    background: var(--openbitfun-color-field-group-background);
+    overflow: hidden;
+
     > [data-openbitfun-part='header'] {
-      border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 86%, transparent);
-      border-radius: var(--openbitfun-radius-base);
-      background: color-mix(in srgb, var(--openbitfun-color-field-group-background) 85%, transparent);
-      transition:
-        background-color 150ms var(--flint-ease-snappy),
-        border-color 150ms var(--flint-ease-snappy),
-        transform 120ms var(--flint-ease-snappy);
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      transition: background-color 140ms var(--flint-ease-snappy);
 
       &:hover {
-        border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 82%, transparent);
-      }
-
-      &:has(> [data-openbitfun-part='trigger']:active) {
-        transform: scale(0.992);
+        background: var(--openbitfun-component-config-page-row-hover-background);
       }
 
       &:has(> [data-openbitfun-part='trigger']:focus-visible) {
         outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
-        outline-offset: var(--openbitfun-focus-offset);
+        outline-offset: calc(-1 * var(--openbitfun-focus-width));
       }
+    }
+
+    &[data-open='true'] > [data-openbitfun-part='content'] {
+      border-top: var(--settings-hairline) solid var(--flint-hairline);
+    }
+
+    > [data-openbitfun-part='content'] > [data-openbitfun-part='content-inner'] {
+      padding-inline: 0;
+      padding-block: 0;
+    }
+
+    .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush),
+    .openbitfun-antigravity-accounts__card {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
     }
 
     [data-openbitfun-part='indicator'] {
       transition: transform 200ms var(--flint-ease-arc);
+    }
+  }
+
+  // Nested disclosures inside an already framed section body sit flush without a second outer frame.
+  .openbitfun-config-page-section__body [data-openbitfun-component='disclosure'] {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    border-top: var(--settings-hairline) solid var(--flint-hairline);
+
+    &[data-open='true'] > [data-openbitfun-part='content'] {
+      border-top: var(--settings-hairline) solid var(--flint-hairline);
     }
   }
 
@@ -493,21 +516,31 @@
   }
 }
 
-// ── Dark theme calibration for cards & elevated surfaces ─────
+// ── Dark theme calibration for flat hairline surfaces ────────
 
 :root[data-openbitfun-appearance-mode='dark'] .openbitfun-settings-scene,
 [data-color-scheme='dark'] .openbitfun-settings-scene {
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
-    border-color: color-mix(in srgb, var(--openbitfun-color-border-default) 76%, transparent);
-    box-shadow:
-      0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 32%, transparent),
-      0 8px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 28%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 7.5%, transparent);
+    border-color: var(--flint-hairline);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 78%, transparent);
+    box-shadow: none;
 
     &:hover,
     &:focus-within {
-      border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 16%, var(--openbitfun-color-border-subtle));
+      border-color: var(--flint-hairline-elevated);
+      box-shadow: none;
     }
+  }
+
+  [data-openbitfun-component='disclosure'] {
+    border-color: var(--flint-hairline);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 78%, transparent);
+  }
+
+  .openbitfun-config-page-section__body [data-openbitfun-component='disclosure'] {
+    border-color: transparent;
+    border-top-color: var(--flint-hairline);
+    background: transparent;
   }
 
   [data-openbitfun-component='button'][data-openbitfun-variant='outline']:not(:disabled) {

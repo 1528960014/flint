@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@openbitfun/ui';
 import React, { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { ConfigLoadingState, ConfigRetryState } from '@/infrastructure/config/components/common';
+import { ConfigPageSearchProvider } from '@/infrastructure/config/components/common/configPageSearch';
 import { SettingsPage } from './pages/shared/SettingsPage';
 import { useSettingsScrollRestoration } from './useSettingsScrollRestoration';
 import { useTranslation } from 'react-i18next';
@@ -39,6 +40,9 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
   const activeViewId = useSettingsStore((state) => state.activeViewId);
   const activeSectionId = useSettingsStore((state) => state.activeSectionId);
   const navigationRequestId = useSettingsStore((state) => state.navigationRequestId);
+  const searchQuery = useSettingsStore((state) => state.searchQuery);
+  const locateQuery = useSettingsStore((state) => state.locateQuery);
+  const clearSearchAndLocate = useSettingsStore((state) => state.clearSearchAndLocate);
   const { pendingNavigation } = useSettingsDraftSnapshot();
   const scope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -62,6 +66,8 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
   useSettingsScrollRestoration(contentRef, activePageId, scope.epoch, ready, activeSectionId, navigationRequestId, activeViewId);
   const manifest = getSettingsPageManifest(activePageId);
   const Content = manifest.resolvedComponent ?? manifest.component;
+  const effectiveSearchQuery = searchQuery.trim() ? searchQuery : locateQuery;
+  const effectiveSearchMode = searchQuery.trim() ? 'filter' : 'highlight';
 
   return (
     <div
@@ -74,6 +80,11 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
       data-openbitfun-page={activePageId}
     >
       <div ref={contentRef} className="openbitfun-settings-scene__content-wrapper">
+        <ConfigPageSearchProvider
+          query={effectiveSearchQuery}
+          mode={effectiveSearchMode}
+          onClear={clearSearchAndLocate}
+        >
         <div
           key={`${scope.epoch}:${activePageId}`}
           data-testid="settings-scene-content"
@@ -100,6 +111,7 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true }) => {
             </Suspense>
           ) : <SettingsSceneLoading pageId={activePageId} />}
         </div>
+        </ConfigPageSearchProvider>
       </div>
       <ConfirmDialog
         open={pendingNavigation !== null}

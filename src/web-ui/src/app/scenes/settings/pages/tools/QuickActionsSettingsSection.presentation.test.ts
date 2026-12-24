@@ -11,7 +11,7 @@ describe('QuickActionsConfig draft lifecycle', () => {
   it('delegates editor save, discard, and unload protection to the shared Settings owner', () => {
     expect(source).toContain('useSettingsDraft({');
     expect(source).toContain("id: 'quick-action-editor'");
-    expect(source).toContain("pageId: 'tools.automation'");
+    expect(source).toContain("pageId: 'ai.execution'");
     expect(source).not.toContain("viewId: 'quick-actions'");
     expect(source).toContain("requestSettingsDraftExit(['quick-action-editor'], onClose)");
     expect(source).toContain('onSubmit: (label: string, prompt: string) => Promise<boolean>');

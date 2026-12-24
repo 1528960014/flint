@@ -474,5 +474,8 @@
   },
   "executionAdvanced": {
     "summary": "Advanced engine settings, tool protocols, and review capacity"
+  },
+  "externalControl": {
+    "disclosureSummary": "Advanced: Local External Control HTTP API & Tokens"
   }
 }

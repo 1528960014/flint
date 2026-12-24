@@ -12,6 +12,7 @@ import { CHECKLIST_MODULE_ID, moduleRegistry, pluginSceneId, type FlintPluginMod
 import { useFlintModules } from '@/app/scenes/useFlintModules';
 import { installLocalPlugin, localPluginCatalogReadable } from '@/app/scenes/extensions/localPlugins';
 import PluginPanel from '@/app/scenes/extensions/PluginPanel';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 import './ModulesPanelsSettingsPage.scss';
 
@@ -20,9 +21,10 @@ function DrawerPluginPanel({ plugin }: { plugin: Readonly<FlintPluginModule> }) 
   return <PluginPanel plugin={plugin} storage={storage} />;
 }
 
-export default function ModulesPanelsSettingsPage() {
+export function ModulesPanelsSection() {
   const { t } = useI18n('common');
   const { t: tSettings } = useTranslation('settings');
+  const modulesAnchor = useSettingsSectionAnchor('modules');
   const notification = useNotification();
   const modules = useFlintModules();
   const [drawer, setDrawer] = useState<string>();
@@ -45,8 +47,9 @@ export default function ModulesPanelsSettingsPage() {
   };
 
   return (
-    <SettingsPage pageId="tools.modules">
+    <>
       <div
+        id={modulesAnchor}
         className="flint-modules-settings"
         data-openbitfun-component="modules-panels-settings"
         data-openbitfun-part="root"
@@ -188,6 +191,14 @@ export default function ModulesPanelsSettingsPage() {
           </DialogBody>
         </Sheet>
       )}
+    </>
+  );
+}
+
+export default function ModulesPanelsSettingsPage() {
+  return (
+    <SettingsPage pageId="tools.mcp">
+      <ModulesPanelsSection />
     </SettingsPage>
   );
 }

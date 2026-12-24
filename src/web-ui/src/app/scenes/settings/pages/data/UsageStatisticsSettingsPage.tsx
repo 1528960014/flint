@@ -39,6 +39,7 @@ import {
 } from '@openbitfun/ui';
 import { BarChart3 } from 'lucide-react';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 type DistributionKind = 'model' | 'group' | 'endpoint';
 
@@ -383,9 +384,10 @@ function UsageDetails({ stats, timeZone }: { stats: UsageStatistics; timeZone: s
 
 const usageSnapshot = createSettingsReadCache<UsageStatistics>();
 
-const UsageStatisticsSettingsPage: React.FC = () => {
+const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t, resolvedTimeZone: timeZone, formatNumber } = useI18n('settings/usage');
   const { t: tSettings } = useI18n('settings');
+  const usageAnchor = useSettingsSectionAnchor('usage');
   const [timeRange, setTimeRange] = useState<UsageTimeRange>('thisMonth');
   const [initialStats] = useState(() => usageSnapshot.peek(JSON.stringify(['thisMonth', timeZone])) ?? null);
   const [stats, setStats] = useState<UsageStatistics | null>(initialStats);
@@ -445,33 +447,25 @@ const UsageStatisticsSettingsPage: React.FC = () => {
   const visibleStats = statsRange === timeRange ? stats : null;
   const empty = visibleStats !== null && visibleStats.totalRequests === 0;
 
-  return (
-    <ConfigPageLayout
-      className="openbitfun-usage-stats"
-      data-openbitfun-component="usage-statistics-config"
-      data-openbitfun-part="root"
-    >
-      <ConfigPageHeader
-        title={t('title')}
-        subtitle={tSettings('navigation.pages.usage.description', { defaultValue: '' }) || undefined}
-        extra={(
-          <ConfigRefreshButton
-            tooltip={t('refresh')}
-            onClick={() => { void load(true); setActivityRefreshKey(key => key + 1); }}
-            loading={refreshing}
-            disabled={loading}
-          />
-        )}
-      />
-      <ConfigPageContent>
-        <ConfigPageSectionStack>
-          {(hasLoadedRef.current || loading) && <UsageActivityHeatmap refreshKey={activityRefreshKey} />}
+  const refreshButton = (
+    <ConfigRefreshButton
+      tooltip={t('refresh')}
+      onClick={() => { void load(true); setActivityRefreshKey(key => key + 1); }}
+      loading={refreshing}
+      disabled={loading}
+    />
+  );
 
-          <ConfigPageSection
-            title={t('overview.title')}
-            data-openbitfun-component="usage-statistics-config"
-            data-openbitfun-part="overview"
-          >
+  const stack = (
+    <ConfigPageSectionStack id={embedded ? usageAnchor : undefined}>
+      {(hasLoadedRef.current || loading) && <UsageActivityHeatmap refreshKey={activityRefreshKey} />}
+
+      <ConfigPageSection
+        title={t('overview.title')}
+        extra={embedded ? refreshButton : undefined}
+        data-openbitfun-component="usage-statistics-config"
+        data-openbitfun-part="overview"
+      >
             <ConfigPageRow label={t('timeRange.label')} align="center">
               <Select
                 size="sm"
@@ -524,9 +518,38 @@ const UsageStatisticsSettingsPage: React.FC = () => {
             </>
           )}
         </ConfigPageSectionStack>
-      </ConfigPageContent>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        className="openbitfun-usage-stats"
+        data-openbitfun-component="usage-statistics-config"
+        data-openbitfun-part="root"
+      >
+        {stack}
+      </div>
+    );
+  }
+
+  return (
+    <ConfigPageLayout
+      className="openbitfun-usage-stats"
+      data-openbitfun-component="usage-statistics-config"
+      data-openbitfun-part="root"
+    >
+      <ConfigPageHeader
+        title={t('title')}
+        subtitle={tSettings('navigation.pages.usage.description', { defaultValue: '' }) || undefined}
+        extra={refreshButton}
+      />
+      <ConfigPageContent>{stack}</ConfigPageContent>
     </ConfigPageLayout>
   );
 };
+
+export const UsageStatisticsSection: React.FC = () => <UsageStatisticsView embedded />;
+
+const UsageStatisticsSettingsPage: React.FC = () => <UsageStatisticsView />;
 
 export default UsageStatisticsSettingsPage;

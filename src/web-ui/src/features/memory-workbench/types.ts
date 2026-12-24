@@ -86,12 +86,20 @@ export interface MemoryCloudEmbeddingTestResult {
   dimensions?: number;
 }
 
-export interface MemoryListOptions {
+export interface MemoryTargetContext {
+  workspaceId?: string;
+  workspacePath?: string;
+  assistantId?: string;
+  assistantRoot?: string;
+  isAssistantWorkspace?: boolean;
+}
+
+export interface MemoryListOptions extends MemoryTargetContext {
   scope?: MemoryScopeId | 'all';
   includeSuperseded?: boolean;
 }
 
-export interface MemorySearchOptions {
+export interface MemorySearchOptions extends MemoryTargetContext {
   query: string;
   scope?: MemoryScopeId;
   limit?: number;
@@ -105,7 +113,7 @@ export interface MemorySearchHit {
   matchedBy: 'keyword' | 'semantic' | 'hybrid';
 }
 
-export interface MemoryRememberInput {
+export interface MemoryRememberInput extends MemoryTargetContext {
   scope: MemoryScopeId;
   text: string;
   title?: string;

@@ -62,7 +62,7 @@ describe('global product actions', () => {
 
   it('keeps the old action ID out of search but resolves legacy callers to the real import row', async () => {
     await activateProductAction('surface.ecosystemCompatibility.open');
-    expect(mocks.openDestination).toHaveBeenCalledWith({ pageId: 'data.backup', sectionId: 'external-import' });
+    expect(mocks.openDestination).toHaveBeenCalledWith({ pageId: 'data.storage', sectionId: 'external-import' });
     expect(mocks.openScene).toHaveBeenCalledWith('settings');
     expect(PRODUCT_ACTION_CATALOG.map(item => item.id)).not.toContain('surface.ecosystemCompatibility.open');
   });

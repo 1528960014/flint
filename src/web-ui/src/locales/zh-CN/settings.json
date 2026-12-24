@@ -2,7 +2,10 @@
   "navigation": {
     "search": {
       "placeholder": "搜索设置…",
-      "empty": "没有匹配的设置"
+      "empty": "没有匹配的设置",
+      "pageMatches": "已定位「{{query}}」· 当前页命中 {{count}} 项",
+      "pageNoMatches": "当前页未命中「{{query}}」，可在左侧选择其他匹配页面",
+      "clearFilter": "清除筛选"
     },
     "categories": {
       "application": "应用与环境",
@@ -13,8 +16,8 @@
     },
     "pages": {
       "general": {
-        "label": "通用",
-        "description": "调整界面语言、启动、更新、休眠、窗口与通知行为"
+        "label": "通用与网络",
+        "description": "调整界面语言、启动、更新、通知与网络代理"
       },
       "appearance": {
         "label": "外观",
@@ -45,20 +48,20 @@
         "description": "配置图像生成、语音输入（STT）与实时语音通话"
       },
       "session": {
-        "label": "会话",
-        "description": "设置新会话默认模式、自动标题、提示词建议与侧问"
+        "label": "会话与多媒体",
+        "description": "配置新会话默认模式、压缩、侧问、语音输入与图像生成"
       },
       "memory": {
         "label": "记忆",
         "description": "管理长期记忆、统一向量检索配置与记忆工作台"
       },
       "execution": {
-        "label": "编排与执行",
-        "description": "配置 Chief 总控编排、子智能体并发与执行预算护栏"
+        "label": "执行与权限",
+        "description": "管理审批权限策略、Chief 编排、预算护栏、快捷动作与 Hooks"
       },
       "browserDesktopControl": {
-        "label": "浏览器与桌面控制",
-        "description": "设置链接打开方式与桌面操控授权，引擎运维收进高级"
+        "label": "设备与远控",
+        "description": "配置浏览器与桌面操控授权、SSH 远程主机、移动伴侣与微信连接"
       },
       "automation": {
         "label": "自动化",
@@ -69,11 +72,11 @@
         "description": "选择智能体联网查找资料时使用的搜索服务"
       },
       "mcp": {
-        "label": "MCP",
-        "description": "连接 MCP 服务，为智能体提供外部工具与数据源"
+        "label": "工具与扩展",
+        "description": "连接 MCP 服务、配置网页搜索引擎、可选模块与 Skill 市场"
       },
       "acp": {
-        "label": "外部智能体 (ACP)",
+        "label": "外部智能体",
         "description": "接入本机或 SSH 外部智能体，并管理 Antigravity 账号池"
       },
       "modules": {
@@ -93,8 +96,8 @@
         "description": "查看、恢复或永久删除已归档的会话"
       },
       "diagnostics": {
-        "label": "日志与诊断",
-        "description": "调整日志记录、高级报文追踪，导出故障排查信息"
+        "label": "用量与诊断",
+        "description": "查看模型调用统计、Token 用量，调整日志记录与报文诊断"
       },
       "input": {
         "label": "输入与快捷键",
@@ -109,16 +112,16 @@
         "description": "设置新会话默认审批模式与全局工具权限规则"
       },
       "workspaceGit": {
-        "label": "工作区与 Git",
-        "description": "配置文件排除与编码、搜索、Git 提交署名与 Worktree 隔离"
+        "label": "开发与工作区",
+        "description": "配置编辑器、终端、工作区搜索、Git 提交署名与 Worktree 隔离"
       },
       "externalImport": {
         "label": "外部导入",
         "description": "导入并管理其他 AI 应用中的内容"
       },
       "storage": {
-        "label": "存储空间",
-        "description": "查看本机数据目录与存储占用并清理文件快照"
+        "label": "数据与存储",
+        "description": "管理数据目录、快照清理、配置备份导入重置与已归档会话"
       }
     },
     "views": {
@@ -129,23 +132,38 @@
     },
     "sections": {
       "updates": "应用更新",
+      "proxy": "网络代理",
       "text-selection": "文本选择",
       "message-sending": "消息发送",
       "shortcuts": "快捷键",
       "session": "会话默认行为",
+      "voice-input": "语音输入",
       "memory": "记忆",
       "memoryWorkbench": "记忆工作台",
+      "permissions": "权限与安全",
       "chief": "总控编排 (Chief)",
+      "automation": "定时任务与自动化",
+      "editor": "编辑器",
+      "terminal": "终端",
       "workspace-search": "工作区搜索",
       "worktrees": "Worktrees",
       "git": "Git 提交",
+      "mcp": "MCP 服务",
+      "web-search": "网页搜索",
+      "modules": "模块与插件",
+      "desktop-control": "浏览器与电脑控制",
+      "remote-devices": "远程设备与 SSH",
       "quick-actions": "快捷动作",
       "hooks": "事件 Hooks",
       "desktop-cards": "小卡片",
       "sidebar-navigation": "左侧导航栏",
       "btw": "侧问",
+      "storage": "存储与快照清理",
       "backup": "配置备份与重置",
-      "external-import": "从其他 AI 应用导入"
+      "external-import": "从其他 AI 应用导入",
+      "archived": "已归档会话",
+      "usage": "调用统计",
+      "diagnostics": "日志与诊断"
     }
   },
   "changeGuard": {

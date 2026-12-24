@@ -157,15 +157,16 @@ export async function syncChiefWorkspaceWithConfig(
     }
   }
   if (updates.harnessType !== undefined || updates.harnessModelId !== undefined) {
-    void import('@/flow_chat/store/FlowChatStore')
-      .then(({ FlowChatStore }) => {
-        FlowChatStore.getInstance().syncAssistantHarness(
-          current.id,
-          current.harnessType?.trim() || 'builtin',
-          current.harnessModelId?.trim() || '',
-        );
-      })
-      .catch(() => {});
+    try {
+      const { FlowChatStore } = await import('@/flow_chat/store/FlowChatStore');
+      FlowChatStore.getInstance().syncAssistantHarness(
+        current.id,
+        current.harnessType?.trim() || 'builtin',
+        current.harnessModelId?.trim() || '',
+      );
+    } catch {
+      // Non-fatal in minimal test environments where FlowChatStore is absent.
+    }
   }
   return current;
 }

@@ -70,7 +70,15 @@
     "tabSizeDesc": "Character columns per tab stop; also sets the indentation width when using spaces",
     "detectIndentation": "Detect Indentation",
     "detectIndentationDesc": "Use the file’s indentation when opening it; otherwise use the defaults above. Turn off to always use your defaults. The status bar changes only the current file.",
-    "detectIndentationUnsupported": "This host does not support saving indentation detection settings. Upgrade the host to enable this option."
+    "detectIndentationUnsupported": "This host does not support saving indentation detection settings. Upgrade the host to enable this option.",
+    "autoSave": "Auto Save",
+    "autoSaveDesc": "Automatically write modified files back to disk",
+    "autoSaveOptions": {
+      "off": "Off",
+      "afterDelay": "After delay",
+      "onFocusChange": "On focus change",
+      "onWindowChange": "On window change"
+    }
   },
   "display": {
     "minimap": "Show Minimap",
@@ -106,7 +114,8 @@
     "formatOnSave": "Format on Save",
     "formatOnPaste": "Format on Paste",
     "trimAutoWhitespace": "Trim automatically inserted whitespace",
-    "trimAutoWhitespaceDesc": "Remove trailing whitespace left by automatic indentation and similar editor actions"
+    "trimAutoWhitespaceDesc": "Remove trailing whitespace left by automatic indentation and similar editor actions",
+    "disclosureSummary": "Advanced display and Monaco options"
   },
   "messages": {
     "loading": "Loading...",

@@ -49,13 +49,17 @@ describe('Settings visual hierarchy, tokens, and micro-motion contract', () => {
     expect(navSource).toContain('transform: scale(0.982);');
   });
 
-  it('provides right-pane card elevation, inset row dividers, and full control micro-motion', () => {
+  it('provides right-pane flat hairline cards, compact row density, inset dividers, and full control micro-motion', () => {
     const sceneSource = readText(sceneScssPath);
 
     expect(sceneSource).toContain('@keyframes openbitfun-settings-page-enter');
+    expect(sceneSource).toContain('--config-page-section-gap: 20px;');
     expect(sceneSource).toContain('.openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush)');
+    expect(sceneSource).toContain('box-shadow: none;');
+    expect(sceneSource).toContain('min-height: 42px;');
+    expect(sceneSource).toContain('padding: 9px 16px;');
     expect(sceneSource).toContain('.openbitfun-config-page-row + .openbitfun-config-page-row');
-    expect(sceneSource).toContain('inset-inline: var(--openbitfun-space-5);');
+    expect(sceneSource).toContain('inset-inline: 16px;');
     // Switch spring slide & pill stretch
     expect(sceneSource).toContain("inline-size: calc(var(--openbitfun-control-switch-thumb-size) + 4px);");
     // Button tactile keycap press

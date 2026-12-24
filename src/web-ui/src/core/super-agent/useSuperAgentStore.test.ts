@@ -387,4 +387,80 @@ describe('Chief command receipts', () => {
     expect(invoke).toHaveBeenCalledWith('flint_super_agent_dismiss_alert', { request: { alertId: 'alert', snoozeSecs: 900 } });
     expect(store.getState()).toMatchObject({ busyAction: null, error: 'Worker disconnected' });
   });
+
+  it('serializes rapid Chief config updates and prevents stale responses from overwriting the latest state (P1-06)', async () => {
+    const overview = await superAgentApi.overview();
+    store.setState({ overview });
+    let latestChiefConfig = overview.chiefConfig;
+    vi.spyOn(superAgentApi, 'overview').mockImplementation(async () => ({
+      ...overview,
+      chiefConfig: latestChiefConfig,
+    }));
+    const first = Promise.withResolvers<typeof overview.chiefConfig>();
+    const second = Promise.withResolvers<typeof overview.chiefConfig>();
+    const order: string[] = [];
+    const updateSpy = vi.spyOn(superAgentApi, 'updateChiefConfig')
+      .mockImplementationOnce((patch) => {
+        order.push(`first:${patch.maxConcurrentWriteWorkers}`);
+        return first.promise;
+      })
+      .mockImplementationOnce((patch) => {
+        order.push(`second:${patch.maxRetryRounds}`);
+        return second.promise;
+      });
+
+    const p1 = store.getState().updateChiefConfig({ maxConcurrentWriteWorkers: 16 });
+    const p2 = store.getState().updateChiefConfig({ maxRetryRounds: 0 });
+
+    // 第二次提交必须等待第一次落盘完成后才发起，期间 busyAction 保持 'chiefConfig'
+    expect(order).toEqual(['first:16']);
+    expect(store.getState().busyAction).toBe('chiefConfig');
+
+    latestChiefConfig = { ...overview.chiefConfig, maxConcurrentWriteWorkers: 16, maxRetryRounds: 2 };
+    first.resolve(latestChiefConfig);
+    await p1;
+    await Promise.resolve();
+    // 第一次返回时仍有后续更新在途，不得过早覆盖或清空 busyAction
+    expect(order).toEqual(['first:16', 'second:0']);
+    expect(store.getState().busyAction).toBe('chiefConfig');
+
+    latestChiefConfig = { ...overview.chiefConfig, maxConcurrentWriteWorkers: 16, maxRetryRounds: 0 };
+    second.resolve(latestChiefConfig);
+    await p2;
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+    expect(store.getState().busyAction).toBeNull();
+    expect(store.getState().overview?.chiefConfig).toMatchObject({
+      maxConcurrentWriteWorkers: 16,
+      maxRetryRounds: 0,
+    });
+  });
+
+  it('tracks concurrent patrol and chiefConfig busy actions independently without premature unlock (P2-02)', async () => {
+    const overview = await superAgentApi.overview();
+    store.setState({ overview });
+    vi.spyOn(superAgentApi, 'overview').mockResolvedValue(overview);
+    const pendingChief = Promise.withResolvers<typeof overview.chiefConfig>();
+    const pendingPatrol = Promise.withResolvers<{ surfacedAlerts: [] }>();
+    vi.spyOn(superAgentApi, 'updateChiefConfig').mockReturnValueOnce(pendingChief.promise);
+    vi.spyOn(superAgentApi, 'runPatrol').mockReturnValueOnce(pendingPatrol.promise as never);
+
+    const chiefPromise = store.getState().updateChiefConfig({ maxConcurrentWriteWorkers: 8 });
+    const patrolPromise = store.getState().runPatrol();
+
+    expect(store.getState().isActionBusy('chiefConfig')).toBe(true);
+    expect(store.getState().isActionBusy('patrol')).toBe(true);
+
+    // 巡检先结束，绝不可提前清掉仍在途的 chiefConfig 忙态
+    pendingPatrol.resolve({ surfacedAlerts: [] });
+    await patrolPromise;
+    expect(store.getState().isActionBusy('patrol')).toBe(false);
+    expect(store.getState().isActionBusy('chiefConfig')).toBe(true);
+    expect(store.getState().busyAction).toBe('chiefConfig');
+
+    // 等 chiefConfig 也结束后才彻底清空
+    pendingChief.resolve({ ...overview.chiefConfig, maxConcurrentWriteWorkers: 8 });
+    await chiefPromise;
+    expect(store.getState().isActionBusy('chiefConfig')).toBe(false);
+    expect(store.getState().busyAction).toBeNull();
+  });
 });

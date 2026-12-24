@@ -80,19 +80,16 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
   const [loadError, setLoadError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const pendingScope = useMemoryWorkbenchNavigationStore(state => state.pendingScope);
+  const pendingTarget = useMemoryWorkbenchNavigationStore(state => state.pendingTarget);
   const consumePendingScope = useMemoryWorkbenchNavigationStore(state => state.consumeScope);
+  const consumePendingTarget = useMemoryWorkbenchNavigationStore(state => state.consumeTarget);
   const [activeScope, setActiveScope] = useState<MemoryScopeId>(() => {
     const requested = useMemoryWorkbenchNavigationStore.getState().consumeScope();
     return requested ?? 'global';
   });
-
-  useEffect(() => {
-    if (!pendingScope) return;
-    const requested = consumePendingScope();
-    if (requested) {
-      setActiveScope(requested);
-    }
-  }, [pendingScope, consumePendingScope]);
+  const [targetContext, setTargetContext] = useState(() => {
+    return useMemoryWorkbenchNavigationStore.getState().consumeTarget();
+  });
   const [query, setQuery] = useState('');
   const [durability, setDurability] = useState<MemoryDurabilityFilter>('all');
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
@@ -115,9 +112,27 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
   const [searchRevision, refreshSearch] = useState(0);
   const [searchResult, setSearchResult] = useState<{ key: string; hits: MemorySearchHit[]; error?: string }>();
 
+  useEffect(() => {
+    if (!pendingScope && !pendingTarget) return;
+    const requested = consumePendingScope();
+    const requestedTarget = consumePendingTarget();
+    if (requested) {
+      setActiveScope(requested);
+    }
+    if (requestedTarget !== null) {
+      setTargetContext(requestedTarget);
+      setDiff(null);
+      setDiffError('');
+      setDiffNotice('');
+    }
+  }, [pendingScope, pendingTarget, consumePendingScope, consumePendingTarget]);
+
   const loadSnapshot = useCallback(async () => {
     try {
-      const next = await activeApi.listMemories({ includeSuperseded: true });
+      const next = await activeApi.listMemories({
+        includeSuperseded: true,
+        ...(targetContext ?? {}),
+      });
       setSnapshot({
         entries: next.entries,
         scopes: next.scopes,
@@ -134,13 +149,16 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
       setLoadState('failed');
       setLoadError(errorMessage(error));
     }
-  }, [activeApi]);
+  }, [activeApi, targetContext]);
 
   useEffect(() => {
     let cancelled = false;
     setLoadState('loading');
     activeApi
-      .listMemories({ includeSuperseded: true })
+      .listMemories({
+        includeSuperseded: true,
+        ...(targetContext ?? {}),
+      })
       .then(next => {
         if (cancelled) {
           return;
@@ -168,10 +186,10 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [activeApi]);
+  }, [activeApi, targetContext]);
 
   const searchQuery = query.trim();
-  const searchKey = JSON.stringify([searchQuery, activeScope, durability, includeSuperseded, searchRevision]);
+  const searchKey = JSON.stringify([searchQuery, activeScope, durability, includeSuperseded, searchRevision, targetContext]);
   const currentSearch = searchResult?.key === searchKey ? searchResult : undefined;
 
   useEffect(() => {
@@ -183,6 +201,7 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
         scope: activeScope,
         durability: durability === 'all' ? undefined : durability,
         includeSuperseded,
+        ...(targetContext ?? {}),
       }).then(hits => {
         if (!cancelled) setSearchResult({ key: searchKey, hits });
       }).catch((error: unknown) => {
@@ -199,7 +218,7 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeApi, activeScope, durability, includeSuperseded, loadState, searchKey, searchQuery, t]);
+  }, [activeApi, activeScope, durability, includeSuperseded, loadState, searchKey, searchQuery, t, targetContext]);
 
   const visibleEntries = useMemo(
     () => searchQuery
@@ -262,7 +281,9 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setDiffLoading(true);
     setDiffError('');
     try {
-      const next = await activeApi.getConsolidationDiff();
+      const next = targetContext
+        ? await activeApi.getConsolidationDiff(targetContext)
+        : await activeApi.getConsolidationDiff();
       setDiff(next);
     } catch (error) {
       if (error instanceof MemoryWorkbenchUnavailableError) {
@@ -273,7 +294,7 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     } finally {
       setDiffLoading(false);
     }
-  }, [activeApi, t]);
+  }, [activeApi, t, targetContext]);
 
   const handleWrite = async (kind: 'remember' | 'consolidate') => {
     setSubmitting(kind);
@@ -281,13 +302,20 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setActionNotice('');
     try {
       if (kind === 'remember') {
-        await activeApi.rememberMemory({ scope: activeScope, title: newTitle.trim() || undefined, text: newText.trim() });
+        await activeApi.rememberMemory({
+          scope: activeScope,
+          title: newTitle.trim() || undefined,
+          text: newText.trim(),
+          ...(targetContext ?? {}),
+        });
         setAdding(false);
         setNewTitle('');
         setNewText('');
         setQuery('');
       } else {
-        const result = await activeApi.consolidateMemories(activeScope);
+        const result = targetContext
+          ? await activeApi.consolidateMemories(activeScope, targetContext)
+          : await activeApi.consolidateMemories(activeScope);
         setActionNotice(t(result.changed ? 'workbench.consolidate.changed' : 'workbench.consolidate.unchanged'));
         setDiff(null);
         if (diffOpen) await loadDiff();
@@ -310,7 +338,9 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setBusyId(entry.id);
     setActionError('');
     try {
-      const updated = await activeApi.updateMemory(entry.id, patch);
+      const updated = targetContext
+        ? await activeApi.updateMemory(entry.id, patch, targetContext)
+        : await activeApi.updateMemory(entry.id, patch);
       setSnapshot(current => ({
         ...current,
         entries: current.entries.map(candidate =>
@@ -344,7 +374,11 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setBusyId(entry.id);
     setActionError('');
     try {
-      await activeApi.forgetMemory(entry.id);
+      if (targetContext) {
+        await activeApi.forgetMemory(entry.id, targetContext);
+      } else {
+        await activeApi.forgetMemory(entry.id);
+      }
       setSnapshot(current => ({
         ...current,
         entries: current.entries.filter(candidate => candidate.id !== entry.id),
@@ -396,7 +430,9 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setRollingBack(true);
     setDiffNotice('');
     try {
-      const result = await activeApi.rollbackConsolidation(diff.commitId);
+      const result = targetContext
+        ? await activeApi.rollbackConsolidation(diff.commitId, targetContext)
+        : await activeApi.rollbackConsolidation(diff.commitId);
       setDiffNotice(t('workbench.diff.rolledBack', { count: result.restoredFiles }));
       setDiff(null);
       await loadSnapshot();

@@ -39,13 +39,14 @@ describe('activateInteractiveCapability', () => {
     expect(mocks.openScene).toHaveBeenCalledWith('settings');
   });
 
-  it('routes terminal and editor items to their independent settings pages', async () => {
+  it('routes terminal and editor items to their consolidated workspace settings sections', async () => {
     await activateInteractiveCapability('setting.application.terminal', {
       itemId: 'default-shell',
     });
     expect(mocks.openDestination).toHaveBeenLastCalledWith({
       kind: 'settings',
-      pageId: 'development.terminal',
+      pageId: 'development.workspace',
+      sectionId: 'terminal',
     });
 
     await activateInteractiveCapability('setting.application.development', {
@@ -53,21 +54,22 @@ describe('activateInteractiveCapability', () => {
     });
     expect(mocks.openDestination).toHaveBeenLastCalledWith({
       kind: 'settings',
-      pageId: 'development.editor',
+      pageId: 'development.workspace',
+      sectionId: 'editor',
     });
   });
 
 
   it.each([
-    ['feature.computer-use', undefined, { pageId: 'tools.desktop-control' }],
+    ['feature.computer-use', undefined, { pageId: 'tools.desktop-control', sectionId: 'desktop-control' }],
     ['setting.application.input', 'auto-show-selection-toolbar', { pageId: 'application.input', sectionId: 'text-selection' }],
     ['setting.application.appearance', 'language', { pageId: 'application.general' }],
     ['setting.workspace.session', 'default-agent-harness', { pageId: 'ai.session', sectionId: 'session' }],
     ['setting.workspace.session', 'accelerated-search', { pageId: 'development.workspace', sectionId: 'workspace-search' }],
-    ['setting.tools.execution', 'permission-mode', { pageId: 'ai.permissions' }],
+    ['setting.tools.execution', 'permission-mode', { pageId: 'ai.execution', sectionId: 'permissions' }],
     ['setting.tools.execution', 'timeouts', { pageId: 'ai.execution' }],
-    ['setting.tools.execution', 'computer-use', { pageId: 'tools.desktop-control' }],
-    ['setting.tools.automation', 'hooks-enabled', { pageId: 'tools.automation', sectionId: 'hooks' }],
+    ['setting.tools.execution', 'computer-use', { pageId: 'tools.desktop-control', sectionId: 'desktop-control' }],
+    ['setting.tools.automation', 'hooks-enabled', { pageId: 'ai.execution', sectionId: 'hooks' }],
   ])('opens the reorganized destination for %s / %s using the stable host ID', async (capabilityId, itemId, destination) => {
     await activateInteractiveCapability(capabilityId, { itemId });
     expect(mocks.openDestination).toHaveBeenLastCalledWith({ kind: 'settings', ...destination });
@@ -88,7 +90,7 @@ describe('activateInteractiveCapability', () => {
 
   it('opens external import in Settings using its stable capability ID', async () => {
     await activateInteractiveCapability('feature.ecosystem-compatibility');
-    expect(mocks.openDestination).toHaveBeenCalledWith({ kind: 'settings', pageId: 'data.backup', sectionId: 'external-import' });
+    expect(mocks.openDestination).toHaveBeenCalledWith({ kind: 'settings', pageId: 'data.storage', sectionId: 'external-import' });
     expect(mocks.openScene).toHaveBeenCalledWith('settings');
   });
 

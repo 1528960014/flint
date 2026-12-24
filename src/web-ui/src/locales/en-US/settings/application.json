@@ -247,6 +247,24 @@
         "bottom": "Bottom panel"
       }
     },
+    "appearance": {
+      "fontFamilyLabel": "Terminal font",
+      "fontFamilyDescription": "Leave empty to follow the system monospace font",
+      "fontSizeLabel": "Terminal font size",
+      "cursorStyleLabel": "Cursor style",
+      "cursorStyleOptions": {
+        "block": "Block",
+        "bar": "Bar",
+        "underline": "Underline"
+      },
+      "cursorBlinkLabel": "Cursor blink"
+    },
+    "buffer": {
+      "disclosureSummary": "Advanced buffer settings",
+      "sectionTitle": "Scrollback buffer",
+      "scrollbackLabel": "Scrollback lines",
+      "scrollbackDescription": "Maximum number of output history lines kept in the terminal"
+    },
     "messages": {
       "loading": "Loading...",
       "loadFailed": "Failed to load configuration",

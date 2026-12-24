@@ -26,6 +26,8 @@ vi.mock('@/infrastructure/peer-device/peerDeviceContextState', () => ({ usePeerD
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: vi.fn() }));
 vi.mock('@/infrastructure/config/components/MCPServerConfigDialog', () => ({ MCPServerConfigDialog: () => null }));
 vi.mock('./SharedJsonConfigModal', () => ({ SharedJsonConfigModal: () => null }));
+vi.mock('./WebSearchSettingsPage', () => ({ WebSearchSettingsSection: () => null }));
+vi.mock('./ModulesPanelsSettingsPage', () => ({ ModulesPanelsSection: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const notification = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock('@/shared/notification-system', () => ({ useNotification: () => notification }));

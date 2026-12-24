@@ -4,6 +4,7 @@ import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import CompactionSection from './CompactionSection';
 import BtwSettingsSection from './BtwSettingsSection';
 import DefaultHarnessSection from './DefaultHarnessSection';
+import { MediaVoiceSection } from './MediaVoiceSettingsPage';
 import PromptSuggestionSection from './PromptSuggestionSection';
 import SessionTitleSection from './SessionTitleSection';
 
@@ -18,6 +19,7 @@ export default function SessionSettingsPage() {
         <PromptSuggestionSection />
       </ConfigPageSectionStack>
       <BtwSettingsSection />
+      <MediaVoiceSection />
     </SettingsPage>
   );
 }

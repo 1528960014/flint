@@ -62,7 +62,7 @@ function sameProxy(a: ProxyConfig, b: ProxyConfig): boolean {
   );
 }
 
-const NetworkProxySettingsPage = ({ sectionId, navigationRequestId }: Partial<SettingsPageProps>) => {
+export const NetworkProxySection = ({ sectionId, navigationRequestId }: Partial<SettingsPageProps>) => {
   const { t } = useTranslation('settings/models');
   const { t: tDefault } = useTranslation('settings/default-model');
   const { t: tSettings } = useTranslation('settings');
@@ -77,6 +77,7 @@ const NetworkProxySettingsPage = ({ sectionId, navigationRequestId }: Partial<Se
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const proxyAnchor = useSettingsSectionAnchor('proxy', !loading && !loadFailed);
   const [authOpen, setAuthOpen] = useState(sectionId === 'proxy-auth');
   const authAnchor = useSettingsSectionAnchor('proxy-auth', authOpen && !loading && !loadFailed);
   useEffect(() => {
@@ -146,7 +147,7 @@ const NetworkProxySettingsPage = ({ sectionId, navigationRequestId }: Partial<Se
 
   useSettingsDraft({
     id: 'application.network.proxy',
-    pageId: 'application.network',
+    pageId: 'application.general',
     label: tDefault('sections.proxy'),
     dirty: isDirty || saving,
     saving,
@@ -170,97 +171,108 @@ const NetworkProxySettingsPage = ({ sectionId, navigationRequestId }: Partial<Se
     notification.success(tSettings('networkProxy.urlValid', { url: trimmedUrl, defaultValue: `代理格式校验通过：${trimmedUrl}` }));
   }, [draft.enabled, isUrlMalformed, notification, tSettings, trimmedUrl]);
 
+  if (loading) {
+    return <ConfigLoadingState label={t('messages.loading')} rows={4} />;
+  }
+
+  if (loadFailed) {
+    return (
+      <ConfigRetryState
+        message={t('messages.loadFailed')}
+        retryLabel={t('actions.retry', { defaultValue: '重试' })}
+        onRetry={() => void loadProxy()}
+      />
+    );
+  }
+
   return (
-    <SettingsPage pageId="application.network">
-      {loading ? (
-        <ConfigLoadingState label={t('messages.loading')} rows={4} />
-      ) : loadFailed ? (
-        <ConfigRetryState message={t('messages.loadFailed')} retryLabel={t('actions.retry', { defaultValue: '重试' })} onRetry={() => void loadProxy()} />
-      ) : (
-        <>
-          <ConfigPageSection
-            title={tDefault('sections.proxy')}
-            description={tSettings('networkProxy.description', { defaultValue: '支持 HTTP / HTTPS / SOCKS5 代理，修改后自动应用于模型与网络请求' })}
-            extra={(
-              <Button size="sm" variant="outline" onClick={handleValidateUrl}>
-                {tSettings('networkProxy.checkFormat', { defaultValue: '校验配置' })}
-              </Button>
-            )}
-          >
-            <ConfigPageRow label={t('proxy.enable')} align="center">
-              <Switch
-                checked={draft.enabled}
-                onChange={(event) => {
-                  setSaveError(null);
-                  setDraft((prev) => ({ ...prev, enabled: event.target.checked }));
-                }}
-              />
-            </ConfigPageRow>
-            <ConfigPageRow
-              label={t('proxy.url')}
-              description={isUrlMalformed
-                ? tSettings('networkProxy.invalidUrl', { defaultValue: '代理地址需以 http://、https:// 或 socks5:// 开头' })
-                : t('proxy.urlHint')}
-              align="center"
-            >
-              <Input
-                size="sm"
-                value={draft.url}
-                placeholder={t('proxy.urlPlaceholder')}
-                disabled={!draft.enabled}
-                onChange={(event) => {
-                  setSaveError(null);
-                  setDraft((prev) => ({ ...prev, url: event.target.value }));
-                }}
-              />
-            </ConfigPageRow>
-
-            <Disclosure id={authAnchor} open={authOpen} onOpenChange={setAuthOpen} summary={tSettings('networkProxy.authDisclosure', { defaultValue: '高级：代理认证凭据（仅企业内网代理需要）' })}>
-              <ConfigPageRow label={t('proxy.username')} align="center">
-                <Input
-                  size="sm"
-                  value={draft.username ?? ''}
-                  placeholder={t('proxy.usernamePlaceholder')}
-                  disabled={!draft.enabled}
-                  onChange={(event) => {
-                    setSaveError(null);
-                    setDraft((prev) => ({ ...prev, username: event.target.value }));
-                  }}
-                />
-              </ConfigPageRow>
-              <ConfigPageRow label={t('proxy.password')} align="center">
-                <Input
-                  size="sm"
-                  type="password"
-                  value={draft.password ?? ''}
-                  placeholder={t('proxy.passwordPlaceholder')}
-                  disabled={!draft.enabled}
-                  onChange={(event) => {
-                    setSaveError(null);
-                    setDraft((prev) => ({ ...prev, password: event.target.value }));
-                  }}
-                />
-              </ConfigPageRow>
-            </Disclosure>
-
-            <ConfigActionBar
-              status={saving ? 'saving' : saveError ? 'error' : isDirty ? 'unsaved' : 'saved'}
-              statusMessage={saveError ?? undefined}
-              saving={saving}
-              saveDisabled={isInvalid || !isDirty}
-              discardDisabled={saving || !isDirty}
-              saveLabel={t('proxy.save')}
-              onSave={() => void handleSave()}
-              onDiscard={() => {
-                setSaveError(null);
-                setDraft(committed);
-              }}
-            />
-          </ConfigPageSection>
-        </>
+    <ConfigPageSection
+      id={proxyAnchor}
+      title={tDefault('sections.proxy')}
+      description={tSettings('networkProxy.description', { defaultValue: '支持 HTTP / HTTPS / SOCKS5 代理，修改后自动应用于模型与网络请求' })}
+      extra={(
+        <Button size="sm" variant="outline" onClick={handleValidateUrl}>
+          {tSettings('networkProxy.checkFormat', { defaultValue: '校验配置' })}
+        </Button>
       )}
-    </SettingsPage>
+    >
+      <ConfigPageRow label={t('proxy.enable')} align="center">
+        <Switch
+          checked={draft.enabled}
+          onChange={(event) => {
+            setSaveError(null);
+            setDraft((prev) => ({ ...prev, enabled: event.target.checked }));
+          }}
+        />
+      </ConfigPageRow>
+      <ConfigPageRow
+        label={t('proxy.url')}
+        description={isUrlMalformed
+          ? tSettings('networkProxy.invalidUrl', { defaultValue: '代理地址需以 http://、https:// 或 socks5:// 开头' })
+          : t('proxy.urlHint')}
+        align="center"
+      >
+        <Input
+          size="sm"
+          value={draft.url}
+          placeholder={t('proxy.urlPlaceholder')}
+          disabled={!draft.enabled}
+          onChange={(event) => {
+            setSaveError(null);
+            setDraft((prev) => ({ ...prev, url: event.target.value }));
+          }}
+        />
+      </ConfigPageRow>
+
+      <Disclosure id={authAnchor} open={authOpen} onOpenChange={setAuthOpen} summary={tSettings('networkProxy.authDisclosure', { defaultValue: '高级：代理认证凭据（仅企业内网代理需要）' })}>
+        <ConfigPageRow label={t('proxy.username')} align="center">
+          <Input
+            size="sm"
+            value={draft.username ?? ''}
+            placeholder={t('proxy.usernamePlaceholder')}
+            disabled={!draft.enabled}
+            onChange={(event) => {
+              setSaveError(null);
+              setDraft((prev) => ({ ...prev, username: event.target.value }));
+            }}
+          />
+        </ConfigPageRow>
+        <ConfigPageRow label={t('proxy.password')} align="center">
+          <Input
+            size="sm"
+            type="password"
+            value={draft.password ?? ''}
+            placeholder={t('proxy.passwordPlaceholder')}
+            disabled={!draft.enabled}
+            onChange={(event) => {
+              setSaveError(null);
+              setDraft((prev) => ({ ...prev, password: event.target.value }));
+            }}
+          />
+        </ConfigPageRow>
+      </Disclosure>
+
+      <ConfigActionBar
+        status={saving ? 'saving' : saveError ? 'error' : isDirty ? 'unsaved' : 'saved'}
+        statusMessage={saveError ?? undefined}
+        saving={saving}
+        saveDisabled={isInvalid || !isDirty}
+        discardDisabled={saving || !isDirty}
+        saveLabel={t('proxy.save')}
+        onSave={() => void handleSave()}
+        onDiscard={() => {
+          setSaveError(null);
+          setDraft(committed);
+        }}
+      />
+    </ConfigPageSection>
   );
 };
+
+const NetworkProxySettingsPage = (props: Partial<SettingsPageProps>) => (
+  <SettingsPage pageId="application.general">
+    <NetworkProxySection {...props} />
+  </SettingsPage>
+);
 
 export default NetworkProxySettingsPage;

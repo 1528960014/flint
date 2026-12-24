@@ -158,17 +158,19 @@ describe('ConfigPageLayout', () => {
     expect(tokens).toContain('$config-page-content-max-width: 780px;');
     expect(header).toMatch(/\.openbitfun-config-page-header__inner\s*\{[^}]*@include configLayout\.content-frame;/);
     expect(layout).toMatch(/\.openbitfun-config-page-content__inner\s*\{[^}]*@include configLayout\.content-frame;/);
-    expect(layout).toMatch(/\.openbitfun-config-page-layout\s*\{[^}]*--config-page-section-gap: 18px;/);
+    expect(layout).toMatch(/\.openbitfun-config-page-layout\s*\{[^}]*--config-page-section-gap: 20px;/);
     expect(layout).toMatch(
-      /@container config-panel \(max-width: 900px\)[\s\S]*?\.openbitfun-config-page-content\s*\{\s*--config-page-section-gap: 24px;/,
+      /@container config-panel \(max-width: 900px\)[\s\S]*?\.openbitfun-config-page-content\s*\{\s*--config-page-section-gap: 20px;/,
     );
     const rowRule = layout.match(/\.openbitfun-config-page-row\s*\{([^}]*)\}/)?.[1];
     expect(rowRule).toContain('--row-grid-cols: minmax(0, 1fr) minmax(0, 180px);');
-    expect(rowRule).toContain('gap: 18px;');
+    expect(rowRule).toContain('min-height: 42px;');
+    expect(rowRule).toContain('padding: 9px 16px;');
+    expect(rowRule).toContain('gap: 16px;');
     const sectionBodyRule = layout.match(/\.openbitfun-config-page-section__body\s*\{([\s\S]*?)\}/)?.[1];
     expect(sectionBodyRule?.trim()).toBe('min-width: 0;');
     expect(layout).not.toContain('--openbitfun-component-config-page-section-background');
-    expect(header).toContain('margin-bottom: 36px;');
+    expect(header).toContain('margin-bottom: var(--openbitfun-space-4);');
   });
 
   it('keeps intrinsic controls out of the full-width field contract', () => {

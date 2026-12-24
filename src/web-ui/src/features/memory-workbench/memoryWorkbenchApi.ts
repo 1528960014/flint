@@ -15,6 +15,7 @@ import type {
   MemoryScopeId,
   MemorySearchHit,
   MemorySearchOptions,
+  MemoryTargetContext,
   MemoryWorkbenchSnapshot,
 } from './types';
 
@@ -72,11 +73,23 @@ export interface MemoryWorkbenchApi {
   listMemories(options?: MemoryListOptions): Promise<MemoryWorkbenchSnapshot>;
   searchMemories(options: MemorySearchOptions): Promise<MemorySearchHit[]>;
   rememberMemory(input: MemoryRememberInput): Promise<MemoryEntry>;
-  consolidateMemories(scope: MemoryScopeId): Promise<{ changed: boolean; summary: string }>;
-  updateMemory(id: string, patch: MemoryEntryPatch): Promise<MemoryEntry>;
-  forgetMemory(id: string): Promise<void>;
-  getConsolidationDiff(): Promise<MemoryConsolidationDiff | null>;
-  rollbackConsolidation(commitId: string): Promise<MemoryRollbackResult>;
+  consolidateMemories(
+    scope: MemoryScopeId,
+    target?: MemoryTargetContext,
+  ): Promise<{ changed: boolean; summary: string }>;
+  updateMemory(
+    id: string,
+    patch: MemoryEntryPatch,
+    target?: MemoryTargetContext,
+  ): Promise<MemoryEntry>;
+  forgetMemory(id: string, target?: MemoryTargetContext): Promise<void>;
+  getConsolidationDiff(
+    target?: MemoryTargetContext,
+  ): Promise<MemoryConsolidationDiff | null>;
+  rollbackConsolidation(
+    commitId: string,
+    target?: MemoryTargetContext,
+  ): Promise<MemoryRollbackResult>;
   getCloudEmbeddingConfig(): Promise<MemoryCloudEmbeddingConfig>;
   setCloudEmbeddingConfig(
     config: MemoryCloudEmbeddingWriteConfig,
@@ -85,7 +98,7 @@ export interface MemoryWorkbenchApi {
     request: MemoryCloudEmbeddingTestRequest,
     options?: { timeoutMs?: number },
   ): Promise<MemoryCloudEmbeddingTestResult>;
-  reindexMemories?(): Promise<{ indexedCount: number }>;
+  reindexMemories?(target?: MemoryTargetContext): Promise<{ indexedCount: number }>;
 }
 
 function errorText(error: unknown): string {
@@ -293,6 +306,30 @@ function withTimeout<T>(
   });
 }
 
+/** 将非空目标工作区/助理上下文字段附加到 memory_workbench RPC 请求体。 */
+function appendMemoryTargetContext(
+  request: Record<string, unknown>,
+  target?: MemoryTargetContext | null,
+): Record<string, unknown> {
+  if (!target) return request;
+  if (target.workspaceId?.trim()) {
+    request.workspaceId = target.workspaceId.trim();
+  }
+  if (target.workspacePath?.trim()) {
+    request.workspacePath = target.workspacePath.trim();
+  }
+  if (target.assistantId?.trim()) {
+    request.assistantId = target.assistantId.trim();
+  }
+  if (target.assistantRoot?.trim()) {
+    request.assistantRoot = target.assistantRoot.trim();
+  }
+  if (typeof target.isAssistantWorkspace === 'boolean') {
+    request.isAssistantWorkspace = target.isAssistantWorkspace;
+  }
+  return request;
+}
+
 export function createMemoryWorkbenchApi(
   invoke: MemoryWorkbenchInvoke = (command, args) => api.invoke(command, args),
 ): MemoryWorkbenchApi {
@@ -305,6 +342,7 @@ export function createMemoryWorkbenchApi(
       if (typeof options.includeSuperseded === 'boolean') {
         request.includeSuperseded = options.includeSuperseded;
       }
+      appendMemoryTargetContext(request, options);
       const response = await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.list,
         invoke,
@@ -313,8 +351,15 @@ export function createMemoryWorkbenchApi(
       return normalizeSnapshot(response);
     },
     async searchMemories(options) {
+      const request: Record<string, unknown> = { ...options, trackAccess: false };
+      delete request.workspaceId;
+      delete request.workspacePath;
+      delete request.assistantId;
+      delete request.assistantRoot;
+      delete request.isAssistantWorkspace;
+      appendMemoryTargetContext(request, options);
       const { hits } = await runCommand<{ hits: Array<Omit<MemorySearchHit, 'entry'> & { entry: unknown }> }>(
-        MEMORY_WORKBENCH_COMMANDS.search, invoke, { request: { ...options, trackAccess: false } },
+        MEMORY_WORKBENCH_COMMANDS.search, invoke, { request },
       );
       return hits.flatMap(hit => {
         const entry = normalizeEntry(hit.entry);
@@ -322,23 +367,32 @@ export function createMemoryWorkbenchApi(
       });
     },
 
-    async rememberMemory(request) {
+    async rememberMemory(input) {
+      const request: Record<string, unknown> = {
+        scope: input.scope,
+        text: input.text,
+      };
+      if (input.title !== undefined) {
+        request.title = input.title;
+      }
+      appendMemoryTargetContext(request, input);
       const response = await runCommand<unknown>(MEMORY_WORKBENCH_COMMANDS.remember, invoke, { request });
       const entry = normalizeEntry(response);
       if (!entry) throw new Error('Memory remember response did not contain a valid entry');
       return entry;
     },
 
-    async consolidateMemories(scope) {
-      return runCommand(MEMORY_WORKBENCH_COMMANDS.consolidate, invoke, { request: { scope } });
+    async consolidateMemories(scope, target) {
+      const request = appendMemoryTargetContext({ scope }, target);
+      return runCommand(MEMORY_WORKBENCH_COMMANDS.consolidate, invoke, { request });
     },
 
-
-    async updateMemory(id, patch) {
+    async updateMemory(id, patch, target) {
+      const request = appendMemoryTargetContext({ id, patch }, target);
       const response = await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.update,
         invoke,
-        { request: { id, patch } },
+        { request },
       );
       const entry = normalizeEntry(response);
       if (!entry) {
@@ -347,28 +401,31 @@ export function createMemoryWorkbenchApi(
       return entry;
     },
 
-    async forgetMemory(id) {
+    async forgetMemory(id, target) {
+      const request = appendMemoryTargetContext({ id }, target);
       await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.forget,
         invoke,
-        { request: { id } },
+        { request },
       );
     },
 
-    async getConsolidationDiff() {
+    async getConsolidationDiff(target) {
+      const request = appendMemoryTargetContext({}, target);
       const response = await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.consolidationDiff,
         invoke,
-        { request: {} },
+        { request },
       );
       return normalizeDiff(response);
     },
 
-    async rollbackConsolidation(commitId) {
+    async rollbackConsolidation(commitId, target) {
+      const request = appendMemoryTargetContext({ commitId }, target);
       const response = await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.rollbackConsolidation,
         invoke,
-        { request: { commitId } },
+        { request },
       );
       const record =
         response && typeof response === 'object'
@@ -424,11 +481,12 @@ export function createMemoryWorkbenchApi(
       return withTimeout(operation, timeoutMs);
     },
 
-    async reindexMemories() {
+    async reindexMemories(target) {
+      const request = appendMemoryTargetContext({}, target);
       const response = await runCommand<unknown>(
         MEMORY_WORKBENCH_COMMANDS.reindex,
         invoke,
-        { request: {} },
+        { request },
       );
       const record =
         response && typeof response === 'object'

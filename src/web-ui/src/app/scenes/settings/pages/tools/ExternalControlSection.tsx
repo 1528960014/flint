@@ -42,7 +42,7 @@ export default function ExternalControlSection() {
     return () => { activeRequest.current = null; };
   }, []);
 
-  return <ConfigPageSection title={t('externalControl.title')}>
+  return <ConfigPageSection bodySurface={false} title={t('externalControl.title')}>
     <ConfigPageRow label={t('externalControl.enable')} description={t('externalControl.description')}>
       <Switch aria-label={t('externalControl.enable')} checked={settings?.enabled ?? false}
         disabled={!settings || busy || Number(port) < 1024 || Number(port) > 65535 || !Number.isInteger(Number(port))} onChange={event => void run({ operation: 'setEnabled', enabled: event.target.checked, port: Number(port) })} />

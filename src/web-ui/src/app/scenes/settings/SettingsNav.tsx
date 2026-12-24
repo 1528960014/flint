@@ -210,6 +210,7 @@ const SettingsNav: React.FC<SettingsNavProps> = ({ revealSearch, onNavigate }) =
   const openDestination = useSettingsStore((state) => state.openDestination);
   const searchQuery = useSettingsStore((state) => state.searchQuery);
   const setSearchQuery = useSettingsStore((state) => state.setSearchQuery);
+  const setLocateQuery = useSettingsStore((state) => state.setLocateQuery);
   const [draftQuery, setDraftQuery] = useState('');
   const [hasSearched, setHasSearched] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -289,17 +290,29 @@ const SettingsNav: React.FC<SettingsNavProps> = ({ revealSearch, onNavigate }) =
     });
   }, [results.length]);
 
+  // 当右侧页面的「清除筛选」把 store.searchQuery 置空时，同步清空左侧输入框
+  const prevStoreQueryRef = useRef(searchQuery);
+  useEffect(() => {
+    if (prevStoreQueryRef.current && !searchQuery) {
+      setDraftQuery('');
+      setHighlightedIndex(-1);
+    }
+    prevStoreQueryRef.current = searchQuery;
+  }, [searchQuery]);
+
   const clearSearch = useCallback(() => {
     setDraftQuery('');
     setSearchQuery('');
+    setLocateQuery('');
     setHighlightedIndex(-1);
-  }, [setSearchQuery]);
+  }, [setLocateQuery, setSearchQuery]);
 
   const activate = useCallback((destination: SettingsDestination, clear = false) => {
     const requestId = ++activationRequestRef.current;
     const scope = getActiveSurfaceScope();
     const navigationRequestId = useSettingsStore.getState().navigationRequestId;
     const motion = getInteractionMotion();
+    const matchedQuery = clear ? (draftQuery.trim() || searchQuery.trim()) : '';
     window.clearTimeout(activationTimerRef.current);
     setPendingPageId(destination.pageId);
     let committed = false;
@@ -315,12 +328,17 @@ const SettingsNav: React.FC<SettingsNavProps> = ({ revealSearch, onNavigate }) =
       setPendingPageId(null);
       onNavigate?.();
       openDestination(destination, motion);
-      if (clear) clearSearch();
+      if (clear) {
+        clearSearch();
+        if (matchedQuery) {
+          setLocateQuery(matchedQuery);
+        }
+      }
     };
     // Keep the current page during fast preparation; slow loads get a titled skeleton.
     activationTimerRef.current = window.setTimeout(commit, 180);
     void preloadSettingsPage(destination.pageId).then(commit, commit);
-  }, [clearSearch, onNavigate, openDestination]);
+  }, [clearSearch, draftQuery, onNavigate, openDestination, searchQuery, setLocateQuery]);
 
   const preload = useCallback((pageId: SettingsPageId) => {
     void preloadSettingsPage(pageId).catch(() => undefined);

@@ -21,7 +21,7 @@ import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 const log = createLogger('BackupImportSettingsPage');
 
-const BackupImportSettingsPage: React.FC = () => {
+export const BackupImportSection: React.FC = () => {
   const { t, i18n } = useTranslation('settings');
   const [health, setHealth] = useState<ConfigHealth | null>(null);
   const copy = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
@@ -130,10 +130,9 @@ const BackupImportSettingsPage: React.FC = () => {
   }, [notification, t]);
 
   return (
-    <SettingsPage pageId="data.backup">
-      <ConfigPageSectionStack>
-        <ConfigPageSection
-          id={backupAnchor}
+    <ConfigPageSectionStack>
+      <ConfigPageSection
+        id={backupAnchor}
           title={t('backupImport.title', { defaultValue: 'Flint 配置备份与重置' })}
           description={t('backupImport.description', { defaultValue: '导出、导入、校验或恢复全局配置文件' })}
         >
@@ -242,8 +241,13 @@ const BackupImportSettingsPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
       </ConfigPageSectionStack>
-    </SettingsPage>
   );
 };
+
+const BackupImportSettingsPage: React.FC = () => (
+  <SettingsPage pageId="data.storage">
+    <BackupImportSection />
+  </SettingsPage>
+);
 
 export default BackupImportSettingsPage;

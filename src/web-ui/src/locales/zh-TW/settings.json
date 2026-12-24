@@ -2,7 +2,10 @@
   "navigation": {
     "search": {
       "placeholder": "搜尋設定…",
-      "empty": "沒有匹配的設定"
+      "empty": "沒有匹配的設定",
+      "pageMatches": "已定位「{{query}}」· 目前頁面命中 {{count}} 項",
+      "pageNoMatches": "目前頁面未命中「{{query}}」，可在左側選擇其他符合頁面",
+      "clearFilter": "清除篩選"
     },
     "categories": {
       "application": "應用程式與環境",
@@ -13,8 +16,8 @@
     },
     "pages": {
       "general": {
-        "label": "一般",
-        "description": "調整介面語言、啟動、更新、休眠、視窗與通知行為"
+        "label": "一般與網路",
+        "description": "調整介面語言、啟動、更新、通知與網路代理"
       },
       "appearance": {
         "label": "外觀",
@@ -45,20 +48,20 @@
         "description": "設定圖像生成、語音輸入（STT）與即時語音通話"
       },
       "session": {
-        "label": "工作階段",
-        "description": "設定新工作階段預設模式、自動標題、提示詞建議與側問"
+        "label": "工作階段與多媒體",
+        "description": "設定新工作階段預設模式、壓縮、側問、語音輸入與圖像生成"
       },
       "memory": {
         "label": "記憶",
         "description": "管理長期記憶、統一向量檢索設定與記憶工作台"
       },
       "execution": {
-        "label": "編排與執行",
-        "description": "設定 Chief 總控編排、子智慧體並行與執行預算護欄"
+        "label": "執行與權限",
+        "description": "管理核准權限策略、Chief 編排、預算護欄、快捷動作與 Hooks"
       },
       "browserDesktopControl": {
-        "label": "瀏覽器與桌面控制",
-        "description": "設定連結開啟方式與桌面操控授權，引擎維運收進進階"
+        "label": "裝置與遠控",
+        "description": "設定瀏覽器與桌面操控授權、SSH 遠端主機、行動伴侶與微信連線"
       },
       "automation": {
         "label": "自動化",
@@ -69,11 +72,11 @@
         "description": "選擇智能體上網查找資料時使用的搜尋服務"
       },
       "mcp": {
-        "label": "MCP",
-        "description": "連線 MCP 服務，為智能體提供外部工具與資料來源"
+        "label": "工具與擴充",
+        "description": "連線 MCP 服務、設定網頁搜尋引擎、可選模組與 Skill 市集"
       },
       "acp": {
-        "label": "外部智慧體 (ACP)",
+        "label": "外部智慧體",
         "description": "接入本機或 SSH 外部智慧體，並管理 Antigravity 帳號池"
       },
       "modules": {
@@ -93,8 +96,8 @@
         "description": "檢視、還原或永久刪除已封存的會話"
       },
       "diagnostics": {
-        "label": "日誌與診斷",
-        "description": "調整日誌記錄、進階報文追蹤，匯出疑難排解資訊"
+        "label": "用量與診斷",
+        "description": "檢視模型呼叫統計、Token 用量，調整日誌記錄與報文診斷"
       },
       "input": {
         "label": "輸入與快捷鍵",
@@ -109,16 +112,16 @@
         "description": "設定新工作階段預設核准模式與全域工具權限規則"
       },
       "workspaceGit": {
-        "label": "工作區與 Git",
-        "description": "設定檔案排除與編碼、搜尋、Git 提交署名與 Worktree 隔離"
+        "label": "開發與工作區",
+        "description": "設定編輯器、終端、工作區搜尋、Git 提交署名與 Worktree 隔離"
       },
       "externalImport": {
         "label": "外部匯入",
         "description": "匯入並管理其他 AI 應用程式中的內容"
       },
       "storage": {
-        "label": "儲存空間",
-        "description": "檢視本機資料目錄與儲存用量並清理檔案快照"
+        "label": "資料與儲存",
+        "description": "管理資料目錄、快照清理、設定備份匯入重設與已封存工作階段"
       }
     },
     "views": {
@@ -129,23 +132,38 @@
     },
     "sections": {
       "updates": "應用程式更新",
+      "proxy": "網路代理",
       "text-selection": "文字選取",
       "message-sending": "訊息傳送",
       "shortcuts": "快捷鍵",
       "session": "工作階段預設行為",
+      "voice-input": "語音輸入",
       "memory": "記憶",
       "memoryWorkbench": "記憶工作台",
+      "permissions": "權限與安全",
       "chief": "總控編排 (Chief)",
+      "automation": "排程任務與自動化",
+      "editor": "編輯器",
+      "terminal": "終端",
       "workspace-search": "工作區搜尋",
       "worktrees": "Worktrees",
       "git": "Git 提交",
+      "mcp": "MCP 服務",
+      "web-search": "網頁搜尋",
+      "modules": "模組與外掛",
+      "desktop-control": "瀏覽器與桌面控制",
+      "remote-devices": "遠端裝置與 SSH",
       "quick-actions": "快捷動作",
       "hooks": "事件 Hooks",
       "desktop-cards": "小卡片",
       "sidebar-navigation": "左側導覽列",
       "btw": "側問",
+      "storage": "儲存與快照清理",
       "backup": "設定備份與重設",
-      "external-import": "從其他 AI 應用程式匯入"
+      "external-import": "從其他 AI 應用程式匯入",
+      "archived": "已歸檔會話",
+      "usage": "調用統計",
+      "diagnostics": "日誌與診斷"
     }
   },
   "changeGuard": {

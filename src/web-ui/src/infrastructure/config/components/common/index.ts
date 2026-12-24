@@ -38,3 +38,17 @@ export { ConfigRefreshButton } from './ConfigRefreshButton';
 export type { ConfigRefreshButtonProps } from './ConfigRefreshButton';
 export { ConfigRetryState } from './ConfigRetryState';
 export type { ConfigRetryStateProps } from './ConfigRetryState';
+export {
+  ConfigPageSearchContext,
+  ConfigPageSearchProvider,
+  matchesSettingsSearchText,
+  tokenizeSettingsQuery,
+  useConfigPageSearchContext,
+  useConfigPageSearchFilter,
+} from './configPageSearch';
+export type {
+  ConfigPageSearchContextValue,
+  ConfigPageSearchMode,
+  ConfigPageSearchProviderProps,
+  ConfigPageSearchResult,
+} from './configPageSearch';

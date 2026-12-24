@@ -41,8 +41,10 @@ export interface UseAgentIdentityDocumentResult {
   hasUnsavedChanges: boolean;
   hasExternalUpdate: boolean;
   updateField: <K extends keyof IdentityDocument>(field: K, value: IdentityDocument[K]) => void;
-  flushSave: () => void;
+  flushSave: () => Promise<boolean>;
   reload: () => Promise<void>;
+  /** 外部源码编辑器写完 IDENTITY.md 后直接同步 Hook 基线，避免二次回读失败导致旧基线滞留。 */
+  syncFromWrittenContent: (content: string) => void;
   openInEditor: () => Promise<void>;
   resetPersonaFiles: () => Promise<void>;
 }
@@ -55,7 +57,10 @@ export interface AgentIdentityWorkspaceRef {
   rootPath: string;
 }
 
-type DocumentActions = Pick<UseAgentIdentityDocumentResult, 'updateField' | 'flushSave' | 'reload' | 'resetPersonaFiles'>;
+type DocumentActions = Pick<
+  UseAgentIdentityDocumentResult,
+  'updateField' | 'flushSave' | 'reload' | 'syncFromWrittenContent' | 'resetPersonaFiles'
+>;
 type DocumentState = Pick<UseAgentIdentityDocumentResult,
   'document' | 'originalDocument' | 'loading' | 'error' | 'saveStatus' | 'hasExternalUpdate'
 >;
@@ -75,9 +80,60 @@ function sameContent(a: IdentityDocument, b: IdentityDocument): boolean {
 
 type FileChange = { path: string; kind: string; from?: string };
 
-// An immediate reopen mounts a different hook instance. Its first read must
-// still wait for the departing editor's flush to this exact device and file.
+// An immediate reopen mounts a different hook instance, and the inline persona
+// source editor also writes IDENTITY.md. Every reader/writer shares this
+// per-surface, per-file barrier so no two writes or reads race on IDENTITY.md.
 const fileWrites = new Map<string, Promise<void>>();
+
+function comparableIdentityFilePath(path: string): string {
+  return normalizePath(path).replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function buildIdentityFileKey(
+  surface: SurfaceScope,
+  workspaceId: string,
+  identityFilePath: string,
+): string {
+  return surface.key(workspaceId, comparableIdentityFilePath(identityFilePath));
+}
+
+/** 等待指定工作区的 IDENTITY.md 在途写入全部结束。 */
+export async function waitForIdentityFileIdle(
+  workspaceId: string,
+  identityFilePath: string,
+): Promise<void> {
+  if (!workspaceId || !identityFilePath) return;
+  const key = buildIdentityFileKey(getActiveSurfaceScope(), workspaceId, identityFilePath);
+  const pending = fileWrites.get(key);
+  if (pending) {
+    await pending.catch(() => {});
+  }
+}
+
+/** 在指定工作区的 IDENTITY.md 共享串行屏障下执行写入/重置任务。 */
+export function runWithIdentityFileLock<T>(
+  workspaceId: string,
+  identityFilePath: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  if (!workspaceId || !identityFilePath) {
+    return task();
+  }
+  const key = buildIdentityFileKey(getActiveSurfaceScope(), workspaceId, identityFilePath);
+  const previous = fileWrites.get(key);
+  const run = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(task);
+  const barrier = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  fileWrites.set(key, barrier);
+  void barrier.then(() => {
+    if (fileWrites.get(key) === barrier) {
+      fileWrites.delete(key);
+    }
+  });
+  return run;
+}
 
 function watchIdentityFile(rootPath: string, surface: SurfaceScope, onChange: () => void): () => void {
   let active = true;
@@ -134,7 +190,7 @@ export function useAgentIdentityDocument(
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
     let reloadTimer: ReturnType<typeof setTimeout> | undefined;
     let savedStatusTimer: ReturnType<typeof setTimeout> | undefined;
-    const fileKey = surface.key(workspaceId, identityFilePath);
+    const fileKey = buildIdentityFileKey(surface, workspaceId, identityFilePath);
 
     function update(patch: Partial<DocumentState>) {
       state = { ...state, ...patch };
@@ -148,10 +204,16 @@ export function useAgentIdentityDocument(
 
     // Edits enter this scope synchronously, even if React batches the edit and
     // unmount. Cleanup drains the same timer to the same file, never to new props.
-    function flushPendingSave() {
-      if (saveTimer === undefined) return;
+    function flushPendingSave(): Promise<boolean> {
+      if (saveTimer === undefined) {
+        const inFlight = fileWrites.get(fileKey);
+        return inFlight
+          ? inFlight.then(() => state.saveStatus !== 'error')
+          : Promise.resolve(state.saveStatus !== 'error');
+      }
       cancelSaveTimer();
       const snapshot = state.document;
+      let succeeded = true;
       const write = async () => {
         if (!surface.isCurrent() || sameContent(snapshot, state.originalDocument)) return;
         update({ saveStatus: 'saving' });
@@ -166,6 +228,7 @@ export function useAgentIdentityDocument(
             if (state.saveStatus === 'saved') update({ saveStatus: 'idle' });
           }, 1500);
         } catch (error) {
+          succeeded = false;
           log.error('Failed to save identity document', { workspaceId, identityFilePath, error });
           if (state.document === snapshot) {
             update({ saveStatus: 'error', error: error instanceof Error ? error.message : String(error) });
@@ -173,12 +236,14 @@ export function useAgentIdentityDocument(
         }
       };
       // Older slow writes must finish before a newer snapshot of this file.
+      // 无在途写时直接同步启动 write()，保持卸载 flush 的即时触发语义。
       const previous = fileWrites.get(fileKey);
       const pending = previous ? previous.then(write) : write();
       fileWrites.set(fileKey, pending);
       void pending.then(() => {
         if (fileWrites.get(fileKey) === pending) fileWrites.delete(fileKey);
       });
+      return pending.then(() => succeeded);
     }
 
     async function reload() {
@@ -203,6 +268,9 @@ export function useAgentIdentityDocument(
           cancelSaveTimer();
           update(EMPTY_STATE);
         } else {
+          // 回读失败时使旧基线失效，防止旧快照继续回写覆盖磁盘上已保存的源码内容
+          hasBaseline = false;
+          cancelSaveTimer();
           log.error('Failed to load identity document', { workspaceId, identityFilePath, error });
           update({ saveStatus: 'error', error: error instanceof Error ? error.message : String(error) });
         }
@@ -218,6 +286,24 @@ export function useAgentIdentityDocument(
 
     target.actions = {
       reload,
+      syncFromWrittenContent(content: string) {
+        if (!active || !surface.isCurrent()) return;
+        ++readVersion;
+        ++editVersion;
+        cancelSaveTimer();
+        clearTimeout(reloadTimer);
+        suppressWatcherUntil = Date.now() + SELF_WRITE_SUPPRESS_MS;
+        const document = parseIdentityDocument(content);
+        hasBaseline = true;
+        update({
+          document,
+          originalDocument: document,
+          loading: false,
+          hasExternalUpdate: false,
+          saveStatus: 'idle',
+          error: null,
+        });
+      },
       flushSave: flushPendingSave,
       updateField(field, value) {
         // The initial empty render is not proof that the file itself is empty.
@@ -233,10 +319,10 @@ export function useAgentIdentityDocument(
         clearTimeout(reloadTimer);
         update({ loading: true, saveStatus: 'loading', error: null });
         try {
-          const pending = fileWrites.get(fileKey);
-          if (pending) await pending;
-          if (!active || !surface.isCurrent()) return;
-          await workspaceAPI.resetWorkspacePersonaFiles(workspaceId);
+          await runWithIdentityFileLock(workspaceId, identityFilePath, async () => {
+            if (!active || !surface.isCurrent()) return;
+            await workspaceAPI.resetWorkspacePersonaFiles(workspaceId);
+          });
           if (!active) return;
           suppressWatcherUntil = Date.now() + SELF_WRITE_SUPPRESS_MS;
           await reload();
@@ -267,15 +353,22 @@ export function useAgentIdentityDocument(
       unwatch();
       clearTimeout(reloadTimer);
       clearTimeout(savedStatusTimer);
-      flushPendingSave();
+      void flushPendingSave();
     };
   }, [target]);
 
   const updateField = useCallback<DocumentActions['updateField']>(
     (field, value) => target.actions?.updateField(field, value), [target],
   );
-  const flushSave = useCallback(() => target.actions?.flushSave(), [target]);
+  const flushSave = useCallback<DocumentActions['flushSave']>(
+    async () => (target.actions ? target.actions.flushSave() : true),
+    [target],
+  );
   const reload = useCallback(async () => target.actions?.reload(), [target]);
+  const syncFromWrittenContent = useCallback(
+    (content: string) => target.actions?.syncFromWrittenContent(content),
+    [target],
+  );
   const resetPersonaFiles = useCallback(async () => target.actions?.resetPersonaFiles(), [target]);
   const openInEditor = useCallback(async () => {
     if (target.identityFilePath) await ideControl.navigation.goToFile(target.identityFilePath);
@@ -291,6 +384,7 @@ export function useAgentIdentityDocument(
     updateField,
     flushSave,
     reload,
+    syncFromWrittenContent,
     openInEditor,
     resetPersonaFiles,
   };

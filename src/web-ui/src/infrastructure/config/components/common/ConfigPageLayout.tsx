@@ -1,4 +1,5 @@
 import {
+  Button,
   Disclosure,
   FieldGroup,
   FieldAccessibilityProvider,
@@ -8,33 +9,90 @@ import {
   type FieldGroupFieldSurface,
   type FormSectionProps,
 } from '@openbitfun/ui';
-import { HelpCircle } from 'lucide-react';
-import React, { useId } from 'react';
+import { HelpCircle, X } from 'lucide-react';
+import React, { useId, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { formatStandaloneUiCopy } from './standaloneUiCopy';
+import {
+  useConfigPageSearchContext,
+  useConfigPageSearchFilter,
+  type ConfigPageSearchMode,
+} from './configPageSearch';
 import './ConfigPageLayout.scss';
 
 export interface ConfigPageLayoutProps extends React.HTMLAttributes<HTMLDivElement> {
-   
   children: React.ReactNode;
-   
   className?: string;
+  /** 可选页内行级搜索关键词；未显式传入时自动继承 ConfigPageSearchContext。 */
+  searchQuery?: string;
+  /** filter：原地筛除不匹配行并自动展开匹配折叠块；highlight：保留上下文仅高亮并展开。 */
+  searchMode?: ConfigPageSearchMode;
+  onClearSearch?: () => void;
 }
 
- 
 export const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
   children,
   className = '',
+  searchQuery,
+  searchMode,
+  onClearSearch,
   ...props
 }) => {
+  const { t } = useTranslation('settings');
+  const searchContext = useConfigPageSearchContext();
+  const effectiveQuery = searchQuery !== undefined ? searchQuery : searchContext.query;
+  const effectiveMode = searchMode ?? searchContext.mode;
+  const effectiveClear = onClearSearch ?? searchContext.onClear;
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const searchState = useConfigPageSearchFilter(layoutRef, effectiveQuery, effectiveMode);
+  const trimmedQuery = effectiveQuery.trim();
+
   return (
     <ScrollArea
+      ref={layoutRef}
       className={`openbitfun-config-page-layout ${className}`}
       data-openbitfun-component="config"
       data-openbitfun-part="root"
+      data-settings-search-active={searchState.active ? effectiveMode : undefined}
       {...props}
       data-openbitfun-product-component="config-page"
       data-openbitfun-product-part="root"
     >
+      {searchState.active && trimmedQuery ? (
+        <div
+          className="openbitfun-config-page-search-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="config-page-search-banner"
+          data-openbitfun-component="config"
+          data-openbitfun-part="searchBanner"
+        >
+          <span className="openbitfun-config-page-search-banner__text">
+            {searchState.matchCount > 0
+              ? t('navigation.search.pageMatches', {
+                query: trimmedQuery,
+                count: searchState.matchCount,
+                defaultValue: `已定位「${trimmedQuery}」· 当前页命中 ${searchState.matchCount} 项`,
+              })
+              : t('navigation.search.pageNoMatches', {
+                query: trimmedQuery,
+                defaultValue: `当前页未命中「${trimmedQuery}」，可在左侧选择其他匹配页面`,
+              })}
+          </span>
+          {effectiveClear ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="quiet"
+              leadingIcon={<X size={12} aria-hidden="true" />}
+              onClick={effectiveClear}
+              data-testid="config-page-search-clear"
+            >
+              {t('navigation.search.clearFilter', { defaultValue: '清除筛选' })}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {children}
       {/* Real DOM spacer: keeps a guaranteed blank tail at the end of the scroll range. */}
       <div className="openbitfun-config-page-layout__scroll-end-spacer" aria-hidden="true" />

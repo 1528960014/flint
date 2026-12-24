@@ -83,10 +83,14 @@ interface SuperAgentState {
   loading: boolean;
   error: string | null;
   busyAction: string | null;
+  /** 按动作键独立引用计数追踪并发忙态，避免巡检与 Chief 配置互相覆盖提前解锁。 */
+  busyActions: Readonly<Record<string, number>>;
   lastBatchResult: BatchApprovalResult | null;
   searchResult: ChiefMemorySearchResponse | null;
   searching: boolean;
   subscribed: boolean;
+
+  isActionBusy: (action: string) => boolean;
 
   /** Clear the outgoing projection inside the transport commit for this activation. */
   resetForSurface: (scope: SurfaceScope, hydrate: boolean) => void;
@@ -150,10 +154,40 @@ const emptyProjection = {
   loading: false,
   error: null,
   busyAction: null,
+  busyActions: {} as Readonly<Record<string, number>>,
   lastBatchResult: null,
   searchResult: null,
   searching: false,
 };
+
+function incBusyActions(
+  current: Readonly<Record<string, number>>,
+  action: string,
+): { busyActions: Readonly<Record<string, number>>; busyAction: string | null } {
+  const next: Record<string, number> = {
+    ...current,
+    [action]: (current[action] ?? 0) + 1,
+  };
+  return { busyActions: next, busyAction: action };
+}
+
+function decBusyActions(
+  current: Readonly<Record<string, number>>,
+  action: string,
+): { busyActions: Readonly<Record<string, number>>; busyAction: string | null } {
+  const prev = current[action] ?? 0;
+  const next: Record<string, number> = { ...current };
+  if (prev <= 1) {
+    delete next[action];
+  } else {
+    next[action] = prev - 1;
+  }
+  const remainingKeys = Object.keys(next);
+  return {
+    busyActions: next,
+    busyAction: remainingKeys.length > 0 ? remainingKeys[remainingKeys.length - 1] : null,
+  };
+}
 
 function cancelScheduledRefresh(): void {
   if (refreshTimer !== null) {
@@ -209,6 +243,9 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
     return null;
   }
 
+  let chiefConfigQueue: Promise<void> | null = null;
+  let chiefConfigSeq = 0;
+
   async function mutate<T>(
     action: string,
     invoke: () => Promise<T>,
@@ -216,13 +253,13 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
     reload?: 'background' | 'await',
   ): Promise<T> {
     const scope = getActiveSurfaceScope();
-    set({ busyAction: action, error: null });
+    set((state) => ({ ...incBusyActions(state.busyActions, action), error: null }));
     try {
       scope.assertCurrent(action);
       const result = await invoke();
       scope.assertCurrent(action);
       if ((apply || reload) && refreshFlight?.scope === scope) refreshFlight.dirty = true;
-      set((state) => ({ busyAction: null, ...apply?.(state, result) }));
+      set((state) => ({ ...decBusyActions(state.busyActions, action), ...apply?.(state, result) }));
       scope.assertCurrent(action);
       if (reload === 'background') {
         void get().refresh();
@@ -233,7 +270,10 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       return result;
     } catch (error) {
       scope.assertCurrent(action);
-      set({ busyAction: null, error: error instanceof Error ? error.message : String(error) });
+      set((state) => ({
+        ...decBusyActions(state.busyActions, action),
+        error: error instanceof Error ? error.message : String(error),
+      }));
       throw error;
     }
   }
@@ -246,10 +286,16 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
   return {
     ...emptyProjection,
     subscribed: false,
+    isActionBusy: (action) => {
+      const state = get();
+      return (state.busyActions[action] ?? 0) > 0 || state.busyAction === action;
+    },
 
     resetForSurface: (scope, hydrate) => {
       cancelScheduledRefresh();
       refreshFlight = null;
+      chiefConfigQueue = null;
+      chiefConfigSeq += 1;
       set(emptyProjection);
       // Start network work only after the synchronous transport commit completes.
       if (hydrate && activeSubscribers > 0) {
@@ -414,12 +460,56 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       };
     },
 
-    updateChiefConfig: (patch) => mutate(
-      'chiefConfig',
-      () => superAgentApi.updateChiefConfig(patch),
-      ({ overview }, chiefConfig) => ({ overview: overview ? { ...overview, chiefConfig } : null }),
-      'background',
-    ),
+    updateChiefConfig: (patch) => {
+      const seq = ++chiefConfigSeq;
+      const scope = getActiveSurfaceScope();
+      set((state) => ({ ...incBusyActions(state.busyActions, 'chiefConfig'), error: null }));
+
+      const run = async (): Promise<ChiefConfig> => {
+        try {
+          scope.assertCurrent('chiefConfig');
+          const chiefConfig = await superAgentApi.updateChiefConfig(patch);
+          scope.assertCurrent('chiefConfig');
+          if (refreshFlight?.scope === scope) refreshFlight.dirty = true;
+          // 独立递减本次 chiefConfig 忙态计数；仅当仍为最新序号时应用回包防止过期覆盖
+          set((state) => ({
+            ...decBusyActions(state.busyActions, 'chiefConfig'),
+            ...(seq === chiefConfigSeq
+              ? { overview: state.overview ? { ...state.overview, chiefConfig } : null }
+              : {}),
+          }));
+          if (seq === chiefConfigSeq) {
+            void get().refresh();
+          }
+          return chiefConfig;
+        } catch (error) {
+          scope.assertCurrent('chiefConfig');
+          set((state) => ({
+            ...decBusyActions(state.busyActions, 'chiefConfig'),
+            ...(seq === chiefConfigSeq
+              ? { error: error instanceof Error ? error.message : String(error) }
+              : {}),
+          }));
+          throw error;
+        }
+      };
+
+      // 无在途请求时同步启动，确保同 tick 内即可挂载到目标 surface 的调用链路；
+      // 有在途请求时严格串行排队，杜绝并发乱序覆盖。
+      const previous = chiefConfigQueue;
+      const task = previous ? previous.then(run) : run();
+      const tail = task.then(
+        () => undefined,
+        () => undefined,
+      );
+      chiefConfigQueue = tail;
+      void tail.then(() => {
+        if (chiefConfigQueue === tail) {
+          chiefConfigQueue = null;
+        }
+      });
+      return task;
+    },
 
     updateVectorConfig: (config) => mutate(
       'vectorConfig',
