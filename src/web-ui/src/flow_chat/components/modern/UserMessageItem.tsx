@@ -464,13 +464,27 @@ export const UserMessageItem = React.memo<UserMessageItemProps>(
       // detached node and never observes the live one.
     }, [messagePreview, expanded, isEditing, isFailed]);
     
+    const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(() => () => {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    }, []);
+
     // Copy the user message.
     const handleCopy = useCallback(async (e: React.MouseEvent) => {
       e.stopPropagation(); // Prevent toggle via bubbling.
       try {
         await writeComposerClipboardPayload({ text: copyText, tokens: copyTokens });
         setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        if (copyResetTimerRef.current !== null) {
+          clearTimeout(copyResetTimerRef.current);
+        }
+        copyResetTimerRef.current = setTimeout(() => {
+          copyResetTimerRef.current = null;
+          setCopied(false);
+        }, 2000);
       } catch (error) {
         log.error('Failed to copy', error);
       }

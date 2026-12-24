@@ -45,12 +45,12 @@ describe('session action confirmation policy', () => {
     expect(source).toContain("import { confirmDanger } from '@/infrastructure/confirm-dialog';");
     expect(source).not.toContain('confirmWarning');
     expect(archiveHandler).not.toMatch(/confirm(?:Danger|Warning)\(/);
-    expect(archiveHandler).toContain('flowChatManager.archiveChatSession(sessionId)');
+    expect(archiveHandler).toContain('sessionAPI.archiveSession(sessionId, workspaceId)');
     expect(deleteHandler).toContain('await confirmDanger(');
     expect(deleteHandler).toContain("t('nav.sessions.bulkDeleteConfirmTitle')");
     expect(deleteHandler).toContain("{ confirmText: onlySources ? t('nav.sessions.removeSelected') : t('nav.sessions.deleteSelected') }");
     expect(deleteHandler.indexOf('await confirmDanger(')).toBeLessThan(
-      deleteHandler.indexOf('await flowChatManager.deleteChatSession(rootId)'),
+      deleteHandler.indexOf('await sessionAPI.deleteSessionSubtree(rootId, workspaceId, confirmedSubtreeIds)'),
     );
   });
 });
