@@ -22,6 +22,7 @@ use crate::{DaemonEventBus, DaemonRouter};
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(75);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const BACKFILL_ENTRIES_PER_TICK: usize = 64;
 const UPDATED: &str = "flint-memory2://updated";
 
 struct ConfiguredDigestModel {
@@ -199,6 +200,21 @@ async fn sweep(
             }
         }
         Err(e) => log::warn!("Memory digest sweep failed: {e}"),
+    }
+    if stop.is_cancelled() {
+        return Ok(());
+    }
+    // Index and backfill missing embeddings newest-first on every tick,
+    // decoupled from the six-hour Git consolidation cycle so newly digested
+    // memories become semantically searchable within seconds and historical
+    // gaps drain steadily even if a scope's Git snapshot is unhealthy.
+    match maintenance::run_embedding_backfill(&global, &views, BACKFILL_ENTRIES_PER_TICK).await {
+        Ok(embedded) if embedded > 0 => events.emit(
+            UPDATED,
+            json!({"operation":"embedding-backfill","embedded":embedded}),
+        ),
+        Ok(_) => {}
+        Err(e) => log::warn!("Memory embedding backfill failed: {e}"),
     }
     if stop.is_cancelled() {
         return Ok(());

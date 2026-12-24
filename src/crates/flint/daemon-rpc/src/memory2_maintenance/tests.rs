@@ -390,3 +390,119 @@ async fn explicit_roots_registration_never_starts_or_retains_memory_maintenance(
         .join(".index/auto-digest.lock")
         .exists());
 }
+
+#[tokio::test]
+async fn sweep_immediately_backfills_embeddings_for_freshly_digested_memories_without_consolidation() {
+    let f = Fixture::new();
+    let now = SystemTime::now();
+    let ms = now.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let hour = 3_600_000;
+    let current = f.roots.local_workspace_sessions_dir(&f.persona);
+    session(&current, "digest-embed-a", ms - hour, "diagram-marker");
+
+    // Seed lastConsolidationAtMs to `now` so the six-hour consolidation clock is NOT due.
+    write(
+        &f.state_path(),
+        json!({"sessions": {}, "lastConsolidationAtMs": ms}),
+    );
+
+    let events = DaemonEventBus::new(64);
+    let mut rx = events.subscribe();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let embed_calls = Arc::new(Mutex::new(vec![]));
+    let embed_calls_server = embed_calls.clone();
+    let calls_server = calls.clone();
+    let app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let calls = calls_server.clone();
+                async move {
+                    calls.lock().unwrap().push(body);
+                    let payload = json!({"memories":[{"text":FACT_A}]});
+                    let frame = json!({"id":"test","choices":[{"index":0,"delta":{"content":payload.to_string()},"finish_reason":null}]});
+                    let end = json!({"id":"test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("data: {frame}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/embeddings",
+            post(move |Json(body): Json<Value>| {
+                let embed_calls = embed_calls_server.clone();
+                async move {
+                    let inputs = body["input"].as_array().cloned().unwrap_or_default();
+                    embed_calls.lock().unwrap().push(inputs.len());
+                    let data: Vec<Value> = (0..inputs.len())
+                        .map(|i| json!({"index": i, "embedding": [1.0, 0.0]}))
+                        .collect();
+                    Json(json!({"data": data}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+
+    let model_cfg = json!({"id":"small","provider":"openai","model_name":"small","base_url":base_url,"api_key":"fixture"});
+    f.config
+        .set_path(
+            "ai",
+            json!({"models":[model_cfg],"default_models":{"primary":"small","fast":"small"}}),
+            &events,
+        )
+        .await
+        .unwrap();
+    write(
+        &f.roots.global_memory_roots().config_file,
+        json!({
+            "cloud_embedding": {
+                "enabled": true,
+                "endpoint": base_url,
+                "model": "fixture-embed",
+                "batch_size": 8,
+                "timeout_ms": 5000
+            }
+        }),
+    );
+
+    let stop = CancellationToken::new();
+    let digest_model = ConfiguredDigestModel {
+        catalog: DaemonModelCatalog::new(f.config.clone()),
+        stop: stop.clone(),
+    };
+    sweep(&f.roots, &f.catalog, &digest_model, &events, now, false, &stop)
+        .await
+        .unwrap();
+
+    let mut operations = Vec::new();
+    while let Ok(evt) = rx.try_recv() {
+        if evt.event == UPDATED {
+            operations.push((
+                evt.payload["operation"].as_str().unwrap_or("").to_string(),
+                evt.payload.clone(),
+            ));
+        }
+    }
+    assert!(
+        operations.iter().any(|(op, p)| op == "auto-digest" && p["written"] == 1),
+        "expected auto-digest write event, got {operations:?}"
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|(op, p)| op == "embedding-backfill" && p["embedded"] == 1),
+        "expected immediate embedding-backfill event on the same tick, got {operations:?}"
+    );
+    assert_eq!(embed_calls.lock().unwrap().as_slice(), &[1]);
+    assert!(
+        !f.persona.join(".git").exists(),
+        "consolidation was not due and must not have run"
+    );
+    server.abort();
+}

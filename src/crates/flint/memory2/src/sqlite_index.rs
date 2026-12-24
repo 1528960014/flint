@@ -183,6 +183,7 @@ impl SqliteIndex {
              );
              CREATE INDEX IF NOT EXISTS entries_scope_idx ON entries(scope);
              CREATE INDEX IF NOT EXISTS entries_updated_idx ON entries(updated_at);
+             CREATE INDEX IF NOT EXISTS entries_updated_id_idx ON entries(updated_at DESC, id DESC);
              CREATE TABLE IF NOT EXISTS indexed_files (
                  scope TEXT NOT NULL, scope_key TEXT NOT NULL, path TEXT NOT NULL,
                  version TEXT NOT NULL, PRIMARY KEY(scope, scope_key, path)
@@ -984,15 +985,19 @@ impl SqliteIndex {
         model: &str,
         scope_keys: &[(MemoryScope, String)],
         limit: usize,
-        after: Option<&str>,
+        before: Option<(&str, &str)>,
     ) -> MemoryResult<Vec<MemoryEntry>> {
         if scope_keys.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let (cursor, order) = if after.is_some() {
-            (" AND e.id > ?", "e.id ASC")
+        // Strict total order newest-first: `(e.updated_at DESC, e.id DESC)` so
+        // freshly written/updated memories always embed ahead of older backlog,
+        // and keyset pagination never skips or repeats entries with equal
+        // timestamps.
+        let cursor = if before.is_some() {
+            " AND (e.updated_at < ? OR (e.updated_at = ? AND e.id < ?))"
         } else {
-            ("", "e.updated_at DESC")
+            ""
         };
         let sql = format!(
             "SELECT {ENTRY_COLUMNS}
@@ -1001,15 +1006,17 @@ impl SqliteIndex {
              WHERE e.superseded_by IS NULL AND e.superseded_at IS NULL
                AND {}
                AND (m.entry_id IS NULL OR m.content_hash <> e.content_hash) {cursor}
-             ORDER BY {order}
+             ORDER BY e.updated_at DESC, e.id DESC
              LIMIT ?",
             scope_predicate("e", scope_keys)
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
         values.push(rusqlite::types::Value::Text(model.to_string()));
         push_scope_values(&mut values, scope_keys);
-        if let Some(after) = after {
-            values.push(after.to_owned().into());
+        if let Some((updated_at, id)) = before {
+            values.push(updated_at.to_owned().into());
+            values.push(updated_at.to_owned().into());
+            values.push(id.to_owned().into());
         }
         values.push(rusqlite::types::Value::Integer(limit as i64));
         let mut statement = self.conn.prepare(&sql)?;
@@ -1031,14 +1038,16 @@ impl SqliteIndex {
     }
 
     // Do not publish an old endpoint's in-flight response after a model switch.
+    // Returns `Ok(None)` if the fingerprint changed mid-flight, or `Ok(Some(n))`
+    // with the exact number of vector rows inserted/updated.
     pub(crate) fn store_embeddings_for(
         &mut self,
         model: &str,
         fingerprint: Option<&str>,
         embeddings: &[(String, String, Vec<f32>)],
-    ) -> MemoryResult<bool> {
+    ) -> MemoryResult<Option<usize>> {
         if embeddings.is_empty() {
-            return Ok(true);
+            return Ok(Some(0));
         }
         let now = now_rfc3339();
         let transaction = self
@@ -1053,9 +1062,10 @@ impl SqliteIndex {
                 )
                 .optional()?;
             if current.as_deref() != Some(fp) {
-                return Ok(false);
+                return Ok(None);
             }
         }
+        let mut stored_rows = 0usize;
         {
             let mut statement = transaction.prepare(
                 "INSERT INTO embeddings (entry_id, model, content_hash, dimensions, vector, updated_at)
@@ -1068,7 +1078,7 @@ impl SqliteIndex {
                      updated_at = excluded.updated_at",
             )?;
             for (entry_id, content_hash, vector) in embeddings {
-                statement.execute(params![
+                stored_rows += statement.execute(params![
                     entry_id,
                     model,
                     content_hash,
@@ -1079,7 +1089,7 @@ impl SqliteIndex {
             }
         }
         transaction.commit()?;
-        Ok(true)
+        Ok(Some(stored_rows))
     }
 
     pub fn load_vectors(

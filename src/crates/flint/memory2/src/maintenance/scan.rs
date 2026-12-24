@@ -5,15 +5,43 @@ use super::{MaintenanceWorkspace, SessionDigestCursor};
 use crate::{MemoryError, MemoryResult};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 const MIN_IDLE_MS: u64 = 3 * 60 * 1_000;
+const STALE_INPROGRESS_IDLE_MS: u64 = 60 * 60 * 1_000;
 const MAX_IDLE_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_TURNS: usize = 6;
 const MAX_CHARS: usize = 6_000;
+
+const TERMINAL_NON_COMPLETED_STATUSES: &[&str] = &[
+    "cancelled",
+    "canceled",
+    "error",
+    "failed",
+    "interrupted",
+    "aborted",
+];
+const TERMINAL_LAST_TURN_STATUSES: &[&str] = &[
+    "completed",
+    "error",
+    "failed",
+    "cancelled",
+    "canceled",
+    "interrupted",
+    "aborted",
+];
+const ZOMBIE_NON_TERMINAL_STATUSES: &[&str] = &[
+    "inprogress",
+    "in_progress",
+    "running",
+    "streaming",
+    "pending",
+    "queued",
+    "started",
+];
 
 #[derive(Debug)]
 pub(super) struct Candidate {
@@ -25,9 +53,23 @@ pub(super) struct Candidate {
     // run until after the seven-day cutoff.
     pub through: Option<usize>,
     activity_ms: u64,
+    pub idle_ms: u64,
+    /// True only when `metadata.lastTurn.status` explicitly names a known
+    /// terminal status (`completed`, `cancelled`, `failed`, etc.).
+    pub has_terminal_last_turn: bool,
     /// High-frequency delegated child sessions (`flint-delegation-*` /
     /// `subagent-*`) digest strictly after user main sessions, under a quota.
     pub delegated: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ScanOutcome {
+    pub candidates: Vec<Candidate>,
+    /// Sessions confirmed in scanned buckets to be permanently ineligible
+    /// (missing/corrupt metadata, excluded policy) or to have no remaining
+    /// unread turns, so stale `pending_through_turn_index` watermarks can be
+    /// pruned without affecting offline workspaces.
+    pub prune_pending: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -176,8 +218,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> MemoryResult<T> {
     })
 }
 
-fn eligible_metadata(dir: &Path) -> Option<Metadata> {
-    let name = dir.file_name()?.to_str()?;
+enum SessionEligibility {
+    Eligible(Metadata),
+    /// Session metadata exists and is not excluded, but its latest turn is
+    /// still running / non-terminal; leave any existing pending cursor intact.
+    Busy,
+    /// Session is confirmed hidden, subagent, opted out, or has no `metadata.json`.
+    Excluded,
+    /// Transient I/O (e.g. Windows sharing violation) or half-written JSON;
+    /// never prune its `pending_through_turn_index`.
+    TransientError,
+}
+
+fn classify_metadata(dir: &Path) -> SessionEligibility {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return SessionEligibility::Excluded;
+    };
     // A legacy child may lack labels; the current native allocator uses
     // flint-subagent-<32 lowercase hex>. A user's delegation title or a plain
     // parentSessionId is not evidence of a hidden child.
@@ -187,33 +243,39 @@ fn eligible_metadata(dir: &Path) -> Option<Metadata> {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     });
     if kernel_child || name.starts_with("sub_") || name.starts_with('.') {
-        return None;
+        return SessionEligibility::Excluded;
     }
-    let m: Metadata = read_json(&dir.join("metadata.json")).ok()?;
+    let meta_path = dir.join("metadata.json");
+    let m: Metadata = match read_json(&meta_path) {
+        Ok(m) => m,
+        Err(MemoryError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return SessionEligibility::Excluded;
+        }
+        Err(_) => return SessionEligibility::TransientError,
+    };
     if m.session_id != name
         || m.policy.excluded()
         || m.custom_metadata.as_ref().is_some_and(Policy::excluded)
-        || m.last_turn
-            .as_ref()
-            .and_then(|t| t.status.as_deref())
-            .is_some_and(|s| {
-                !one_of(
-                    Some(s),
-                    &[
-                        "completed",
-                        "error",
-                        "failed",
-                        "cancelled",
-                        "canceled",
-                        "interrupted",
-                        "aborted",
-                    ],
-                )
-            })
     {
-        return None;
+        return SessionEligibility::Excluded;
     }
-    Some(m)
+    if m.last_turn
+        .as_ref()
+        .and_then(|t| t.status.as_deref())
+        .is_some_and(|s| !one_of(Some(s), TERMINAL_LAST_TURN_STATUSES))
+    {
+        return SessionEligibility::Busy;
+    }
+    SessionEligibility::Eligible(m)
+}
+
+fn eligible_metadata(dir: &Path) -> Option<Metadata> {
+    match classify_metadata(dir) {
+        SessionEligibility::Eligible(m) => Some(m),
+        SessionEligibility::Busy
+        | SessionEligibility::Excluded
+        | SessionEligibility::TransientError => None,
+    }
 }
 
 fn activity(m: &Metadata) -> u64 {
@@ -261,8 +323,10 @@ pub(super) fn candidates(
     workspaces: &[MaintenanceWorkspace],
     cursors: &HashMap<String, SessionDigestCursor>,
     now_ms: u64,
-) -> MemoryResult<Vec<Candidate>> {
+) -> MemoryResult<ScanOutcome> {
     let mut found = Vec::new();
+    let mut keep_pending = HashSet::new();
+    let mut prune_pending = HashSet::new();
     for (workspace, ws) in workspaces.iter().enumerate() {
         if !plain_dir(&ws.sessions_dir) {
             continue;
@@ -279,12 +343,29 @@ pub(super) fn candidates(
             if !plain_dir(&session_dir) {
                 continue;
             }
-            let Some(meta) = eligible_metadata(&session_dir) else {
-                continue;
+            let dir_name = session_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned);
+            let meta = match classify_metadata(&session_dir) {
+                SessionEligibility::Eligible(m) => m,
+                SessionEligibility::Busy | SessionEligibility::TransientError => {
+                    if let Some(name) = dir_name {
+                        keep_pending.insert(name);
+                    }
+                    continue;
+                }
+                SessionEligibility::Excluded => {
+                    if let Some(name) = dir_name {
+                        prune_pending.insert(name);
+                    }
+                    continue;
+                }
             };
             let activity = activity(&meta);
             let idle = now_ms.saturating_sub(activity);
             if activity == 0 || idle < MIN_IDLE_MS {
+                keep_pending.insert(meta.session_id);
                 continue;
             }
             let cursor = cursors.get(&meta.session_id);
@@ -298,9 +379,22 @@ pub(super) fn candidates(
             };
             let after_turn_index = cursor.and_then(|c| c.last_digested_turn_index);
             let delegated = delegated_session(&meta.session_id, &meta);
+            let has_terminal_last_turn = meta
+                .last_turn
+                .as_ref()
+                .and_then(|t| t.status.as_deref())
+                .is_some_and(|s| one_of(Some(s), TERMINAL_LAST_TURN_STATUSES));
             let turns = session_dir.join("turns");
-            if !plain_dir(&turns) {
-                continue;
+            match fs::symlink_metadata(&turns) {
+                Ok(m) if !is_link(&m) && m.is_dir() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    prune_pending.insert(meta.session_id);
+                    continue;
+                }
+                _ => {
+                    keep_pending.insert(meta.session_id);
+                    continue;
+                }
             }
             let unread = pending_turns(&turns, after_turn_index).and_then(|mut files| {
                 files.try_fold(None, |max: Option<usize>, item| {
@@ -313,11 +407,15 @@ pub(super) fn candidates(
                 })
             });
             let through = match unread {
-                Ok(None) => continue,
+                Ok(None) => {
+                    prune_pending.insert(meta.session_id);
+                    continue;
+                }
                 Ok(max) => max,
                 // Let batch report the error and apply per-session backoff.
                 Err(_) => horizon,
             };
+            keep_pending.insert(meta.session_id.clone());
             found.push((
                 cursor.map_or(0, |c| c.last_digested_at_ms),
                 activity,
@@ -328,6 +426,8 @@ pub(super) fn candidates(
                     after_turn_index,
                     through,
                     activity_ms: activity,
+                    idle_ms: idle,
+                    has_terminal_last_turn,
                     delegated,
                 },
             ));
@@ -346,7 +446,11 @@ pub(super) fn candidates(
             b.workspace,
         ))
     });
-    Ok(found.into_iter().map(|(_, _, c)| c).collect())
+    prune_pending.retain(|id| !keep_pending.contains(id));
+    Ok(ScanOutcome {
+        candidates: found.into_iter().map(|(_, _, c)| c).collect(),
+        prune_pending,
+    })
 }
 
 // Project only visible dialogue; never stringify a round, a tool result, a
@@ -561,20 +665,27 @@ pub(super) fn batch(candidate: &Candidate) -> MemoryResult<Option<(usize, String
             Err(_) if last.is_some() => break, // deliver the valid prefix, retry the barrier next time
             Err(e) => return Err(e),
         };
-        if one_of(
-            Some(&turn.status),
-            &[
-                "cancelled",
-                "canceled",
-                "error",
-                "failed",
-                "interrupted",
-                "aborted",
-            ],
-        ) {
-            continue; // terminal, but not eligible content
+        if one_of(Some(&turn.status), TERMINAL_NON_COMPLETED_STATUSES) {
+            // Terminal non-completed turn: no eligible dialogue to distill, but
+            // advance the watermark past it so failed/cancelled sessions do not
+            // remain wedged in pending forever.
+            last = Some(index);
+            continue;
         }
         if !turn.status.eq_ignore_ascii_case("completed") {
+            // Only explicitly known non-terminal statuses (e.g. `inprogress`)
+            // may be skipped as crashed zombie turns, and only when superseded
+            // by a later turn file on disk OR when metadata explicitly records
+            // a terminal `lastTurn.status` and the session has been idle >= 1h.
+            // Unknown future statuses stay fail-safe (`break`).
+            if one_of(Some(&turn.status), ZOMBIE_NON_TERMINAL_STATUSES)
+                && (paths.peek().is_some()
+                    || (candidate.has_terminal_last_turn
+                        && candidate.idle_ms >= STALE_INPROGRESS_IDLE_MS))
+            {
+                last = Some(index);
+                continue;
+            }
             break; // a live or unknown turn may still acquire content
         }
         let text = turn_text(&turn);
