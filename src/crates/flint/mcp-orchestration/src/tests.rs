@@ -2146,6 +2146,63 @@ fn super_agent_propose_workflow_mcp_tool_pushes_editable_draft_and_emits_update(
     assert_eq!(listed["sessions"][0]["sessionId"], json!("sess-relay-42"));
     assert_eq!(listed["sessions"][0]["title"], json!("更新中转站"));
 
+    // Verify super_agent_archive_sessions is exposed and dispatches cleanly when wired.
+    assert!(tools
+        .list_tools()
+        .iter()
+        .any(|t| t.name == "super_agent_archive_sessions"));
+    let tools_with_archive = self::tools().with_super_agent(Arc::new(
+        SuperAgentMcpBackend::from_coordinator(coord.clone()).with_assistant_session_archiver(
+            Arc::new(|args| {
+                assert_eq!(args["assistantId"], json!("ast-1"));
+                assert_eq!(args["preset"], json!("completed_delegations"));
+                Ok(json!({
+                    "action": "archive",
+                    "assistantId": "ast-1",
+                    "archivedCount": 2,
+                    "archivedIds": ["flint-delegation-1", "flint-delegation-2"],
+                    "skippedActive": ["flint-delegation-3"],
+                    "skippedMissing": [],
+                    "hasMore": false
+                }))
+            }),
+        ),
+    ));
+    let archived_call = tools_with_archive
+        .call_tool(
+            "super_agent_archive_sessions",
+            &json!({ "assistantId": "ast-1", "preset": "completed_delegations" }),
+        )
+        .expect("super_agent_archive_sessions call");
+    assert!(
+        archived_call.mutates,
+        "super_agent_archive_sessions must be classified as a state-mutating write tool"
+    );
+    assert_eq!(archived_call.value["archivedCount"], json!(2));
+    assert_eq!(
+        archived_call.value["skippedActive"],
+        json!(["flint-delegation-3"])
+    );
+    // Mutual exclusion and raw empty/blank sessionIds validation (P2-4).
+    assert!(tools_with_archive
+        .call_tool(
+            "super_agent_archive_sessions",
+            &json!({ "assistantId": "ast-1", "sessionIds": [], "preset": "completed_delegations" }),
+        )
+        .is_err());
+    assert!(tools_with_archive
+        .call_tool(
+            "super_agent_archive_sessions",
+            &json!({ "assistantId": "ast-1", "sessionIds": [] }),
+        )
+        .is_err());
+    assert!(tools_with_archive
+        .call_tool(
+            "super_agent_archive_sessions",
+            &json!({ "assistantId": "ast-1", "sessionIds": ["   "] }),
+        )
+        .is_err());
+
     // Verify dispatch request normalizer runs before coordinator dispatch_mission.
     let git = flint_host_paths::create_command("git")
         .args(["init", "--quiet"])

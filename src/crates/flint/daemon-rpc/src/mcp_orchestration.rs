@@ -4319,6 +4319,7 @@ impl DaemonMcpOrchestrationServer {
         let workspaces_for_resolver = Arc::clone(&self.adapter.workspaces);
         let workspaces_for_dispatch = Arc::clone(&self.adapter.workspaces);
         let adapter_for_sessions = self.adapter.clone();
+        let adapter_for_archive = self.adapter.clone();
         let adapter_for_stop = self.adapter.clone();
         let adapter_for_events = self.adapter.clone();
 
@@ -4368,7 +4369,14 @@ impl DaemonMcpOrchestrationServer {
                             .filter(|q| !q.is_empty())
                             .map(str::to_lowercase);
                         let limit = request.limit.unwrap_or(50).clamp(1, 200);
-                        metas.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at));
+                        // Keep unarchived sessions ahead of archived ones; newest first within each group.
+                        metas.sort_by(|a, b| {
+                            let a_archived = a.status == SessionStatus::Archived;
+                            let b_archived = b.status == SessionStatus::Archived;
+                            a_archived
+                                .cmp(&b_archived)
+                                .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+                        });
                         let sessions: Vec<AssistantSessionSummary> = metas
                             .into_iter()
                             .filter(|m| {
@@ -4414,6 +4422,26 @@ impl DaemonMcpOrchestrationServer {
                     .map_err(|err| err.message)?
                 },
             ))
+            .with_assistant_session_archiver(Arc::new(move |arguments: Value| {
+                let adapter = adapter_for_archive.clone();
+                block_on_daemon(async move {
+                    let request: crate::flint_native::ArchiveSessionsRequest =
+                        serde_json::from_value(arguments)
+                            .map_err(|e| format!("Invalid archive sessions arguments: {e}"))?;
+                    let live_checker = adapter.flint_native.live_session_active_checker();
+                    let response = crate::flint_native::execute_super_agent_archive_sessions(
+                        &adapter.sessions,
+                        &adapter.workspaces,
+                        adapter.flint_native.super_agent_store(),
+                        live_checker,
+                        request,
+                    )
+                    .await?;
+                    serde_json::to_value(response)
+                        .map_err(|e| format!("Failed to serialize archive response: {e}"))
+                })
+                .map_err(|err| err.message)?
+            }))
             .with_dispatch_request_normalizer(Arc::new(move |mut request| {
                 let workspaces = Arc::clone(&workspaces_for_dispatch);
                 block_on_daemon(async move {

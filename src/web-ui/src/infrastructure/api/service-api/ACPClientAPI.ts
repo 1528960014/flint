@@ -4,6 +4,9 @@ import type { ImageContextData as ImageInputContextData } from './ImageContextTy
 
 // Older hosts may initialize and attach even for a snapshot read.
 const ACP_SNAPSHOT_TIMEOUT_MS = 125_000;
+// Rust runs npm upgrades under a 180s managed process-tree timeout; leave headroom
+// so the daemon reports its own timeout/error before the frontend expires.
+const ACP_CLI_UPDATE_TIMEOUT_MS = 200_000;
 
 export type AcpClientPermissionMode = 'ask' | 'allow_once' | 'reject_once';
 export type AcpClientStatus = 'configured' | 'starting' | 'running' | 'stopped' | 'failed';
@@ -49,6 +52,23 @@ export interface AcpClientRequirementProbe {
   runnable: boolean;
   notes: string[];
   antigravityCapabilities?: AntigravityCapabilities;
+}
+
+export type AcpUpdateVerification =
+  | 'confirmed_latest'
+  | 'advanced_unverified_registry';
+
+export interface AcpClientUpdateStatus {
+  id: string;
+  toolCommand: string;
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  canAutoUpdate: boolean;
+  updateCommand?: string;
+  checkedAt: number;
+  error?: string;
+  verification?: AcpUpdateVerification;
 }
 
 export interface AcpClientIdRequest {
@@ -402,6 +422,28 @@ export class ACPClientAPI {
     ACPClientAPI.invalidateClientListCache();
     ACPClientAPI.invalidateRequirementProbeCache(true);
     window.dispatchEvent(new Event('openbitfun:acp-requirements-changed'));
+  }
+
+  static async checkClientUpdates(
+    options: { force?: boolean } = {}
+  ): Promise<AcpClientUpdateStatus[]> {
+    return api.invoke<AcpClientUpdateStatus[]>('check_acp_client_updates', {
+      request: { force: options.force === true },
+    });
+  }
+
+  static async updateClient(clientId: string): Promise<AcpClientUpdateStatus> {
+    const scope = getActiveSurfaceScope();
+    const status = await api.invoke<AcpClientUpdateStatus>(
+      'update_acp_client',
+      { request: { clientId } },
+      { timeout: ACP_CLI_UPDATE_TIMEOUT_MS },
+    );
+    scope.assertCurrent('publish ACP client requirements');
+    ACPClientAPI.invalidateClientListCache();
+    ACPClientAPI.invalidateRequirementProbeCache(true);
+    window.dispatchEvent(new Event('openbitfun:acp-requirements-changed'));
+    return status;
   }
 
   static async stopClient(request: AcpClientIdRequest): Promise<void> {

@@ -290,6 +290,42 @@ pub enum SessionKind {
     EphemeralChild,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveTransition {
+    Updated,
+    AlreadyInTargetState,
+    SkippedActive,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeleteSessionSubtreeResult {
+    pub deleted_ids: Vec<String>,
+    pub missing: bool,
+}
+
+/// Extracts parent session ID from both modern `relationship.parentSessionId`
+/// and legacy `customMetadata.parentSessionId` / `customMetadata.parent_session_id`.
+fn extract_parent_session_id(meta: &SessionMetadata) -> Option<&str> {
+    meta.relationship
+        .as_ref()
+        .and_then(|rel| rel.parent_session_id.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .or_else(|| {
+            meta.custom_metadata
+                .as_ref()
+                .and_then(|cm| {
+                    cm.get("parentSessionId")
+                        .or_else(|| cm.get("parent_session_id"))
+                })
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+        })
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionStatus {
@@ -1611,6 +1647,8 @@ pub struct SessionStore {
     inner: Mutex<SessionStoreInner>,
     io_lock: Arc<Mutex<()>>,
     history_kernel: std::sync::OnceLock<Weak<crate::kernel::DaemonKernelManager>>,
+    active_session_guard:
+        std::sync::OnceLock<Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>>,
     history_writer: Arc<turn_recovery::WriterInstance>,
     // A fast native turn may finish before the renderer's first checkpoint.
     native_completions: Arc<StdMutex<BoundedLruMap<(PathBuf, String, String, usize), NativeTurnSettlement>>>,
@@ -1633,6 +1671,7 @@ impl SessionStore {
             inner: Mutex::new(SessionStoreInner { registry }),
             io_lock: Default::default(),
             history_kernel: Default::default(),
+            active_session_guard: Default::default(),
             history_writer: Default::default(),
             native_completions: Arc::new(StdMutex::new(BoundedLruMap::new(1024))),
             started_at: SystemTime::now(),
@@ -1660,6 +1699,7 @@ impl SessionStore {
             inner: Mutex::new(SessionStoreInner { registry }),
             io_lock: Default::default(),
             history_kernel: Default::default(),
+            active_session_guard: Default::default(),
             history_writer: Default::default(),
             native_completions: Arc::new(StdMutex::new(BoundedLruMap::new(1024))),
             started_at: SystemTime::now(),
@@ -1694,6 +1734,38 @@ impl SessionStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *slot = Some(bridge);
+    }
+
+    pub(crate) fn attach_active_session_guard(
+        &self,
+        guard: Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>,
+    ) {
+        let _ = self.active_session_guard.set(guard);
+    }
+
+    /// Returns `Ok(true)` if `session_id` has an active Kernel turn, a live ACP
+    /// execution, or an active Super-Agent delegation (including pre-registered
+    /// and `waiting` delegations). Propagates `Err` if live state cannot be read
+    /// so destructive/archiving callers fail closed.
+    pub(crate) fn is_session_live_running(&self, session_id: &str) -> Result<bool, String> {
+        if self
+            .history_kernel
+            .get()
+            .and_then(Weak::upgrade)
+            .is_some_and(|km| km.active_turn_id(session_id).is_some())
+        {
+            return Ok(true);
+        }
+        if self
+            .get_acp_bridge()
+            .is_some_and(|acp| acp.is_session_running(session_id))
+        {
+            return Ok(true);
+        }
+        if let Some(guard) = self.active_session_guard.get() {
+            return guard(session_id);
+        }
+        Ok(false)
     }
 
     pub(crate) fn get_acp_bridge(&self) -> Option<Arc<crate::acp_bridge::DaemonAcpBridge>> {
@@ -2037,6 +2109,27 @@ impl SessionStore {
             dir: self.bucket_dir(&bucket),
             key: bucket,
         })
+    }
+
+    /// Strict bucket locator for mutating write operations (delete/archive/unarchive):
+    /// when `scope` specifies a workspace, lookup is strictly confined to that bucket
+    /// and NEVER falls back to scanning `projects_root` across other workspaces.
+    async fn locate_session_dir_for_write(
+        &self,
+        scope: &SessionScope,
+        session_id: &str,
+    ) -> Result<Option<ResolvedSessionsDir>, String> {
+        if !scope.is_empty() {
+            let resolved = self.resolve_sessions_dir_async(scope, false).await?;
+            let dir_check = resolved.dir.clone();
+            let sid = session_id.to_string();
+            let exists =
+                tokio::task::spawn_blocking(move || session_exists_in_dir(&dir_check, &sid))
+                    .await
+                    .map_err(|err| format!("Session lookup task failed: {err}"))?;
+            return Ok(exists.then_some(resolved));
+        }
+        self.locate_session_dir_async(scope, session_id).await
     }
 
     async fn locate_session_dir_async(
@@ -2808,7 +2901,7 @@ impl SessionStore {
         Ok(())
     }
 
-    async fn load_session_turns(
+    pub(crate) async fn load_session_turns(
         &self,
         scope: SessionScope,
         session_id: &str,
@@ -2963,7 +3056,7 @@ impl SessionStore {
         self.settle_native_turn(scope, sid, tid, index, outcome, ended).await
     }
 
-    async fn save_session_turn(
+    pub(crate) async fn save_session_turn(
         &self, scope: SessionScope, turn: DialogTurnData, events: &DaemonEventBus,
     ) -> Result<(), String> {
         self.save_session_turn_inner(scope, turn, events, false).await
@@ -3206,6 +3299,154 @@ impl SessionStore {
         Ok(())
     }
 
+    fn build_live_session_checker(
+        &self,
+    ) -> impl Fn(&str) -> Result<bool, String> + Send + Sync + 'static {
+        let live_kernel = self.history_kernel.get().cloned();
+        let live_acp = self.get_acp_bridge();
+        let live_guard = self.active_session_guard.get().cloned();
+        move |candidate_id: &str| -> Result<bool, String> {
+            if live_kernel
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|km| km.active_turn_id(candidate_id).is_some())
+            {
+                return Ok(true);
+            }
+            if live_acp
+                .as_ref()
+                .is_some_and(|acp| acp.is_session_running(candidate_id))
+            {
+                return Ok(true);
+            }
+            if let Some(guard) = live_guard.as_ref() {
+                return guard(candidate_id);
+            }
+            Ok(false)
+        }
+    }
+
+    /// Atomically validates and deletes a root session together with all of its
+    /// descendant child sessions inside a single `io_lock` acquisition:
+    /// - Strictly confined to the requested workspace bucket when `scope` is non-empty.
+    /// - Resolves the full subtree using both `relationship.parentSessionId` and
+    ///   legacy `customMetadata.parentSessionId`.
+    /// - Fails closed if any session metadata in the bucket is corrupted/unreadable.
+    /// - Rejects if `expected_session_ids` is provided and the live subtree has
+    ///   expanded with previously unconfirmed child sessions.
+    /// - Rejects the entire subtree if ANY member (root or descendant) is active
+    ///   or if live-state verification fails — zero partial deletions.
+    pub(crate) async fn delete_session_subtree(
+        &self,
+        scope: SessionScope,
+        root_session_id: &str,
+        expected_session_ids: Option<&[String]>,
+        events: &DaemonEventBus,
+    ) -> Result<DeleteSessionSubtreeResult, String> {
+        validate_session_id(root_session_id)?;
+        let scope = self.enrich_scope(scope).await;
+        let _io_guard = self.io_lock.lock().await;
+        let Some(resolved) = self
+            .locate_session_dir_for_write(&scope, root_session_id)
+            .await?
+        else {
+            return Ok(DeleteSessionSubtreeResult {
+                deleted_ids: Vec::new(),
+                missing: true,
+            });
+        };
+        let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
+        let root_sid = root_session_id.to_string();
+        let expected_set: Option<HashSet<String>> = expected_session_ids.map(|ids| {
+            ids.iter()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+
+        let is_live = self.build_live_session_checker();
+        let check_bucket = bucket_dir.clone();
+        let check_root = root_sid.clone();
+        let subtree_ids = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+            let all_sessions = read_all_session_metadata_from_dirs_strict(&check_bucket)?;
+            let (by_id, children_by_parent) = build_session_subtree_index(all_sessions);
+            let post_order = collect_subtree_post_order(&check_root, &children_by_parent);
+
+            if let Some(expected) = expected_set.as_ref() {
+                let mut unexpected: Vec<String> = post_order
+                    .iter()
+                    .filter(|sid| {
+                        by_id
+                            .get(*sid)
+                            .map_or(true, SessionMetadata::published_in_history)
+                            && !expected.contains(*sid)
+                    })
+                    .cloned()
+                    .collect();
+                if !unexpected.is_empty() {
+                    unexpected.sort();
+                    return Err(format!(
+                        "Session subtree for '{check_root}' expanded since confirmation (unexpected child sessions: [{}]); refresh and confirm again",
+                        unexpected.join(", ")
+                    ));
+                }
+            }
+
+            // Atomic whole-subtree live check BEFORE deleting any node.
+            if let Some(active_id) = find_active_in_subtree(&post_order, &by_id, &is_live)? {
+                if active_id == check_root {
+                    return Err(format!(
+                        "Cannot delete active running session '{check_root}'"
+                    ));
+                }
+                return Err(format!(
+                    "Cannot delete session '{check_root}': active child session '{active_id}' is still running"
+                ));
+            }
+
+            Ok(post_order)
+        })
+        .await
+        .map_err(|err| format!("Failed to inspect session subtree before delete: {err}"))??;
+
+        if let Some(acp_bridge) = self.get_acp_bridge() {
+            for sid in &subtree_ids {
+                acp_bridge.release_session(sid).await;
+            }
+        }
+
+        let delete_ids = subtree_ids.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let now = now_unix_ms();
+            for sid in &delete_ids {
+                let session_dir = bucket_dir.join(sid);
+                let had_metadata_file = session_metadata_path(&bucket_dir, sid).is_file();
+                if session_dir.exists() {
+                    fs::remove_dir_all(&session_dir).map_err(|err| {
+                        format!(
+                            "Failed to remove session directory '{}': {err}",
+                            session_dir.display()
+                        )
+                    })?;
+                }
+                remove_session_index_entry(&bucket_dir, &count_path, sid, had_metadata_file, now)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|err| format!("Failed to delete session subtree: {err}"))??;
+        drop(_io_guard);
+
+        for sid in &subtree_ids {
+            emit_session_deleted(events, sid);
+        }
+        Ok(DeleteSessionSubtreeResult {
+            deleted_ids: subtree_ids,
+            missing: false,
+        })
+    }
+
     async fn delete_session(
         &self,
         scope: SessionScope,
@@ -3213,19 +3454,49 @@ impl SessionStore {
         events: &DaemonEventBus,
     ) -> Result<(), String> {
         validate_session_id(session_id)?;
-        // Release any active ACP runtime binding & replay journal before
-        // deleting persisted files (matching Tauri's `delete_session_with_host_effects`).
-        if let Some(acp_bridge) = self.get_acp_bridge() {
-            acp_bridge.release_session(session_id).await;
+        if self.is_session_live_running(session_id)? {
+            return Err(format!(
+                "Cannot delete active running session '{session_id}'"
+            ));
         }
         let scope = self.enrich_scope(scope).await;
         let _io_guard = self.io_lock.lock().await;
-        let Some(resolved) = self.locate_session_dir_async(&scope, session_id).await? else {
+        let Some(resolved) = self.locate_session_dir_for_write(&scope, session_id).await? else {
             return Ok(());
         };
         let bucket_dir = resolved.dir;
         let count_path = self.navigation_count_path(&bucket_dir);
         let sid = session_id.to_string();
+        // Check target session and all descendant sessions in the same bucket for
+        // in-progress turns or live runtime activity before mutating anything.
+        let is_live = self.build_live_session_checker();
+        let check_bucket = bucket_dir.clone();
+        let check_sid = sid.clone();
+        let blocking_active = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+            let all_sessions = read_all_session_metadata_from_dirs_strict(&check_bucket)?;
+            let (by_id, children_by_parent) = build_session_subtree_index(all_sessions);
+            let subtree_ids = collect_subtree_post_order(&check_sid, &children_by_parent);
+            find_active_in_subtree(&subtree_ids, &by_id, &is_live)
+        })
+        .await
+        .map_err(|err| format!("Failed to inspect session subtree before delete: {err}"))??;
+
+        if let Some(active_id) = blocking_active {
+            if active_id == session_id {
+                return Err(format!(
+                    "Cannot delete active running session '{session_id}'"
+                ));
+            }
+            return Err(format!(
+                "Cannot delete session '{session_id}': active child session '{active_id}' is still running"
+            ));
+        }
+
+        // Release any active ACP runtime binding & replay journal before
+        // deleting persisted files (matching Tauri's `delete_session_with_host_effects`).
+        if let Some(acp_bridge) = self.get_acp_bridge() {
+            acp_bridge.release_session(session_id).await;
+        }
         tokio::task::spawn_blocking(move || {
             let session_dir = bucket_dir.join(&sid);
             let had_metadata_file = session_metadata_path(&bucket_dir, &sid).is_file();
@@ -3583,36 +3854,78 @@ impl SessionStore {
         .map(|_| ())
     }
 
-    async fn set_session_archived(
+    pub(crate) async fn set_session_archived_if_inactive(
+        &self,
+        scope: SessionScope,
+        session_id: &str,
+        archived: bool,
+        extra_active_check: Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>,
+    ) -> Result<ArchiveTransition, String> {
+        validate_session_id(session_id)?;
+        let scope = self.enrich_scope(scope).await;
+        let _io_guard = self.io_lock.lock().await;
+        let Some(resolved) = self.locate_session_dir_for_write(&scope, session_id).await? else {
+            return Ok(ArchiveTransition::Missing);
+        };
+        let bucket_dir = resolved.dir;
+        let count_path = self.navigation_count_path(&bucket_dir);
+        let sid = session_id.to_string();
+        let is_live = self.build_live_session_checker();
+        tokio::task::spawn_blocking(move || {
+            let Some(mut metadata) = read_session_metadata(&bucket_dir, &sid)? else {
+                return Ok(ArchiveTransition::Missing);
+            };
+            if archived {
+                // Strictly scan the bucket under io_lock to verify that neither the target
+                // nor any descendant session is active (fail-closed on corrupted metadata
+                // or live-guard errors).
+                let all_sessions = read_all_session_metadata_from_dirs_strict(&bucket_dir)?;
+                let (by_id, children_by_parent) = build_session_subtree_index(all_sessions);
+                let subtree_ids = collect_subtree_post_order(&sid, &children_by_parent);
+                let combined_live = |candidate_id: &str| -> Result<bool, String> {
+                    if is_live(candidate_id)? {
+                        return Ok(true);
+                    }
+                    extra_active_check(candidate_id)
+                };
+                if find_active_in_subtree(&subtree_ids, &by_id, &combined_live)?.is_some() {
+                    return Ok(ArchiveTransition::SkippedActive);
+                }
+                if metadata.status == SessionStatus::Archived {
+                    return Ok(ArchiveTransition::AlreadyInTargetState);
+                }
+                metadata.status = SessionStatus::Archived;
+            } else {
+                if metadata.status != SessionStatus::Archived {
+                    return Ok(ArchiveTransition::AlreadyInTargetState);
+                }
+                metadata.status = SessionStatus::Active;
+            }
+            let now = now_unix_ms();
+            write_session_metadata(&bucket_dir, &metadata)?;
+            rebuild_and_write_index(&bucket_dir, &count_path, now)?;
+            Ok(ArchiveTransition::Updated)
+        })
+        .await
+        .map_err(|err| format!("Failed to set session archived state: {err}"))?
+    }
+
+    pub(crate) async fn set_session_archived(
         &self,
         scope: SessionScope,
         session_id: &str,
         archived: bool,
     ) -> Result<(), String> {
-        validate_session_id(session_id)?;
-        let scope = self.enrich_scope(scope).await;
-        let _io_guard = self.io_lock.lock().await;
-        let resolved = self
-            .locate_session_dir_async(&scope, session_id)
+        match self
+            .set_session_archived_if_inactive(scope, session_id, archived, Arc::new(|_| Ok(false)))
             .await?
-            .ok_or_else(|| format!("Session not found: '{session_id}'"))?;
-        let bucket_dir = resolved.dir;
-        let count_path = self.navigation_count_path(&bucket_dir);
-        let sid = session_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let mut metadata = read_session_metadata(&bucket_dir, &sid)?
-                .ok_or_else(|| format!("Session not found: '{sid}'"))?;
-            metadata.status = if archived {
-                SessionStatus::Archived
-            } else {
-                SessionStatus::Active
-            };
-            let now = now_unix_ms();
-            write_session_metadata(&bucket_dir, &metadata)?;
-            rebuild_and_write_index(&bucket_dir, &count_path, now)
-        })
-        .await
-        .map_err(|err| format!("Failed to set session archived state: {err}"))?
+        {
+            ArchiveTransition::Updated | ArchiveTransition::AlreadyInTargetState => Ok(()),
+            ArchiveTransition::SkippedActive => Err(format!(
+                "Cannot archive active running session '{session_id}'"
+            )),
+            ArchiveTransition::Missing => Err(format!("Session not found: '{session_id}'")),
+        }
     }
 
     async fn archive_all_sessions(&self, scope: SessionScope) -> Result<u32, String> {
@@ -3621,15 +3934,29 @@ impl SessionStore {
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket_dir = resolved.dir;
         let count_path = self.navigation_count_path(&bucket_dir);
+        let is_live = self.build_live_session_checker();
         tokio::task::spawn_blocking(move || {
-            let sessions = read_all_session_metadata(&bucket_dir)?;
-            let mut count: u32 = 0;
-            for mut meta in sessions {
+            let sessions = read_all_session_metadata_from_dirs_strict(&bucket_dir)?;
+            let (by_id, children_by_parent) = build_session_subtree_index(sessions);
+            // Phase 1: check every candidate subtree BEFORE mutating any file so live-guard
+            // errors fail closed with zero partial writes.
+            let mut to_archive: Vec<SessionMetadata> = Vec::new();
+            for meta in by_id.values() {
                 if meta.visible_in_navigation() && meta.session_kind == SessionKind::Standard {
-                    meta.status = SessionStatus::Archived;
-                    write_session_metadata(&bucket_dir, &meta)?;
-                    count = count.saturating_add(1);
+                    let subtree_ids =
+                        collect_subtree_post_order(&meta.session_id, &children_by_parent);
+                    if find_active_in_subtree(&subtree_ids, &by_id, &is_live)?.is_some() {
+                        continue;
+                    }
+                    to_archive.push(meta.clone());
                 }
+            }
+            // Phase 2: persist archived status for verified inactive sessions.
+            let mut count: u32 = 0;
+            for mut meta in to_archive {
+                meta.status = SessionStatus::Archived;
+                write_session_metadata(&bucket_dir, &meta)?;
+                count = count.saturating_add(1);
             }
             if count > 0 {
                 rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())?;
@@ -3661,22 +3988,47 @@ impl SessionStore {
         let resolved = self.resolve_sessions_dir_async(&scope, false).await?;
         let bucket_dir = resolved.dir;
         let count_path = self.navigation_count_path(&bucket_dir);
-        let deleted_ids = tokio::task::spawn_blocking(move || {
-            let sessions = read_all_session_metadata(&bucket_dir)?;
-            let mut deleted_ids = Vec::new();
-            for meta in sessions {
+        let is_live = self.build_live_session_checker();
+        let check_bucket = bucket_dir.clone();
+        // Phase 1: verify all archived candidates and their subtrees BEFORE deleting anything
+        // so live-guard failures or corrupted metadata fail closed with zero partial deletions.
+        let to_delete = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+            let sessions = read_all_session_metadata_from_dirs_strict(&check_bucket)?;
+            let (by_id, children_by_parent) = build_session_subtree_index(sessions);
+            let mut eligible = Vec::new();
+            for meta in by_id.values() {
                 if !meta.is_hidden_from_user_lists() && meta.status == SessionStatus::Archived {
-                    let dir = bucket_dir.join(&meta.session_id);
-                    if dir.exists() {
-                        fs::remove_dir_all(&dir).map_err(|err| {
-                            format!(
-                                "Failed to delete archived session '{}': {err}",
-                                meta.session_id
-                            )
-                        })?;
+                    let subtree_ids =
+                        collect_subtree_post_order(&meta.session_id, &children_by_parent);
+                    if find_active_in_subtree(&subtree_ids, &by_id, &is_live)?.is_some() {
+                        continue;
                     }
-                    deleted_ids.push(meta.session_id);
+                    eligible.push(meta.session_id.clone());
                 }
+            }
+            eligible.sort();
+            Ok(eligible)
+        })
+        .await
+        .map_err(|err| format!("Failed to inspect archived sessions before delete: {err}"))??;
+
+        if let Some(acp_bridge) = self.get_acp_bridge() {
+            for sid in &to_delete {
+                acp_bridge.release_session(sid).await;
+            }
+        }
+
+        let delete_ids = to_delete.clone();
+        let deleted_ids = tokio::task::spawn_blocking(move || {
+            let mut deleted_ids = Vec::new();
+            for sid in delete_ids {
+                let dir = bucket_dir.join(&sid);
+                if dir.exists() {
+                    fs::remove_dir_all(&dir).map_err(|err| {
+                        format!("Failed to delete archived session '{sid}': {err}")
+                    })?;
+                }
+                deleted_ids.push(sid);
             }
             if !deleted_ids.is_empty() {
                 rebuild_and_write_index(&bucket_dir, &count_path, now_unix_ms())?;
@@ -4620,6 +4972,127 @@ fn write_session_metadata(bucket_dir: &Path, metadata: &SessionMetadata) -> Resu
     }
     invalidate_bucket_cache(bucket_dir);
     Ok(())
+}
+
+fn build_session_subtree_index(
+    all_sessions: Vec<SessionMetadata>,
+) -> (HashMap<String, SessionMetadata>, HashMap<String, Vec<String>>) {
+    let mut by_id: HashMap<String, SessionMetadata> = HashMap::with_capacity(all_sessions.len());
+    let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    for meta in all_sessions {
+        if let Some(parent_id) = extract_parent_session_id(&meta) {
+            children_by_parent
+                .entry(parent_id.to_string())
+                .or_default()
+                .push(meta.session_id.clone());
+        }
+        by_id.insert(meta.session_id.clone(), meta);
+    }
+    (by_id, children_by_parent)
+}
+
+fn collect_subtree_post_order(
+    root_id: &str,
+    children_by_parent: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut post_order = Vec::new();
+    let mut stack: Vec<(String, bool)> = vec![(root_id.to_string(), false)];
+    while let Some((current, expanded)) = stack.pop() {
+        if expanded {
+            post_order.push(current);
+            continue;
+        }
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        stack.push((current.clone(), true));
+        if let Some(children) = children_by_parent.get(&current) {
+            for child in children {
+                if !visited.contains(child) {
+                    stack.push((child.clone(), false));
+                }
+            }
+        }
+    }
+    post_order
+}
+
+fn find_active_in_subtree<F>(
+    subtree_ids: &[String],
+    by_id: &HashMap<String, SessionMetadata>,
+    is_live: &F,
+) -> Result<Option<String>, String>
+where
+    F: Fn(&str) -> Result<bool, String>,
+{
+    for sid in subtree_ids {
+        if is_live(sid)? {
+            return Ok(Some(sid.clone()));
+        }
+        if let Some(meta) = by_id.get(sid) {
+            if meta
+                .last_turn
+                .as_ref()
+                .is_some_and(|lt| lt.status == TurnStatus::InProgress)
+            {
+                return Ok(Some(sid.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Strictly scans all session directories in `bucket_dir`, failing closed if any
+/// `metadata.json` is unreadable or corrupted so destructive delete/archive
+/// operations can never silently miss a child session in the subtree graph.
+fn read_all_session_metadata_from_dirs_strict(
+    bucket_dir: &Path,
+) -> Result<Vec<SessionMetadata>, String> {
+    if !bucket_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(bucket_dir).map_err(|err| {
+        format!(
+            "Failed to read sessions directory '{}': {err}",
+            bucket_dir.display()
+        )
+    })?;
+    let mut sessions = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|err| {
+            format!(
+                "Failed to inspect entry in sessions directory '{}': {err}",
+                bucket_dir.display()
+            )
+        })?;
+        let file_type = entry.file_type().map_err(|err| {
+            format!(
+                "Failed to read file type in sessions directory '{}': {err}",
+                entry.path().display()
+            )
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if validate_session_id(&name).is_err() {
+            continue;
+        }
+        match read_session_metadata(bucket_dir, &name) {
+            Ok(Some(meta)) => sessions.push(meta),
+            Ok(None) => {}
+            Err(err) => {
+                return Err(format!(
+                    "Refusing mutation: corrupted or unreadable metadata for session '{name}' in '{}': {err}",
+                    bucket_dir.display()
+                ));
+            }
+        }
+    }
+    Ok(sessions)
 }
 
 fn read_all_session_metadata_from_dirs(bucket_dir: &Path) -> Result<Vec<SessionMetadata>, String> {
@@ -7008,6 +7481,29 @@ pub fn register_session_commands_with_kernel(
                 let req = unwrap_request(&params);
                 let session_id = required_str_field(req, &["session_id", "sessionId"], "session_id")?;
                 let scope = SessionScope::from_value(req);
+                let cascade = bool_field(req, &["cascade"]).unwrap_or(false);
+                let expected_ids = req
+                    .get("expected_session_ids")
+                    .or_else(|| req.get("expectedSessionIds"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                    });
+                if cascade || expected_ids.is_some() {
+                    let result = store
+                        .delete_session_subtree(scope, &session_id, expected_ids.as_deref(), &events)
+                        .await?;
+                    if let Some(kernel_mgr) = &km {
+                        for sid in &result.deleted_ids {
+                            kernel_mgr.close_session(sid);
+                        }
+                    }
+                    return serde_json::to_value(result)
+                        .map_err(|err| format!("Failed to serialize delete_persisted_session result: {err}"));
+                }
                 store.delete_session(scope, &session_id, &events).await?;
                 if let Some(kernel_mgr) = &km {
                     kernel_mgr.close_session(&session_id);
@@ -10527,6 +11023,985 @@ mod tests {
         // Fallback scan when parent hint is absent.
         let via_scan = resolve_kernel_session_dir(Some(&root), child_id, None);
         assert_eq!(via_scan.as_deref(), Some(nested.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delete_session_refuses_active_session_and_parent_with_running_child() {
+        let root = fresh_temp_root("delete-active-subtree");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-delete-guard".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+
+        let parent_meta = serde_json::json!({
+            "schema_version": 2,
+            "sessionId": "parent-idle",
+            "sessionName": "Parent Idle",
+            "agentType": "Standard",
+            "sessionKind": "standard",
+            "modelName": "gpt-5",
+            "createdAt": 1000,
+            "lastActiveAt": 1000,
+            "status": "active",
+            "workspaceId": "ws-delete-guard",
+        });
+        let child_meta = serde_json::json!({
+            "schema_version": 2,
+            "sessionId": "child-running",
+            "sessionName": "Child Running",
+            "agentType": "Standard",
+            "sessionKind": "standard",
+            "modelName": "gpt-5",
+            "createdAt": 1001,
+            "lastActiveAt": 1001,
+            "status": "active",
+            "workspaceId": "ws-delete-guard",
+            "sessionRelationship": {
+                "kind": "btw",
+                "parentSessionId": "parent-idle"
+            },
+            "lastTurn": {
+                "turnId": "t-1",
+                "turnIndex": 0,
+                "status": "inprogress"
+            }
+        });
+        fs::create_dir_all(bucket.join("parent-idle")).unwrap();
+        fs::write(
+            bucket.join("parent-idle").join("metadata.json"),
+            serde_json::to_vec(&parent_meta).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(bucket.join("child-running")).unwrap();
+        fs::write(
+            bucket.join("child-running").join("metadata.json"),
+            serde_json::to_vec(&child_meta).unwrap(),
+        )
+        .unwrap();
+
+        // Direct delete of running child is rejected.
+        let child_err = store
+            .delete_session(scope.clone(), "child-running", &events)
+            .await
+            .expect_err("running child delete must be rejected");
+        assert!(child_err.contains("active running session"));
+        assert!(bucket.join("child-running").join("metadata.json").exists());
+
+        // Cascade-risk delete of idle parent with running child is rejected.
+        let parent_err = store
+            .delete_session(scope.clone(), "parent-idle", &events)
+            .await
+            .expect_err("parent with running child must be rejected");
+        assert!(parent_err.contains("child-running"));
+        assert!(bucket.join("parent-idle").join("metadata.json").exists());
+        assert!(bucket.join("child-running").join("metadata.json").exists());
+
+        // Once child finishes, parent deletion succeeds cleanly.
+        let mut child_done = child_meta.clone();
+        child_done["lastTurn"]["status"] = serde_json::json!("completed");
+        fs::write(
+            bucket.join("child-running").join("metadata.json"),
+            serde_json::to_vec(&child_done).unwrap(),
+        )
+        .unwrap();
+        store
+            .delete_session(scope, "parent-idle", &events)
+            .await
+            .expect("idle parent with completed child can be deleted");
+        assert!(!bucket.join("parent-idle").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delete_session_subtree_rejects_active_parent_with_idle_child_and_expanded_subtree() {
+        let root = fresh_temp_root("delete-subtree-atomic");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-subtree-atomic".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+
+        let write_meta = |sid: &str, value: serde_json::Value| {
+            fs::create_dir_all(bucket.join(sid)).unwrap();
+            fs::write(
+                bucket.join(sid).join("metadata.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // Parent becomes active AFTER confirmation while both a modern relationship child
+        // and a legacy customMetadata.parentSessionId child are idle.
+        write_meta(
+            "root-active-now",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "root-active-now",
+                "sessionName": "Root Active Now",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-subtree-atomic",
+                "lastTurn": { "turnId": "t-p", "turnIndex": 0, "status": "inprogress" }
+            }),
+        );
+        write_meta(
+            "child-idle-rel",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-idle-rel",
+                "sessionName": "Idle Rel Child",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1001,
+                "lastActiveAt": 1001,
+                "status": "active",
+                "workspaceId": "ws-subtree-atomic",
+                "sessionRelationship": { "kind": "btw", "parentSessionId": "root-active-now" }
+            }),
+        );
+        write_meta(
+            "child-idle-legacy",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-idle-legacy",
+                "sessionName": "Idle Legacy Child",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1002,
+                "lastActiveAt": 1002,
+                "status": "active",
+                "workspaceId": "ws-subtree-atomic",
+                "customMetadata": { "parentSessionId": "root-active-now" }
+            }),
+        );
+
+        let err = store
+            .delete_session_subtree(
+                scope.clone(),
+                "root-active-now",
+                Some(&[
+                    "root-active-now".to_string(),
+                    "child-idle-rel".to_string(),
+                    "child-idle-legacy".to_string(),
+                ]),
+                &events,
+            )
+            .await
+            .expect_err("active parent must reject entire subtree without deleting idle children");
+        assert!(err.contains("root-active-now"));
+        assert!(bucket.join("root-active-now").join("metadata.json").exists());
+        assert!(bucket.join("child-idle-rel").join("metadata.json").exists());
+        assert!(bucket.join("child-idle-legacy").join("metadata.json").exists());
+
+        // Mark parent completed, then test expanded subtree guard: caller only confirmed
+        // root + child-idle-rel, while child-idle-legacy exists -> MUST refuse deletion.
+        write_meta(
+            "root-active-now",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "root-active-now",
+                "sessionName": "Root Completed",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-subtree-atomic",
+                "lastTurn": { "turnId": "t-p", "turnIndex": 0, "status": "completed" }
+            }),
+        );
+        let expand_err = store
+            .delete_session_subtree(
+                scope.clone(),
+                "root-active-now",
+                Some(&["root-active-now".to_string(), "child-idle-rel".to_string()]),
+                &events,
+            )
+            .await
+            .expect_err("expanded subtree beyond confirmed IDs must be rejected");
+        assert!(expand_err.contains("expanded since confirmation"));
+        assert!(bucket.join("child-idle-legacy").join("metadata.json").exists());
+
+        // With all 3 IDs confirmed and all idle, atomic subtree delete removes all 3.
+        let deleted = store
+            .delete_session_subtree(
+                scope,
+                "root-active-now",
+                Some(&[
+                    "root-active-now".to_string(),
+                    "child-idle-rel".to_string(),
+                    "child-idle-legacy".to_string(),
+                ]),
+                &events,
+            )
+            .await
+            .expect("confirmed idle subtree should delete atomically");
+        assert!(!deleted.missing);
+        assert_eq!(deleted.deleted_ids.len(), 3);
+        assert!(!bucket.join("root-active-now").exists());
+        assert!(!bucket.join("child-idle-rel").exists());
+        assert!(!bucket.join("child-idle-legacy").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn explicit_workspace_writes_never_fall_back_to_other_assistant_bucket() {
+        let root = fresh_temp_root("strict-bucket-writes");
+        let roots = FlintStorageRoots::from_user_root(root.join("user"));
+        let ws_store = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let ws_a = ws_store
+            .create_assistant_workspace(Some("Assistant A"), None, None)
+            .await
+            .unwrap();
+        let ws_b = ws_store
+            .create_assistant_workspace(Some("Assistant B"), None, None)
+            .await
+            .unwrap();
+        let store = SessionStore::with_roots(roots, Some(Arc::clone(&ws_store)));
+        let events = DaemonEventBus::new(16);
+
+        let bucket_a = store
+            .resolve_storage_directory(Some(&ws_a.id), Some(&ws_a.root_path), None)
+            .await
+            .unwrap();
+        let bucket_b = store
+            .resolve_storage_directory(Some(&ws_b.id), Some(&ws_b.root_path), None)
+            .await
+            .unwrap();
+
+        for (ws_ref, bkt) in [(&ws_a, &bucket_a), (&ws_b, &bucket_b)] {
+            fs::create_dir_all(bkt.join("session-X")).unwrap();
+            fs::write(
+                bkt.join("session-X").join("metadata.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "schema_version": 2,
+                    "sessionId": "session-X",
+                    "sessionName": "Shared Session X",
+                    "agentType": "Standard",
+                    "sessionKind": "standard",
+                    "modelName": "gpt-5",
+                    "createdAt": 1000,
+                    "lastActiveAt": 1000,
+                    "status": "active",
+                    "workspaceId": ws_ref.id,
+                    "workspacePath": ws_ref.root_path,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        let scope_a = SessionScope {
+            workspace_id: Some(ws_a.id.clone()),
+            ..Default::default()
+        };
+        let scope_b = SessionScope {
+            workspace_id: Some(ws_b.id.clone()),
+            ..Default::default()
+        };
+
+        // 1. Delete A's session-X -> succeeds, B's session-X remains intact.
+        let first_del = store
+            .delete_session_subtree(scope_a.clone(), "session-X", None, &events)
+            .await
+            .expect("delete A's session-X");
+        assert!(!first_del.missing);
+        assert_eq!(first_del.deleted_ids, vec!["session-X"]);
+        assert!(!bucket_a.join("session-X").exists());
+        assert!(bucket_b.join("session-X").join("metadata.json").exists());
+
+        // 2. Second delete targeting A's session-X -> returns Missing and MUST NOT touch B.
+        let second_del = store
+            .delete_session_subtree(scope_a.clone(), "session-X", None, &events)
+            .await
+            .expect("second delete on A should return missing");
+        assert!(second_del.missing);
+        assert!(second_del.deleted_ids.is_empty());
+        assert!(bucket_b.join("session-X").join("metadata.json").exists());
+
+        // 3. Archive targeting A's already-deleted session-X -> returns Missing and MUST NOT archive B.
+        let archive_a = store
+            .set_session_archived_if_inactive(
+                scope_a,
+                "session-X",
+                true,
+                Arc::new(|_| Ok(false)),
+            )
+            .await
+            .expect("archive call returns Missing outcome");
+        assert_eq!(archive_a, ArchiveTransition::Missing);
+        let meta_b = store
+            .load_session_metadata(scope_b, "session-X")
+            .await
+            .unwrap()
+            .expect("B's session-X must remain untouched");
+        assert_eq!(meta_b.status, SessionStatus::Active);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn archive_and_delete_fail_closed_when_active_guard_errors() {
+        let root = fresh_temp_root("fail-closed-guard");
+        let store = SessionStore::new(root.clone());
+        store.attach_active_session_guard(Arc::new(|_sid| {
+            Err("super-agent delegation db unavailable".to_string())
+        }));
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-fail-closed".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        fs::create_dir_all(bucket.join("sess-idle")).unwrap();
+        fs::write(
+            bucket.join("sess-idle").join("metadata.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "sess-idle",
+                "sessionName": "Idle Session",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-fail-closed",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let archive_err = store
+            .set_session_archived(scope.clone(), "sess-idle", true)
+            .await
+            .expect_err("archive must fail closed when active guard errors");
+        assert!(archive_err.contains("delegation db unavailable"));
+
+        let delete_err = store
+            .delete_session_subtree(scope.clone(), "sess-idle", None, &events)
+            .await
+            .expect_err("delete must fail closed when active guard errors");
+        assert!(delete_err.contains("delegation db unavailable"));
+
+        let meta = store
+            .load_session_metadata(scope, "sess-idle")
+            .await
+            .unwrap()
+            .expect("session must remain intact on disk");
+        assert_eq!(meta.status, SessionStatus::Active);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delete_session_subtree_handles_archived_and_subagent_children_and_blocks_if_active() {
+        let root = fresh_temp_root("subtree-archived-subagent");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-hidden-children".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        let write_meta = |sid: &str, value: serde_json::Value| {
+            fs::create_dir_all(bucket.join(sid)).unwrap();
+            fs::write(
+                bucket.join(sid).join("metadata.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_meta(
+            "parent-root",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "parent-root",
+                "sessionName": "Parent",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-hidden-children",
+            }),
+        );
+        write_meta(
+            "child-archived",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-archived",
+                "sessionName": "Archived Child",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1001,
+                "lastActiveAt": 1001,
+                "status": "archived",
+                "workspaceId": "ws-hidden-children",
+                "sessionRelationship": { "kind": "btw", "parentSessionId": "parent-root" }
+            }),
+        );
+        write_meta(
+            "child-subagent",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-subagent",
+                "sessionName": "Subagent Child",
+                "agentType": "Standard",
+                "sessionKind": "subagent",
+                "modelName": "gpt-5",
+                "createdAt": 1002,
+                "lastActiveAt": 1002,
+                "status": "active",
+                "workspaceId": "ws-hidden-children",
+                "sessionRelationship": { "kind": "subagent", "parentSessionId": "parent-root" },
+                "lastTurn": { "turnId": "t-sub", "turnIndex": 0, "status": "inprogress" }
+            }),
+        );
+
+        let all_expected = vec![
+            "parent-root".to_string(),
+            "child-archived".to_string(),
+            "child-subagent".to_string(),
+        ];
+        // Active hidden subagent child must reject whole-subtree deletion.
+        let active_err = store
+            .delete_session_subtree(scope.clone(), "parent-root", Some(&all_expected), &events)
+            .await
+            .expect_err("active subagent child must block parent subtree delete");
+        assert!(active_err.contains("child-subagent"));
+        assert!(bucket.join("parent-root").exists());
+        assert!(bucket.join("child-archived").exists());
+        assert!(bucket.join("child-subagent").exists());
+
+        // Once hidden subagent finishes, supplying full expected_session_ids deletes entire subtree cleanly.
+        write_meta(
+            "child-subagent",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-subagent",
+                "sessionName": "Subagent Child",
+                "agentType": "Standard",
+                "sessionKind": "subagent",
+                "modelName": "gpt-5",
+                "createdAt": 1002,
+                "lastActiveAt": 1002,
+                "status": "active",
+                "workspaceId": "ws-hidden-children",
+                "sessionRelationship": { "kind": "subagent", "parentSessionId": "parent-root" },
+                "lastTurn": { "turnId": "t-sub", "turnIndex": 0, "status": "completed" }
+            }),
+        );
+        let res = store
+            .delete_session_subtree(scope, "parent-root", Some(&all_expected), &events)
+            .await
+            .expect("idle parent with archived + subagent children should delete cleanly");
+        assert_eq!(res.deleted_ids.len(), 3);
+        assert!(!bucket.join("parent-root").exists());
+        assert!(!bucket.join("child-archived").exists());
+        assert!(!bucket.join("child-subagent").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delete_session_subtree_aligns_expected_ids_with_real_list_persisted_sessions() {
+        let root = fresh_temp_root("subtree-real-list-alignment");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-real-list-align".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        let write_meta = |sid: &str, value: serde_json::Value| {
+            fs::create_dir_all(bucket.join(sid)).unwrap();
+            fs::write(
+                bucket.join(sid).join("metadata.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_meta(
+            "parent-root",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "parent-root",
+                "sessionName": "Parent Root",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "turnCount": 1,
+                "messageCount": 2,
+                "workspaceId": "ws-real-list-align",
+            }),
+        );
+        write_meta(
+            "child-archived",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-archived",
+                "sessionName": "Archived Child",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1001,
+                "lastActiveAt": 1001,
+                "status": "archived",
+                "turnCount": 1,
+                "messageCount": 2,
+                "workspaceId": "ws-real-list-align",
+                "sessionRelationship": { "kind": "btw", "parentSessionId": "parent-root" }
+            }),
+        );
+        write_meta(
+            "child-subagent",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-subagent",
+                "sessionName": "Hidden Subagent Child",
+                "agentType": "Standard",
+                "sessionKind": "subagent",
+                "modelName": "gpt-5",
+                "createdAt": 1002,
+                "lastActiveAt": 1002,
+                "status": "active",
+                "turnCount": 1,
+                "messageCount": 2,
+                "workspaceId": "ws-real-list-align",
+                "sessionRelationship": { "kind": "subagent", "parentSessionId": "parent-root" },
+                "lastTurn": { "turnId": "t-sub", "turnIndex": 0, "status": "inprogress" }
+            }),
+        );
+
+        // Build expected_session_ids from the REAL `list_persisted_sessions` API (not fabricated):
+        // it naturally contains `parent-root` and `child-archived`, while omitting hidden `child-subagent`.
+        let initial_listed: Vec<String> = store
+            .list_persisted_sessions(scope.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.session_id)
+            .collect();
+        assert!(initial_listed.contains(&"parent-root".to_string()));
+        assert!(initial_listed.contains(&"child-archived".to_string()));
+        assert!(
+            !initial_listed.contains(&"child-subagent".to_string()),
+            "real list_persisted_sessions must hide subagent sessions"
+        );
+
+        // 1. Active hidden subagent MUST still reject the entire subtree deletion.
+        let active_err = store
+            .delete_session_subtree(scope.clone(), "parent-root", Some(&initial_listed), &events)
+            .await
+            .expect_err("active hidden subagent must still block parent subtree delete");
+        assert!(active_err.contains("child-subagent"));
+        assert!(bucket.join("parent-root").exists());
+        assert!(bucket.join("child-archived").exists());
+        assert!(bucket.join("child-subagent").exists());
+
+        // Mark hidden subagent idle, then add a new unconfirmed visible child session.
+        write_meta(
+            "child-subagent",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-subagent",
+                "sessionName": "Hidden Subagent Child",
+                "agentType": "Standard",
+                "sessionKind": "subagent",
+                "modelName": "gpt-5",
+                "createdAt": 1002,
+                "lastActiveAt": 1002,
+                "status": "active",
+                "turnCount": 1,
+                "messageCount": 2,
+                "workspaceId": "ws-real-list-align",
+                "sessionRelationship": { "kind": "subagent", "parentSessionId": "parent-root" },
+                "lastTurn": { "turnId": "t-sub", "turnIndex": 0, "status": "completed" }
+            }),
+        );
+        write_meta(
+            "child-new-visible",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "child-new-visible",
+                "sessionName": "New Visible Child",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1003,
+                "lastActiveAt": 1003,
+                "status": "active",
+                "turnCount": 1,
+                "messageCount": 2,
+                "workspaceId": "ws-real-list-align",
+                "sessionRelationship": { "kind": "btw", "parentSessionId": "parent-root" }
+            }),
+        );
+
+        // 3. Unconfirmed visible child MUST still trigger `expanded since confirmation`.
+        let expand_err = store
+            .delete_session_subtree(scope.clone(), "parent-root", Some(&initial_listed), &events)
+            .await
+            .expect_err("new visible child beyond confirmed list must still be rejected");
+        assert!(expand_err.contains("expanded since confirmation"));
+        assert!(expand_err.contains("child-new-visible"));
+        assert!(bucket.join("parent-root").exists());
+        assert!(bucket.join("child-new-visible").exists());
+
+        // 2. After refreshing expected_session_ids from REAL `list_persisted_sessions` (still
+        //    omitting hidden `child-subagent`), atomic subtree delete succeeds and removes all 4.
+        let refreshed_listed: Vec<String> = store
+            .list_persisted_sessions(scope.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.session_id)
+            .collect();
+        assert!(refreshed_listed.contains(&"child-new-visible".to_string()));
+        assert!(!refreshed_listed.contains(&"child-subagent".to_string()));
+
+        let deleted = store
+            .delete_session_subtree(scope, "parent-root", Some(&refreshed_listed), &events)
+            .await
+            .expect("idle subtree with hidden subagent must delete cleanly using real listed IDs");
+        assert!(!deleted.missing);
+        assert_eq!(deleted.deleted_ids.len(), 4);
+        assert!(!bucket.join("parent-root").exists());
+        assert!(!bucket.join("child-archived").exists());
+        assert!(!bucket.join("child-subagent").exists());
+        assert!(!bucket.join("child-new-visible").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn set_session_archived_if_inactive_rejects_parent_with_active_descendant() {
+        let root = fresh_temp_root("archive-active-descendant");
+        let store = SessionStore::new(root.clone());
+        let scope = SessionScope {
+            workspace_id: Some("ws-archive-subtree".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        let write_meta = |sid: &str, value: serde_json::Value| {
+            fs::create_dir_all(bucket.join(sid)).unwrap();
+            fs::write(
+                bucket.join(sid).join("metadata.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_meta(
+            "parent-idle",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "parent-idle",
+                "sessionName": "Parent Idle",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-archive-subtree",
+            }),
+        );
+        write_meta(
+            "grandchild-running",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "grandchild-running",
+                "sessionName": "Child Running",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1001,
+                "lastActiveAt": 1001,
+                "status": "active",
+                "workspaceId": "ws-archive-subtree",
+                "customMetadata": { "parentSessionId": "parent-idle" },
+                "lastTurn": { "turnId": "t-1", "turnIndex": 0, "status": "inprogress" }
+            }),
+        );
+
+        let outcome = store
+            .set_session_archived_if_inactive(
+                scope.clone(),
+                "parent-idle",
+                true,
+                Arc::new(|_| Ok(false)),
+            )
+            .await
+            .expect("returns SkippedActive without error");
+        assert_eq!(outcome, ArchiveTransition::SkippedActive);
+        assert!(store
+            .set_session_archived(scope.clone(), "parent-idle", true)
+            .await
+            .is_err());
+
+        // Mark child completed on disk, but keep it active via extra_active_check -> still SkippedActive.
+        write_meta(
+            "grandchild-running",
+            serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "grandchild-running",
+                "sessionName": "Child Running",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1001,
+                "lastActiveAt": 1001,
+                "status": "active",
+                "workspaceId": "ws-archive-subtree",
+                "customMetadata": { "parentSessionId": "parent-idle" },
+                "lastTurn": { "turnId": "t-1", "turnIndex": 0, "status": "completed" }
+            }),
+        );
+        let guarded = store
+            .set_session_archived_if_inactive(
+                scope.clone(),
+                "parent-idle",
+                true,
+                Arc::new(|sid| Ok(sid == "grandchild-running")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(guarded, ArchiveTransition::SkippedActive);
+
+        // Once descendant is completely idle, archiving succeeds.
+        let archived = store
+            .set_session_archived_if_inactive(
+                scope.clone(),
+                "parent-idle",
+                true,
+                Arc::new(|_| Ok(false)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(archived, ArchiveTransition::Updated);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn bulk_archive_and_delete_all_archived_respect_live_guard_and_fail_closed() {
+        let root = fresh_temp_root("bulk-rpc-live-guard");
+        let guard_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let store = SessionStore::new(root.clone());
+        let mode_clone = Arc::clone(&guard_mode);
+        store.attach_active_session_guard(Arc::new(move |sid| match mode_clone.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(sid == "live-guarded" || sid == "archived-live-child"),
+            _ => Err("live guard backend unreachable".to_string()),
+        }));
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-bulk-guard".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        let write_meta = |sid: &str, value: serde_json::Value| {
+            fs::create_dir_all(bucket.join(sid)).unwrap();
+            fs::write(
+                bucket.join(sid).join("metadata.json"),
+                serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // Visible standard sessions for archive_all_sessions:
+        // 1. idle-ok -> should archive
+        // 2. live-guarded -> active via live guard, must be skipped
+        // 3. parent-of-active -> child is inprogress, must be skipped
+        for (sid, status, extra) in [
+            ("idle-ok", "active", serde_json::json!({})),
+            ("live-guarded", "active", serde_json::json!({})),
+            ("parent-of-active", "active", serde_json::json!({})),
+            (
+                "child-inprogress",
+                "active",
+                serde_json::json!({
+                    "sessionRelationship": { "kind": "btw", "parentSessionId": "parent-of-active" },
+                    "lastTurn": { "turnId": "t-c", "turnIndex": 0, "status": "inprogress" }
+                }),
+            ),
+            ("archived-idle", "archived", serde_json::json!({})),
+            ("archived-parent-of-live", "archived", serde_json::json!({})),
+            (
+                "archived-live-child",
+                "archived",
+                serde_json::json!({
+                    "sessionRelationship": { "kind": "btw", "parentSessionId": "archived-parent-of-live" }
+                }),
+            ),
+        ] {
+            let mut obj = serde_json::json!({
+                "schema_version": 2,
+                "sessionId": sid,
+                "sessionName": sid,
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": status,
+                "workspaceId": "ws-bulk-guard",
+                "turnCount": 1,
+                "messageCount": 2,
+            });
+            if let Some(map) = extra.as_object() {
+                for (k, v) in map {
+                    obj[k] = v.clone();
+                }
+            }
+            write_meta(sid, obj);
+        }
+
+        // archive_all_sessions must only archive `idle-ok` and skip active/guarded ones.
+        let archived_count = store.archive_all_sessions(scope.clone()).await.unwrap();
+        assert_eq!(archived_count, 1);
+        assert_eq!(
+            store.load_session_metadata(scope.clone(), "idle-ok").await.unwrap().unwrap().status,
+            SessionStatus::Archived
+        );
+        assert_eq!(
+            store.load_session_metadata(scope.clone(), "live-guarded").await.unwrap().unwrap().status,
+            SessionStatus::Active
+        );
+        assert_eq!(
+            store.load_session_metadata(scope.clone(), "parent-of-active").await.unwrap().unwrap().status,
+            SessionStatus::Active
+        );
+
+        // delete_all_archived_sessions must delete `archived-idle` + `idle-ok`, but skip
+        // `archived-live-child` and `archived-parent-of-live`.
+        let deleted = store
+            .delete_all_archived_sessions(scope.clone(), &events)
+            .await
+            .unwrap();
+        assert_eq!(deleted, vec!["archived-idle", "idle-ok"]);
+        assert!(bucket.join("archived-parent-of-live").exists());
+        assert!(bucket.join("archived-live-child").exists());
+
+        // When live guard errors, both archive_all_sessions and delete_all_archived_sessions
+        // must fail closed with zero mutations.
+        guard_mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let archive_err = store
+            .archive_all_sessions(scope.clone())
+            .await
+            .expect_err("archive_all_sessions must fail closed on guard error");
+        assert!(archive_err.contains("live guard backend unreachable"));
+        let delete_err = store
+            .delete_all_archived_sessions(scope.clone(), &events)
+            .await
+            .expect_err("delete_all_archived_sessions must fail closed on guard error");
+        assert!(delete_err.contains("live guard backend unreachable"));
+        assert!(bucket.join("archived-parent-of-live").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn corrupted_metadata_blocks_subtree_delete_and_archive_fail_closed() {
+        let root = fresh_temp_root("corrupt-metadata-fail-closed");
+        let store = SessionStore::new(root.clone());
+        let events = DaemonEventBus::new(16);
+        let scope = SessionScope {
+            workspace_id: Some("ws-corrupt".to_string()),
+            ..Default::default()
+        };
+        let bucket = store
+            .resolve_storage_directory(scope.workspace_id.as_deref(), None, None)
+            .await
+            .unwrap();
+        fs::create_dir_all(bucket.join("parent-clean")).unwrap();
+        fs::write(
+            bucket.join("parent-clean").join("metadata.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 2,
+                "sessionId": "parent-clean",
+                "sessionName": "Clean Parent",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": 1000,
+                "lastActiveAt": 1000,
+                "status": "active",
+                "workspaceId": "ws-corrupt",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Corrupted metadata in sibling/child session directory must NOT be silently ignored.
+        fs::create_dir_all(bucket.join("corrupt-child")).unwrap();
+        fs::write(
+            bucket.join("corrupt-child").join("metadata.json"),
+            b"{ not valid json !!!",
+        )
+        .unwrap();
+
+        let del_err = store
+            .delete_session_subtree(
+                scope.clone(),
+                "parent-clean",
+                Some(&["parent-clean".to_string()]),
+                &events,
+            )
+            .await
+            .expect_err("corrupted metadata must block destructive subtree delete");
+        assert!(del_err.contains("corrupt-child"));
+        assert!(bucket.join("parent-clean").join("metadata.json").exists());
+
+        let arch_err = store
+            .set_session_archived(scope, "parent-clean", true)
+            .await
+            .expect_err("corrupted metadata must block archive");
+        assert!(arch_err.contains("corrupt-child"));
 
         let _ = fs::remove_dir_all(&root);
     }

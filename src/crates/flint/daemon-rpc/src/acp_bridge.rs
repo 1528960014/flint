@@ -17,7 +17,8 @@ use dashmap::DashMap;
 use openbitfun_acp::client::{
     antigravity_auth::{SignInRequest, Snapshot},
     AcpAvailableCommand, AcpClientPermissionMode, AcpClientPermissionResponse,
-    AcpClientRequirementProbe, AcpClientStreamEvent, AcpEventCursor, AcpEventProjectionSnapshot,
+    AcpClientRequirementProbe, AcpClientStreamEvent, AcpClientUpdateStatus, AcpEventCursor,
+    AcpEventProjectionSnapshot,
     AcpExtraHttpMcpServer, AcpExtraStdioMcpServer, AcpFlowSessionBinding, AcpProjectionJournal,
     AcpSessionConfigValue,
     AcpSessionLaunchOverrides, AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse,
@@ -2032,6 +2033,25 @@ struct AcpClientIdRequest {
     remote_connection_id: Option<String>,
 }
 
+fn validate_local_only_update_request(req: &AcpClientIdRequest) -> Result<&str, String> {
+    if req
+        .remote_connection_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Err(
+            "update_acp_client only supports local ACP clients; remoteConnectionId is not supported"
+                .to_string(),
+        );
+    }
+    let client_id = req.client_id.trim();
+    if client_id.is_empty() {
+        return Err("clientId must not be empty".to_string());
+    }
+    Ok(client_id)
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProbeAcpClientRequirementsRequest {
@@ -2039,6 +2059,13 @@ struct ProbeAcpClientRequirementsRequest {
     remote_connection_id: Option<String>,
     #[serde(default, alias = "force_refresh", alias = "force")]
     force_refresh: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckAcpClientUpdatesRequest {
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3442,6 +3469,43 @@ fn register_acp_lifecycle_and_config_commands(
         });
     }
 
+    // 15b. check_acp_client_updates
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("check_acp_client_updates", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: CheckAcpClientUpdatesRequest = parse_optional_req(&params)?;
+                let service = bridge.service().await?;
+                let statuses: Vec<AcpClientUpdateStatus> = service
+                    .check_client_updates(req.force)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&statuses)
+            }
+        });
+    }
+
+    // 15c. update_acp_client
+    {
+        let bridge = Arc::clone(bridge);
+        router.register("update_acp_client", move |params, events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                bridge.attach_event_bus(events);
+                let req: AcpClientIdRequest = parse_req(&params)?;
+                let client_id = validate_local_only_update_request(&req)?;
+                let service = bridge.service().await?;
+                let status: AcpClientUpdateStatus = service
+                    .update_client_cli(client_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_json(&status)
+            }
+        });
+    }
+
     // 16 & 17. load_acp_json_config / get_acp_json_config
     for cmd_name in ["load_acp_json_config", "get_acp_json_config"] {
         let bridge = Arc::clone(bridge);
@@ -4599,5 +4663,70 @@ mod token_usage_tests {
             .expect("image-only steering prompt must produce ContentBlock::Image");
         assert_eq!(prompt.len(), 1);
         assert!(matches!(prompt[0], ContentBlock::Image(_)));
+    }
+
+    #[test]
+    fn check_acp_client_updates_request_and_status_wire_shape() {
+        let default_req: CheckAcpClientUpdatesRequest =
+            serde_json::from_value(json!({})).expect("default updates request");
+        assert!(!default_req.force);
+
+        let forced_req: CheckAcpClientUpdatesRequest =
+            serde_json::from_value(json!({ "force": true })).expect("forced updates request");
+        assert!(forced_req.force);
+
+        let status = AcpClientUpdateStatus {
+            id: "codex".to_string(),
+            tool_command: "codex".to_string(),
+            installed_version: Some("1.0.0".to_string()),
+            latest_version: Some("1.2.0".to_string()),
+            update_available: true,
+            can_auto_update: true,
+            update_command: Some("npm install -g @openai/codex@latest".to_string()),
+            checked_at: 12345,
+            error: None,
+            verification: Some(openbitfun_acp::client::AcpUpdateVerification::ConfirmedLatest),
+        };
+        let encoded = serde_json::to_value(&status).expect("serialize update status");
+        assert_eq!(encoded["id"], "codex");
+        assert_eq!(encoded["toolCommand"], "codex");
+        assert_eq!(encoded["installedVersion"], "1.0.0");
+        assert_eq!(encoded["latestVersion"], "1.2.0");
+        assert_eq!(encoded["updateAvailable"], true);
+        assert_eq!(encoded["canAutoUpdate"], true);
+        assert_eq!(encoded["checkedAt"], 12345);
+        assert_eq!(encoded["verification"], "confirmed_latest");
+
+        let unverified = AcpClientUpdateStatus {
+            verification: Some(
+                openbitfun_acp::client::AcpUpdateVerification::AdvancedUnverifiedRegistry,
+            ),
+            error: Some("Registry request failed: timed out".to_string()),
+            ..status
+        };
+        let unverified_json = serde_json::to_value(&unverified).expect("serialize unverified");
+        assert_eq!(unverified_json["verification"], "advanced_unverified_registry");
+    }
+
+    #[test]
+    fn update_acp_client_rejects_non_empty_remote_connection_id() {
+        let remote_req: AcpClientIdRequest = serde_json::from_value(json!({
+            "clientId": "codex",
+            "remoteConnectionId": "ssh-prod-1"
+        }))
+        .expect("deserialize remote update request");
+        let err = validate_local_only_update_request(&remote_req)
+            .expect_err("non-empty remoteConnectionId must be rejected");
+        assert!(err.contains("remoteConnectionId"));
+
+        let local_req: AcpClientIdRequest = serde_json::from_value(json!({
+            "clientId": "codex",
+            "remoteConnectionId": "   "
+        }))
+        .expect("deserialize local update request with blank remote id");
+        assert_eq!(
+            validate_local_only_update_request(&local_req).expect("local update accepted"),
+            "codex"
+        );
     }
 }

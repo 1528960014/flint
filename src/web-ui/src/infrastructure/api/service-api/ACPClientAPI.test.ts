@@ -375,4 +375,39 @@ describe('ACPClientAPI client list startup cache', () => {
     });
     expect(saved.acpClients.opencode.command).toBe('opencode');
   });
+
+  it('checks CLI updates and invalidates caches after auto-updating a client', async () => {
+    const ACPClientAPI = await importApi();
+    const statuses = [
+      {
+        id: 'codex',
+        toolCommand: 'codex',
+        installedVersion: '1.0.0',
+        latestVersion: '1.2.0',
+        updateAvailable: true,
+        canAutoUpdate: true,
+        updateCommand: 'npm install -g @openai/codex@latest',
+        checkedAt: 1000,
+      },
+    ];
+    invokeMock
+      .mockResolvedValueOnce(statuses)
+      .mockResolvedValueOnce({ ...statuses[0], installedVersion: '1.2.0', updateAvailable: false });
+
+    await expect(ACPClientAPI.checkClientUpdates({ force: true })).resolves.toEqual(statuses);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'check_acp_client_updates', {
+      request: { force: true },
+    });
+
+    const updated = await ACPClientAPI.updateClient('codex');
+    expect(updated.updateAvailable).toBe(false);
+    expect(invokeMock).toHaveBeenNthCalledWith(
+      2,
+      'update_acp_client',
+      { request: { clientId: 'codex' } },
+      { timeout: 200_000 },
+    );
+    expect(vi.mocked(window.dispatchEvent).mock.calls.some(([event]) =>
+      event.type === 'openbitfun:acp-requirements-changed')).toBe(true);
+  });
 });

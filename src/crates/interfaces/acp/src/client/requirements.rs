@@ -16,6 +16,7 @@ use super::remote_shell::{remote_user_shell_command, render_remote_env_assignmen
 const REQUIREMENT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const ADAPTER_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const CLI_INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const CLI_UPDATE_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(crate) struct AcpRequirementSpec<'a> {
     pub(crate) tool_command: &'a str,
@@ -367,22 +368,56 @@ fn npm_predownload_args(package: &str, bin: &str) -> [String; 6] {
 }
 
 pub(crate) async fn install_npm_cli_package(package: &str) -> OpenBitFunResult<()> {
+    run_npm_global_install(package, CLI_INSTALL_TIMEOUT, "install").await
+}
+
+pub(crate) async fn update_npm_cli_package_with_timeout(
+    package: &str,
+    timeout: Duration,
+) -> OpenBitFunResult<()> {
+    run_npm_global_install(package, timeout, "update").await
+}
+
+async fn run_npm_global_install(
+    package: &str,
+    timeout: Duration,
+    verb: &str,
+) -> OpenBitFunResult<()> {
     let npm_path = find_executable("npm")
         .ok_or_else(|| OpenBitFunError::service("npm is not available on PATH".to_string()))?;
     let args = ["install", "-g", package];
 
-    match run_command_with_timeout(npm_path.as_os_str(), args, CLI_INSTALL_TIMEOUT).await {
+    match run_command_with_timeout(npm_path.as_os_str(), args, timeout).await {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(OpenBitFunError::service(format!(
-            "Failed to install ACP agent CLI '{}': {}",
+            "Failed to {verb} ACP agent CLI '{}': {}",
             package,
             command_error_summary(&output.stderr, &output.stdout)
         ))),
         Err(error) => Err(OpenBitFunError::service(format!(
-            "Failed to install ACP agent CLI '{}': {}",
+            "Failed to {verb} ACP agent CLI '{}': {}",
             package, error
         ))),
     }
+}
+
+pub(crate) async fn probe_npm_global_prefix() -> Option<PathBuf> {
+    let npm_path = find_executable("npm")?;
+    let output = run_command_with_timeout(
+        npm_path.as_os_str(),
+        ["prefix", "-g"],
+        REQUIREMENT_PROBE_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from)
 }
 
 pub(crate) async fn install_remote_npm_cli_package(
@@ -470,11 +505,18 @@ where
     let mut command = openbitfun_core::util::process_manager::create_tokio_command(program);
     command.args(args);
     apply_command_environment(&mut command, None);
-    match tokio::time::timeout(timeout, command.output()).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err("Timed out while checking command".to_string()),
-    }
+    openbitfun_core::util::process_manager::managed_command_output(&mut command, timeout)
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                format!(
+                    "Timed out after {}s while running command",
+                    timeout.as_secs()
+                )
+            } else {
+                error.to_string()
+            }
+        })
 }
 
 fn npm_ls_package_version(stdout: &[u8], package: &str) -> Option<String> {
