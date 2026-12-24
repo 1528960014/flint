@@ -57,11 +57,7 @@ export class LocalSkinFiles {
       if (this.snapshot.watch !== 'unavailable') {
         this.setSnapshot({ ...this.snapshot, watch: 'polling' });
       }
-      if (document.visibilityState !== 'visible') return;
-      timer = window.setTimeout(() => {
-        if (document.visibilityState === 'visible') void attach(forceOnRetry);
-      }, retryMs);
-      retryMs = Math.min(60_000, retryMs * 2);
+      if (document.visibilityState === 'visible') scheduleRetry(forceOnRetry);
     };
     const attach = async (force: boolean) => {
       const current = ++generation;
@@ -90,6 +86,12 @@ export class LocalSkinFiles {
       // Subscribe first, then scan. No interval or health-check IPC on success.
       await scan(force);
     };
+    function scheduleRetry(forceOnRetry: boolean) {
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') void attach(forceOnRetry);
+      }, retryMs);
+      retryMs = Math.min(60_000, retryMs * 2);
+    }
     const resume = () => {
       if (document.visibilityState !== 'visible') return;
       window.clearTimeout(timer);
@@ -201,10 +203,10 @@ if (import.meta.env.MODE === 'test' && import.meta.vitest) {
 
   const setup = () => {
     vi.useFakeTimers();
+    let content: string | null = null;
     const readDir = vi.fn(async () => content === null ? [] : [{
       name: 'skin.json', isFile: true, isDirectory: false, isSymlink: false, size: 80, mtimeMs: 12,
     }]);
-    let content: string | null = null;
     let deliver: ((event: 'changed' | 'invalidated') => void) | undefined;
     const unlisten = vi.fn();
     const watchThemes = vi.fn(async (cb: NonNullable<typeof deliver>) => {

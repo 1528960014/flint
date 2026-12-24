@@ -10,12 +10,10 @@
   background: var(--openbitfun-color-surface-raised);
   border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   border-radius: var(--openbitfun-control-flow-chat-card-radius);
-  box-shadow: var(--flint-shadow-card);
+  box-shadow: none;
   margin: var(--openbitfun-control-flow-chat-card-gap) 0;
   overflow: hidden;
-  transition:
-    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
-    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy);
   box-sizing: border-box;
 
   &:hover {
@@ -24,12 +22,6 @@
 
   &--loading {
     padding: var(--openbitfun-space-3) var(--openbitfun-control-flow-chat-card-padding-inline);
-    /* Same chrome as the filled card when params are not ready yet (streaming start). */
-    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
-    border-radius: var(--openbitfun-control-flow-chat-card-radius);
-    background: var(--openbitfun-color-surface-raised);
-    box-shadow: var(--flint-shadow-card);
-    box-sizing: border-box;
 
     .create-plan-header {
       justify-content: flex-start;

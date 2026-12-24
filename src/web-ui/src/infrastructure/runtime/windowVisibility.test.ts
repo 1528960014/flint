@@ -78,6 +78,8 @@ it('discards stale snapshots and serializes a burst of native events', async () 
   resize();
   resize();
   focus();
+  // Let the desktop controller resolve the native window while the read stays pending.
+  await settle();
   expect(mocks.isMinimized).toHaveBeenCalledTimes(2);
   finish(true);
   await settle();

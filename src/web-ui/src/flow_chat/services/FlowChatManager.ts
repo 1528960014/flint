@@ -26,8 +26,7 @@ import {
 } from '@/infrastructure/peer-device/deviceSurface';
 import type { WorkspaceInfo } from '@/shared/types';
 import { getDeviceOpenIntent, selectsDeviceSession } from '@/infrastructure/peer-device/deviceOpenIntent';
-import { hasPendingMainSessionActivation } from './mainSessionActivationIntent';
-import { useSceneStore } from '@/app/stores/sceneStore';
+import { hasPendingMainSessionActivation, requestSessionTabPromotion } from './mainSessionActivationIntent';
 import type { Session } from '../types/flow-chat';
 import {
   compareSessionsForDisplay,
@@ -909,7 +908,7 @@ export class FlowChatManager {
     }
 
     // Sending a message promotes an ephemeral assistant-browse tab to a permanent top-bar tab.
-    useSceneStore.getState().promoteSessionTab(targetSessionId);
+    requestSessionTabPromotion(targetSessionId);
 
     return sendMessageModule(
       this.context,

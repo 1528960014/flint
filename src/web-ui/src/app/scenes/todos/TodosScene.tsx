@@ -157,6 +157,7 @@ const TodosScene: React.FC<{ isActive?: boolean }> = ({ isActive = true }) => {
   }, [
     draft,
     editingAutomation,
+    editingJob,
     editorOpen,
     saving,
     selectedWorkspaceId,

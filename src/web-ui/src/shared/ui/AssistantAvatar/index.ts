@@ -1,0 +1,21 @@
+export { default as AssistantAvatar } from './AssistantAvatar';
+export type {
+  AssistantAvatarProps,
+  AssistantAvatarSize,
+  AssistantAvatarStatus,
+} from './AssistantAvatar';
+export {
+  ASSISTANT_AVATAR_PRESETS,
+  defaultAssistantAvatarPreset,
+  formatAssistantCharacterPresetId,
+  getAssistantAvatarPreset,
+  listAssistantAvatarPresetsForPack,
+  parseAssistantCharacterPresetId,
+  resolveAssistantAvatarPreset,
+} from './assistantAvatarPresets';
+export type {
+  AssistantAvatarFamily,
+  AssistantAvatarPreset,
+  AssistantAvatarPresetId,
+} from './assistantAvatarPresets';
+export { firstAvatarGrapheme } from './assistantAvatarValue';

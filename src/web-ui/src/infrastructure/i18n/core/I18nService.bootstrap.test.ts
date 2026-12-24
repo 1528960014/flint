@@ -32,6 +32,15 @@ function* leaves(catalog: Catalog, prefix = ''): Generator<[string, string]> {
   }
 }
 
+// Keep the fallback probe independent of how complete the shipped zh-TW catalog is.
+function mockPartialTraditionalComponents() {
+  const inspector: Partial<typeof twComponents.inspector> = { ...twComponents.inspector };
+  delete inspector.searchChanges;
+  vi.doMock('../../../locales/zh-TW/components.json?locale-catalog', () => ({
+    default: { ...twComponents, inspector },
+  }));
+}
+
 function boot({ preload, persisted, html }: {
   preload?: LocaleId;
   persisted?: LocaleId;
@@ -56,6 +65,7 @@ describe('I18nService cold bootstrap', () => {
   afterEach(() => {
     vi.doUnmock('../../../locales/en-US/flow-chat.json?locale-catalog');
     vi.doUnmock('../../../locales/zh-TW/tools.json?locale-catalog');
+    vi.doUnmock('../../../locales/zh-TW/components.json?locale-catalog');
     vi.doUnmock('../../../locales/zh-CN/common.json?locale-catalog');
     vi.unstubAllGlobals();
     localStorage.removeItem(storageKey);
@@ -107,13 +117,16 @@ describe('I18nService cold bootstrap', () => {
   });
 
   it('uses only the partial Simplified Chinese fallback until Simplified Chinese is selected', async () => {
+    mockPartialTraditionalComponents();
     const full = vi.fn();
     vi.doMock('../../../locales/zh-CN/common.json?locale-catalog', async () => {
       full();
       return { default: cnCommon };
     });
     const { i18nService } = await boot({ preload: 'zh-TW' });
-    expect(i18nService.t('components:inspector.refresh')).toBe(cnComponents.inspector.refresh);
+    expect(i18nService.t('components:inspector.refresh')).toBe(twComponents.inspector.refresh);
+    expect(i18nService.t('components:inspector.searchChanges')).toBe(cnComponents.inspector.searchChanges);
+    expect(i18nService.getI18nInstance().getResource('zh-CN', 'components', 'button.primary')).toBeUndefined();
     expect(full).not.toHaveBeenCalled();
 
     await i18nService.applyPersistedLanguage('zh-CN');
@@ -146,13 +159,15 @@ describe('I18nService cold bootstrap', () => {
   });
 
   it('keeps Traditional Chinese labels and uses Simplified Chinese for a missing key after switching', async () => {
+    mockPartialTraditionalComponents();
     const { i18nService } = await boot({ html: 'en-US' });
     await i18nService.changeLanguage('zh-TW');
 
-    expect(twComponents.inspector).not.toHaveProperty('refresh');
+    expect(i18nService.getI18nInstance().getResource('zh-TW', 'components', 'inspector.searchChanges')).toBeUndefined();
     expect(i18nService.getCurrentLocale()).toBe('zh-TW');
     expect(i18nService.t('components:button.primary')).toBe(twComponents.button.primary);
-    expect(i18nService.t('components:inspector.refresh')).toBe(cnComponents.inspector.refresh);
+    expect(i18nService.t('components:inspector.refresh')).toBe(twComponents.inspector.refresh);
+    expect(i18nService.t('components:inspector.searchChanges')).toBe(cnComponents.inspector.searchChanges);
   });
 
   it('does not interpret an offline backend as a request for the default language', async () => {

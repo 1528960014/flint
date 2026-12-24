@@ -564,12 +564,6 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
       }
     };
 
-    const wakeLoop = () => {
-      if (disposed || rafId || document.hidden || windowBlurred) return;
-      lastTs = performance.now();
-      rafId = window.requestAnimationFrame(tick);
-    };
-
     const tick = (now: number) => {
       rafId = 0;
       if (disposed || !renderer || document.hidden || windowBlurred) return;
@@ -583,6 +577,12 @@ export const PrismPeriodicModelPicker: React.FC<PrismPeriodicModelPickerProps> =
       if (!renderer.isIdle?.()) {
         rafId = window.requestAnimationFrame(tick);
       }
+    };
+
+    const wakeLoop = () => {
+      if (disposed || rafId || document.hidden || windowBlurred) return;
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(tick);
     };
 
     const onVisibilityChange = () => {

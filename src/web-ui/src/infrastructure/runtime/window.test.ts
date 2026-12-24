@@ -6,7 +6,12 @@ const nativeWindow = vi.hoisted(() => ({
   isFullscreen: vi.fn(async () => false),
   startDragging: vi.fn(async () => {}),
 }));
-const getCurrentWindow = vi.hoisted(() => vi.fn(() => nativeWindow));
+const getDesktopWindowController = vi.hoisted(() => vi.fn(() => nativeWindow));
+vi.mock('@/infrastructure/desktop-host', async () => ({
+  ...await import('@/infrastructure/desktop-host/runtime'),
+  getDesktopWindowController,
+}));
+const getCurrentWindow = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow }));
 
 describe('native window dragging', () => {
@@ -34,7 +39,8 @@ describe('native window dragging', () => {
 
     await startNativeWindowDragging();
 
-    expect(getCurrentWindow).toHaveBeenCalledOnce();
+    expect(getDesktopWindowController).toHaveBeenCalledOnce();
+    expect(getCurrentWindow).not.toHaveBeenCalled();
     expect(nativeWindow.isMaximized).toHaveBeenCalledOnce();
     expect(nativeWindow.isFullscreen).toHaveBeenCalledOnce();
     expect(nativeWindow.startDragging).toHaveBeenCalledTimes(
@@ -52,6 +58,7 @@ describe('native window dragging', () => {
 
     await startNativeWindowDragging();
 
+    expect(getDesktopWindowController).not.toHaveBeenCalled();
     expect(getCurrentWindow).not.toHaveBeenCalled();
     expect(nativeWindow.startDragging).not.toHaveBeenCalled();
   });
@@ -67,6 +74,7 @@ describe('native window dragging', () => {
     vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Windows' });
 
     await expect(startNativeWindowDragging()).resolves.toBeUndefined();
+    expect(getDesktopWindowController).not.toHaveBeenCalled();
     expect(getCurrentWindow).not.toHaveBeenCalled();
     expect(nativeWindow.startDragging).not.toHaveBeenCalled();
   });

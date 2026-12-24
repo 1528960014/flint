@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWindowResizeLayout } from '@/app/layout/windowResizeScheduler';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import {
@@ -99,6 +99,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   );
   const resizeSuspendedRef = useRef(resizeSuspended);
   resizeSuspendedRef.current = resizeSuspended;
+  const busyRef = useRef(busy);
   const habitatModeRef = useRef<PrismHabitatMode>(habitatMode);
   habitatModeRef.current = habitatMode;
   const cycleOriginRef = useRef<ConcreteHabitatMode | null>(null);
@@ -109,7 +110,10 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   );
   const [habitatBadge, setHabitatBadge] = useState<string | null>(null);
 
-  const readLiveHabitatProp = (): string => {
+  const activeHabitatPropRef = useRef(activeHabitatProp);
+  activeHabitatPropRef.current = activeHabitatProp;
+
+  const readLiveHabitatProp = useCallback((): string => {
     try {
       const fromDebug = rigRef.current?.getDebugState?.()?.habitat?.mode;
       if (typeof fromDebug === 'string' && fromDebug) return fromDebug;
@@ -119,8 +123,8 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     const fromDom = stageRef.current
       ?.querySelector<HTMLElement>('.ag-v2-habitat-prop')
       ?.getAttribute('data-habitat-mode');
-    return fromDom || activeHabitatProp;
-  };
+    return fromDom || activeHabitatPropRef.current;
+  }, []);
 
   const showHabitatBadge = (text: string) => {
     setHabitatBadge(text);
@@ -134,7 +138,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     }, HABITAT_BADGE_HIDE_MS);
   };
 
-  const applyHabitatModeToRig = (mode: PrismHabitatMode): string => {
+  const applyHabitatModeToRig = useCallback((mode: PrismHabitatMode): string => {
     const rig = rigRef.current;
     if (!rig) return mode === 'auto' ? readLiveHabitatProp() : mode;
     try {
@@ -145,7 +149,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     } catch {
       return readLiveHabitatProp();
     }
-  };
+  }, [readLiveHabitatProp]);
 
   const syncRigRunState = () => {
     const rig = rigRef.current;
@@ -243,7 +247,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     void loadDualMascotCore().then(mod => {
       if (cancelled || !stageRef.current || !mod?.mountDualMascotStage) return;
       try {
-        rigRef.current = mod.mountDualMascotStage(stageRef.current, buildState(busy));
+        rigRef.current = mod.mountDualMascotStage(stageRef.current, buildState(busyRef.current));
         applyHabitatModeToRig(habitatModeRef.current);
         syncRigRunState();
       } catch {
@@ -274,7 +278,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
       rigRef.current = null;
       if (stageEl) stageEl.textContent = '';
     };
-  }, [mascotActive]);
+  }, [mascotActive, applyHabitatModeToRig]);
 
   useEffect(() => {
     if (!mascotActive) return;
@@ -282,6 +286,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
   }, [mascotActive, resizeSuspended]);
 
   useEffect(() => {
+    busyRef.current = busy;
     if (!mascotActive || !rigRef.current) return;
     try {
       rigRef.current.setState?.(buildState(busy));
@@ -300,7 +305,7 @@ export const PrismMascotRig: React.FC<PrismMascotRigProps> = ({ busy = false }) 
     } else if (habitatMode !== 'auto') {
       setActiveHabitatProp(habitatMode);
     }
-  }, [habitatMode, mascotActive]);
+  }, [habitatMode, mascotActive, applyHabitatModeToRig]);
 
   if (!mascotActive) return null;
 

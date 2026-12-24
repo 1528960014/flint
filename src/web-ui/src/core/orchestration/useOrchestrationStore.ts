@@ -239,17 +239,27 @@ const answerInFlight = new Map<string, Promise<void>>();
 
 const bgJobListeners = new Set<(surfaceId: DeviceSurfaceId) => void>();
 
-function createOrchestrationStore(surfaceId: DeviceSurfaceId) {
-  const itemEventsLoadSeq = new Map<string, number>();
-  const store = createStore<OrchestrationStoreState>(initialState(surfaceId, itemEventsLoadSeq));
-  let previousBgJobs = store.getState().bgJobs;
-  store.subscribe(state => {
-    if (state.bgJobs === previousBgJobs) return;
-    previousBgJobs = state.bgJobs;
-    for (const listener of bgJobListeners) listener(surfaceId);
-  });
+const stores = new Map<DeviceSurfaceId, StoreApi<OrchestrationStoreState>>();
+
+function storeFor(surfaceId: DeviceSurfaceId) {
+  let store = stores.get(surfaceId);
+  if (!store) {
+    store = createOrchestrationStore(surfaceId);
+    stores.set(surfaceId, store);
+  }
   return store;
 }
+
+export const useOrchestrationStore = Object.assign(
+  <T,>(select: (state: OrchestrationStoreState) => T): T => {
+    const surfaceId = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceId, getActiveSurfaceId);
+    return useStore(storeFor(surfaceId), select);
+  },
+  {
+    getState: () => storeFor(getActiveSurfaceId()).getState(),
+    setState: (state: Partial<OrchestrationStoreState>) => storeFor(getActiveSurfaceId()).setState(state),
+  },
+);
 
 const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string, number>): StateCreator<OrchestrationStoreState> => (set, get) => ({
   items: [],
@@ -633,27 +643,17 @@ const initialState = (surfaceId: DeviceSurfaceId, itemEventsLoadSeq: Map<string,
   },
 });
 
-const stores = new Map<DeviceSurfaceId, StoreApi<OrchestrationStoreState>>();
-
-function storeFor(surfaceId: DeviceSurfaceId) {
-  let store = stores.get(surfaceId);
-  if (!store) {
-    store = createOrchestrationStore(surfaceId);
-    stores.set(surfaceId, store);
-  }
+function createOrchestrationStore(surfaceId: DeviceSurfaceId) {
+  const itemEventsLoadSeq = new Map<string, number>();
+  const store = createStore<OrchestrationStoreState>(initialState(surfaceId, itemEventsLoadSeq));
+  let previousBgJobs = store.getState().bgJobs;
+  store.subscribe(state => {
+    if (state.bgJobs === previousBgJobs) return;
+    previousBgJobs = state.bgJobs;
+    for (const listener of bgJobListeners) listener(surfaceId);
+  });
   return store;
 }
-
-export const useOrchestrationStore = Object.assign(
-  <T,>(select: (state: OrchestrationStoreState) => T): T => {
-    const surfaceId = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceId, getActiveSurfaceId);
-    return useStore(storeFor(surfaceId), select);
-  },
-  {
-    getState: () => storeFor(getActiveSurfaceId()).getState(),
-    setState: (state: Partial<OrchestrationStoreState>) => storeFor(getActiveSurfaceId()).setState(state),
-  },
-);
 
 export function getRunningBgJobSessionIds(surfaceId: DeviceSurfaceId = getActiveSurfaceId()): Set<string> {
   const ids = new Set<string>();

@@ -9,8 +9,7 @@
  */
 
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
-import { resolveSessionDriverId } from '../../session-drivers/resolve';
-import { dispatchJobStore } from '@/features/dispatch/dispatchJobStore';
+import { dispatchObserverSnapshot, resolveSessionDriverId } from '../../session-drivers/resolve';
 import { normalizeRemoteSessionScope } from '@/shared/utils/remoteSessionScope';
 import { deriveContextUsageFromTurns } from '../../utils/tokenUsageDisplay';
 import { isAcpAgentType } from '../../utils/acpSession';
@@ -208,11 +207,7 @@ export function logPersistedDispatchMetadataOverlap(
     typeof metadata.sessionId === 'string' ? metadata.sessionId : undefined;
   if (!sessionId) return;
 
-  const dispatchState = dispatchJobStore.getState();
-  const observerJobIds = Object.values(dispatchState.jobs)
-    .filter(job => job.sessionId === sessionId)
-    .map(job => job.jobId);
-  const sessionTombstoned = dispatchState.dismissedSessionIds.includes(sessionId);
+  const { observerJobIds, sessionTombstoned, dismissedSessionCount } = dispatchObserverSnapshot(sessionId);
   const metadataDispatchJobId =
     typeof metadata.dispatchJobId === 'string'
       ? metadata.dispatchJobId
@@ -229,7 +224,7 @@ export function logPersistedDispatchMetadataOverlap(
     metadataDispatchJobId,
     observerJobIds,
     sessionTombstoned,
-    dismissedSessionCount: dispatchState.dismissedSessionIds.length,
+    dismissedSessionCount,
   });
 }
 

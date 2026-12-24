@@ -74,6 +74,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
   // Draft-registry callbacks may run before React commits the pending render.
   const current = useRef(form);
   const revision = useRef(0);
+  const nextRevision = useCallback(() => ++revision.current, []);
   const feedbackRef = useRef({ notification, t });
   feedbackRef.current = { notification, t };
   const publish = useCallback((next: TimeoutForm) => {
@@ -102,7 +103,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     if (!scope.isCurrent() || current.current.saving) return;
     // 已有有效基线且非强制回读时，外部刷新走静默模式，避免切回 loading/error 锁死用户草稿与操作栏
     const silent = background && current.current.saved !== null && !current.current.needsReadback;
-    const request = ++revision.current;
+    const request = nextRevision();
     if (!silent) publish({ ...current.current, status: 'loading' });
     try {
       const saved = await readTimeouts(current.current.needsReadback);
@@ -118,7 +119,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
       }
       publish({ ...current.current, status: 'error' });
     }
-  }, [publish, reconcile, scope]);
+  }, [nextRevision, publish, reconcile, scope]);
 
   useLayoutEffect(() => {
     if (current.current.epoch !== scope.epoch) publish(emptyForm(scope.epoch));
@@ -126,8 +127,8 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     const unsubscribe = configManager.onConfigChange(path => {
       if (!path || path === 'ai' || paths.includes(path)) void loadStreamTimeouts(true);
     });
-    return () => { revision.current++; unsubscribe(); };
-  }, [loadStreamTimeouts, publish, scope]);
+    return () => { nextRevision(); unsubscribe(); };
+  }, [loadStreamTimeouts, nextRevision, publish, scope]);
 
   const updateInput = (field: StreamTimeoutField, input: string) => {
     const state = current.current;
@@ -160,7 +161,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
       return true;
     }
 
-    const request = ++revision.current;
+    const request = nextRevision();
     publish({ ...state, saving: true, saveError: null });
     // There is no atomic two-key patch. Never replace the whole ai subtree. Wait
     // for both writes: a rejection may precede the other commit, or follow its own.

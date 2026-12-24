@@ -11,6 +11,10 @@ import { resolveSessionSceneTarget } from './sessionSceneTarget';
 import { workspaceManager, type WorkspaceEventListener } from '@/infrastructure/services/business/workspaceManager';
 import { WorkspaceKind, type WorkspaceInfo } from '@/shared/types';
 import { startSessionSceneLifecycle } from './sessionSceneLifecycle';
+import { requestSessionTabPromotion } from '@/flow_chat/services/mainSessionActivationIntent';
+import { buildBtwSessionPanelContent } from '@/flow_chat/services/btwSessionPane';
+import { useActiveInspectorSubagentSessionId } from '@/flow_chat/hooks/useActiveInspectorSubagentSessionId';
+import { clearAgentCanvasForPeerSwitch, useAgentCanvasStore } from '../components/panels/content-canvas/stores';
 import { sceneSelection, selectedSessionTab } from '../workbench/scenePaneModel';
 
 function session(sessionId: string, overrides: Partial<Session> = {}): Session {
@@ -55,6 +59,28 @@ describe('Session scene resource lifetime with real stores', () => {
     select([], null);
     useModernFlowChatStore.getState().clear();
     resetSceneStoreForTest();
+  });
+
+  it('forwards session promotions and inspector changes only while the shell is mounted', () => {
+    const promote = vi.spyOn(useSceneStore.getState(), 'promoteSessionTab');
+    const inspect = (id: string) => useAgentCanvasStore.getState().addTab(
+      buildBtwSessionPanelContent(id, 'parent', {}, undefined, id), 'active',
+    );
+    try {
+      requestSessionTabPromotion('parent');
+      expect(promote).toHaveBeenCalledExactlyOnceWith('parent');
+      inspect('child');
+      expect(useActiveInspectorSubagentSessionId.getState()).toBe('child');
+      stop?.();
+      stop = undefined;
+      expect(useActiveInspectorSubagentSessionId.getState()).toBeNull();
+      inspect('next-child');
+      requestSessionTabPromotion('other');
+      expect(promote).toHaveBeenCalledOnce();
+      expect(useActiveInspectorSubagentSessionId.getState()).toBeNull();
+    } finally {
+      clearAgentCanvasForPeerSwitch();
+    }
   });
 
   it('removes the last session tab, projection and navigation history together', () => {

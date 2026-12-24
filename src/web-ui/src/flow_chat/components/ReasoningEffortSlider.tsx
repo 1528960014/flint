@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { useStore } from 'zustand';
 import { OverflowText } from '@openbitfun/ui';
 import { effortVisualsStore } from '@/infrastructure/appearance/preferences/effortVisualsStore';
@@ -61,13 +61,13 @@ export function ReasoningEffortSlider({
   // Ephemeral popover WebGL flux runs whenever open (!disabled); torn down immediately on close.
   const fluxActive = !disabled;
 
-  function clearPreview() {
+  const clearPreview = useCallback(() => {
     cancelAnimationFrame(frame.current);
     frame.current = 0;
     surface.current?.style.removeProperty('--effort-position-ratio');
     surface.current?.removeAttribute('data-dragging');
     feedback?.preview(owner.current, null);
-  }
+  }, [feedback]);
 
   // A retained exit, new target catalog or externally changed selection must
   // not turn the tail of an old gesture into a write against the new state.
@@ -80,7 +80,7 @@ export function ReasoningEffortSlider({
       pointer.current = null;
       if (id !== null && node?.hasPointerCapture?.(id)) node.releasePointerCapture(id);
     };
-  }, [disabled, optionKeys, rail, value, feedback]);
+  }, [clearPreview, disabled, optionKeys, rail, value]);
 
   function cancel() {
     clearPreview();

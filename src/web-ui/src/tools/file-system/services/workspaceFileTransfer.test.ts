@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelWorkspaceTransfer,
   decodeBase64FileChunk,
@@ -8,7 +8,7 @@ import {
   joinWorkspaceTargetPath,
   normalizeClipboardLocalPaths,
   resolvePasteTargetDirectory,
-  uploadLocalPathsToWorkspaceDirectory,
+  uploadLocalPathsToWorkspaceDirectory as upload,
 } from "./workspaceFileTransfer";
 import { WorkspaceKind, WorkspaceType, type WorkspaceInfo } from "@/shared/types";
 import { i18nService } from "@/infrastructure/i18n";
@@ -103,6 +103,8 @@ describe("workspaceFileTransfer", () => {
 });
 
 const native = vi.hoisted(() => ({ request: vi.fn() }));
+const uploadFromLocalPath = vi.hoisted(() => vi.fn());
+vi.mock("@/features/ssh-remote/sshApi", () => ({ sshApi: { uploadFromLocalPath } }));
 vi.mock("@/infrastructure/api/adapters", () => ({ getTransportAdapter: () => native, createTransportAdapter: () => native }));
 
 describe("atomic peer download sink", () => {
@@ -220,14 +222,15 @@ describe("fixed peer download identity", () => {
 });
 
 describe("remote workspace uploads report their cancellable transfer id", () => {
-  const uploadFromLocalPath = vi.fn();
-
   beforeEach(() => {
-    vi.resetModules();
-    vi.resetAllMocks();
-    uploadFromLocalPath.mockResolvedValue({ wasDirectory: false });
-    (globalThis as { window?: unknown }).window = globalThis;
-    (globalThis as unknown as { __TAURI__: unknown }).__TAURI__ = {};
+    uploadFromLocalPath.mockReset().mockResolvedValue({ wasDirectory: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("window", { __TAURI__: {}, setTimeout });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   const remoteWorkspace: WorkspaceInfo = {
@@ -243,22 +246,17 @@ describe("remote workspace uploads report their cancellable transfer id", () => 
     tags: [],
   };
 
-  async function loadTransferModule() {
-    vi.doMock("@/features/ssh-remote/sshApi", () => ({
-      sshApi: { uploadFromLocalPath },
-    }));
-    return await import("./workspaceFileTransfer");
-  }
-
   it("passes one id to the backend command and to every progress state", async () => {
-    const { uploadLocalPathsToWorkspaceDirectory: upload } =
-      await loadTransferModule();
-    const states: Array<{ transferId?: string }> = [];
+    uploadFromLocalPath.mockImplementationOnce(async (_connection, _source, _target, progress) => {
+      progress(4, 8);
+      return { wasDirectory: false };
+    });
+    const states: Array<{ transferId?: string } | null> = [];
     const result = await upload(
       ["/local/a.txt"],
       "/workspace",
       remoteWorkspace,
-      (state) => states.push(state ?? {}),
+      (state) => states.push(state),
       undefined,
       "transfer-42",
     );
@@ -267,17 +265,15 @@ describe("remote workspace uploads report their cancellable transfer id", () => 
     expect(uploadFromLocalPath).toHaveBeenCalledTimes(1);
     const [, , , , forwardedId] = uploadFromLocalPath.mock.calls[0]!;
     expect(forwardedId).toBe("transfer-42");
-    expect(states.filter((state) => state.transferId).length).toBeGreaterThan(0);
-    for (const state of states) {
-      if (state.transferId) {
-        expect(state.transferId).toBe("transfer-42");
-      }
-    }
+    // Initial card, byte progress and completion must all stop the same transfer.
+    expect(states.map(state => state?.transferId)).toEqual([
+      "transfer-42", "transfer-42", "transfer-42",
+    ]);
+    vi.runOnlyPendingTimers();
+    expect(states.at(-1)).toBeNull();
   });
 
   it("stops the remaining items of a multi-file upload after a stop request", async () => {
-    const { cancelWorkspaceTransfer, uploadLocalPathsToWorkspaceDirectory: upload } =
-      await loadTransferModule();
     // The first item is stopped while it is being sent. The remaining items
     // must not start, and a user stop is not reported as a failed file.
     uploadFromLocalPath.mockImplementation(async () => {
@@ -299,8 +295,6 @@ describe("remote workspace uploads report their cancellable transfer id", () => 
   });
 
   it("keeps completed items without treating a later stop as a failure", async () => {
-    const { cancelWorkspaceTransfer, uploadLocalPathsToWorkspaceDirectory: upload } =
-      await loadTransferModule();
     uploadFromLocalPath
       .mockResolvedValueOnce({ wasDirectory: false })
       .mockImplementationOnce(async () => {
@@ -321,8 +315,6 @@ describe("remote workspace uploads report their cancellable transfer id", () => 
   });
 
   it("does not start an upload stopped from its first progress card", async () => {
-    const { cancelWorkspaceTransfer, uploadLocalPathsToWorkspaceDirectory: upload } =
-      await loadTransferModule();
     const result = await upload(
       ["/local/a.txt"],
       "/workspace",

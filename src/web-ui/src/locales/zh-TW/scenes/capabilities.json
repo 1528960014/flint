@@ -193,6 +193,8 @@
           "title": "內建瀏覽器與網頁元素拾取",
           "summary": "在工作階段旁並排預覽本地開發服務與文件網頁：點一下「元素選擇器」就能把頁面上的 DOM 節點抓進聊天框改樣式，也能讓智能體直接在頁面上點擊、填表、捲動和截圖驗證。",
           "items": {
+            "fingerprint-browser-profiles": "安裝內建指紋瀏覽器核心並管理隔離設定檔",
+            "native-browser-cdp-control": "透過 CDP 一鍵接管本機 Chrome 或 Edge 瀏覽器",
             "open-urls": "輸入完整網址、本地域名或開發服務埠並在 Flint 內打開",
             "scene-and-panel": "既可作為獨立瀏覽器場景，也可在工作階段旁的輔助面板中打開",
             "element-picker": "啟動元素選擇器，懸停時高亮頁面元素並顯示標籤、ID 和 Class",
@@ -211,6 +213,7 @@
           "title": "瀏覽器與桌面控制",
           "summary": "讓智能體連線你平時用的 Chrome / Edge 等外部瀏覽器（直接重用已登入的網頁帳號），或在你的明確授權下共享指定應用程式視窗與桌面畫面，完成截圖觀察、點擊、輸入與捲動操作，並提供即時預覽卡片與一鍵急停。",
           "items": {
+            "browser-handoff": "設定裝置與瀏覽器接管模式並選擇預設瀏覽器",
             "status": "一鍵檢查桌面控制可用性及「輔助使用」「螢幕錄製」授權狀態",
             "request-permissions": "在介面內一鍵觸發桌面控制所需的作業系統權限申請",
             "system-settings": "直達系統「隱私權與安全性」對應設定面板",
@@ -292,6 +295,7 @@
           "title": "外部匯入",
           "summary": "集中掃描本機或目前工作區中 Claude Code、Codex、OpenCode、ZCode 等外部 AI 工具的設定與歷史記錄，安全續聊 Codex / ZCode 工作階段（自動切出獨立分支），並依衝突審閱匯入受支援的 Skills、MCP 與 Hooks。",
           "items": {
+            "config-backup-import": "匯出與匯入 Flint 設定備份檔",
             "source-discovery": "自動掃描並探索 Claude Code、Codex、OpenCode、ZCode 等外部來源與可用內容",
             "codex-session-import": "探索、移除與恢復 Codex 來源工作階段，並在 Flint 獨立分支中安全續聊",
             "zcode-session-import": "探索、移除與恢復 ZCode 來源工作階段，並在 Flint 獨立分支中安全續聊",

@@ -39,8 +39,8 @@ vi.mock('../../../shared/types', () => ({
     workspace?.workspaceKind === 'remote',
 }));
 
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: listenMock,
+vi.mock('@/infrastructure/desktop-host', () => ({
+  listenDesktopEvent: listenMock,
 }));
 
 vi.mock('@/shared/utils/logger', () => ({
@@ -58,7 +58,15 @@ vi.mock('@/shared/utils/startupTrace', () => ({
   },
 }));
 
+// The desktop host passes the payload directly, without a Tauri event envelope.
+function desktopListener(eventName: string): (payload: Record<string, unknown>) => void {
+  const registration = listenMock.mock.calls.find(([name]) => name === eventName);
+  expect(registration?.[1]).toBeTypeOf('function');
+  return registration![1];
+}
+
 function configureGlobalState(): void {
+  listenMock.mockResolvedValue(() => undefined);
   globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue({
     cleanupRemovedCount: 0,
     recentWorkspaces: [],
@@ -145,23 +153,11 @@ describe('WorkspaceManager startup initialization', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([workspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([workspace]);
 
-    let identityHandler:
-      | ((event: {
-          payload: {
-            workspaceId: string;
-            workspacePath: string;
-            name: string;
-            identity: { name: string };
-            changedFields: string[];
-          };
-        }) => void)
-      | null = null;
     let resolveListener: ((unlisten: () => void) => void) | null = null;
-    listenMock.mockImplementation((eventName, handler) => {
+    listenMock.mockImplementation(eventName => {
       if (eventName !== 'workspace-identity-changed') {
         return Promise.resolve(() => undefined);
       }
-      identityHandler = handler;
       return new Promise(resolve => {
         resolveListener = resolve;
       });
@@ -175,23 +171,21 @@ describe('WorkspaceManager startup initialization', () => {
     resolveListener?.(() => undefined);
     await flushAsyncWork();
 
-    identityHandler?.({
-      payload: {
-        workspaceId: 'assistant-1',
-        workspacePath: 'D:/workspace/assistant-1',
-        name: 'Assistant renamed',
-        identity: { name: 'Assistant renamed' },
-        changedFields: ['name'],
-      },
+    const identityHandler = desktopListener('workspace-identity-changed');
+    identityHandler({
+      workspaceId: 'assistant-1',
+      workspacePath: 'D:/workspace/assistant-1',
+      name: 'Assistant renamed',
+      identity: { name: 'Assistant renamed' },
+      changedFields: ['name'],
     });
 
     expect(manager.getState().currentWorkspace?.name).toBe('Assistant renamed');
-    identityHandler?.({ payload: {
+    identityHandler({
       workspaceId: 'another-workspace', workspacePath: workspace.rootPath,
       name: 'Wrong workspace', identity: { name: 'Wrong workspace' }, changedFields: ['name'],
-    } });
+    });
     expect(manager.getState().currentWorkspace?.name).toBe('Assistant renamed');
-
   });
 
   it('refreshes workspace identity once the delayed listener is ready after startup', async () => {
@@ -264,36 +258,17 @@ describe('WorkspaceManager startup initialization', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([refreshedWorkspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([refreshedWorkspace]);
 
-    let identityHandler:
-      | ((event: {
-          payload: {
-            workspaceId: string;
-            workspacePath: string;
-            name: string;
-            identity: { name: string };
-            changedFields: string[];
-          };
-        }) => void)
-      | null = null;
-    listenMock.mockImplementation((eventName, handler) => {
-      if (eventName === 'workspace-identity-changed') {
-        identityHandler = handler;
-      }
-      return Promise.resolve(() => undefined);
-    });
-
     const manager = await getFreshWorkspaceManager();
     const initializePromise = manager.initialize();
     await flushAsyncWork();
 
-    identityHandler?.({
-      payload: {
-        workspaceId: 'assistant-1',
-        workspacePath: 'D:/workspace/assistant-1',
-        name: 'Assistant renamed',
-        identity: { name: 'Assistant renamed' },
-        changedFields: ['name'],
-      },
+    const identityHandler = desktopListener('workspace-identity-changed');
+    identityHandler({
+      workspaceId: 'assistant-1',
+      workspacePath: 'D:/workspace/assistant-1',
+      name: 'Assistant renamed',
+      identity: { name: 'Assistant renamed' },
+      changedFields: ['name'],
     });
 
     resolveStartupState?.({
@@ -338,7 +313,6 @@ describe('WorkspaceManager startup initialization', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockRejectedValue(
       new Error('peer request timed out'),
     );
-    listenMock.mockResolvedValue(() => undefined);
     const manager = await getFreshWorkspaceManager();
 
     await expect(manager.reinitializeForPeerModeSwitch()).rejects.toThrow(
@@ -365,7 +339,6 @@ describe('WorkspaceManager startup initialization', () => {
       currentWorkspace: null,
       legacyRemoteWorkspace,
     });
-    listenMock.mockResolvedValue(() => undefined);
     const manager = await getFreshWorkspaceManager();
 
     await manager.initialize();
@@ -389,7 +362,6 @@ describe('WorkspaceManager assistant closing and reopening', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     configureGlobalState();
-    listenMock.mockResolvedValue(() => undefined);
   });
 
   it('keeps closed assistants in the catalog and reopens the same record by ID', async () => {
@@ -560,7 +532,6 @@ describe('WorkspaceManager device surface switching', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     configureGlobalState();
-    listenMock.mockResolvedValue(() => undefined);
   });
 
   it('lets a later switch supersede an in-flight rebootstrap instead of running two', async () => {
@@ -744,33 +715,19 @@ describe('WorkspaceManager device surface switching', () => {
     globalStateMocks.initializeWorkspaceStartupState
       .mockResolvedValueOnce(startupSnapshot(localWorkspace))
       .mockResolvedValueOnce(startupSnapshot(peerWorkspace));
-    let identityHandler: ((event: { payload: {
-      workspaceId: string;
-      workspacePath: string;
-      name: string;
-      identity: { name: string };
-      changedFields: string[];
-    } }) => void) | null = null;
-    listenMock.mockImplementation((eventName, handler) => {
-      if (eventName === 'workspace-identity-changed') {
-        identityHandler = handler;
-      }
-      return Promise.resolve(() => undefined);
-    });
     const { manager, deviceSurface } = await getFreshWorkspaceHarness();
 
     await manager.initialize();
     deviceSurface.activateSurface('peer-b');
     await manager.reinitializeForPeerModeSwitch();
 
-    identityHandler?.({
-      payload: {
-        workspaceId: 'shared-workspace-id',
-        workspacePath: '/repo',
-        name: 'Local repo renamed',
-        identity: { name: 'Local repo renamed' },
-        changedFields: ['name'],
-      },
+    const identityHandler = desktopListener('workspace-identity-changed');
+    identityHandler({
+      workspaceId: 'shared-workspace-id',
+      workspacePath: '/repo',
+      name: 'Local repo renamed',
+      identity: { name: 'Local repo renamed' },
+      changedFields: ['name'],
     });
 
     expect(manager.getState().currentWorkspace?.name).toBe('Peer repo');
@@ -804,7 +761,6 @@ describe('WorkspaceManager project rename', () => {
       legacyRemoteWorkspace: null,
     });
     globalStateMocks.updateWorkspaceInfo.mockResolvedValue(renamedWorkspace);
-    listenMock.mockResolvedValue(() => undefined);
 
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
@@ -830,7 +786,6 @@ describe('WorkspaceManager project rename', () => {
       openedWorkspaces: [workspace], recentWorkspaces: [workspace], legacyRemoteWorkspace: null,
     });
     globalStateMocks.updateWorkspaceInfo.mockResolvedValue(updated);
-    listenMock.mockResolvedValue(() => undefined);
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     await manager.updateWorkspaceInfo(workspace.id, { name: 'Product', relatedPaths });
@@ -859,17 +814,8 @@ describe('WorkspaceManager host catalog hints', () => {
     identity: null,
   };
 
-  type CatalogHandler = (event: { payload: Record<string, unknown> }) => void;
-
-  function captureCatalogHandler(): { current: () => CatalogHandler | null } {
-    let handler: CatalogHandler | null = null;
-    listenMock.mockImplementation((eventName, callback) => {
-      if (eventName === 'workspace-catalog-changed') {
-        handler = callback;
-      }
-      return Promise.resolve(() => undefined);
-    });
-    return { current: () => handler };
+  function sendCatalogHint(payload: { revision: number; __openbitfunSourceDeviceId?: string }) {
+    desktopListener('workspace-catalog-changed')(payload);
   }
 
   function snapshot(workspaces: Array<typeof localWorkspace>, current: typeof localWorkspace | null) {
@@ -888,17 +834,16 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue({
       ...snapshot([], null), assistantWorkspaces: [assistant],
     });
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     const renamed = { ...assistant, name: 'Updated on host' };
     globalStateMocks.getAssistantWorkspaces.mockResolvedValue([renamed]);
-    handler.current()?.({ payload: { revision: 1 } });
+    sendCatalogHint({ revision: 1 });
     await flushAsyncWork();
     expect(manager.getState().assistantWorkspaces).toEqual([renamed]);
     expect(manager.getState().openedWorkspaces.size).toBe(0);
     globalStateMocks.getAssistantWorkspaces.mockResolvedValue([]);
-    handler.current()?.({ payload: { revision: 2 } });
+    sendCatalogHint({ revision: 2 });
     await flushAsyncWork();
     expect(manager.getState().assistantWorkspaces).toEqual([]);
   });
@@ -909,7 +854,6 @@ describe('WorkspaceManager host catalog hints', () => {
   });
 
   it('subscribes to host catalog hints during startup', async () => {
-    listenMock.mockResolvedValue(() => undefined);
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
 
@@ -920,7 +864,6 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue(
       snapshot([localWorkspace], localWorkspace),
     );
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     const events: string[] = [];
@@ -934,7 +877,7 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([remoteOpenedWorkspace, localWorkspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([localWorkspace, remoteOpenedWorkspace]);
 
-    handler.current()?.({ payload: { revision: 3 } });
+    sendCatalogHint({ revision: 3 });
     await flushAsyncWork();
 
     const state = manager.getState();
@@ -954,7 +897,6 @@ describe('WorkspaceManager host catalog hints', () => {
 
   it('adopts the host current workspace when this surface had no selection', async () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue(snapshot([], null));
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     const events: string[] = [];
@@ -966,7 +908,7 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([remoteOpenedWorkspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([remoteOpenedWorkspace]);
 
-    handler.current()?.({ payload: { revision: 1 } });
+    sendCatalogHint({ revision: 1 });
     await flushAsyncWork();
 
     expect(manager.getState().activeWorkspaceId).toBe('workspace-remote-opened');
@@ -977,7 +919,6 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue(
       snapshot([localWorkspace, remoteOpenedWorkspace], remoteOpenedWorkspace),
     );
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     const events: string[] = [];
@@ -989,7 +930,7 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([localWorkspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([localWorkspace]);
 
-    handler.current()?.({ payload: { revision: 2 } });
+    sendCatalogHint({ revision: 2 });
     await flushAsyncWork();
 
     const state = manager.getState();
@@ -1002,7 +943,6 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue(
       snapshot([localWorkspace], localWorkspace),
     );
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
 
@@ -1015,10 +955,10 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.getCurrentWorkspace.mockResolvedValue(localWorkspace);
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([localWorkspace, remoteOpenedWorkspace]);
 
-    handler.current()?.({ payload: { revision: 4 } });
+    sendCatalogHint({ revision: 4 });
     await flushAsyncWork();
-    handler.current()?.({ payload: { revision: 5 } });
-    handler.current()?.({ payload: { revision: 6 } });
+    sendCatalogHint({ revision: 5 });
+    sendCatalogHint({ revision: 6 });
     await flushAsyncWork();
     expect(globalStateMocks.getOpenedWorkspaces).toHaveBeenCalledTimes(1);
 
@@ -1037,7 +977,6 @@ describe('WorkspaceManager host catalog hints', () => {
         resolveStartup = resolve;
       }),
     );
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     const initializePromise = manager.initialize();
     await flushAsyncWork();
@@ -1045,7 +984,7 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.getCurrentWorkspace.mockResolvedValue(localWorkspace);
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([localWorkspace, remoteOpenedWorkspace]);
     globalStateMocks.getOpenedWorkspaces.mockResolvedValue([localWorkspace, remoteOpenedWorkspace]);
-    handler.current()?.({ payload: { revision: 9 } });
+    sendCatalogHint({ revision: 9 });
     expect(globalStateMocks.getOpenedWorkspaces).not.toHaveBeenCalled();
 
     resolveStartup?.(snapshot([localWorkspace], localWorkspace));
@@ -1060,11 +999,10 @@ describe('WorkspaceManager host catalog hints', () => {
     globalStateMocks.initializeWorkspaceStartupState.mockResolvedValue(
       snapshot([localWorkspace], localWorkspace),
     );
-    const handler = captureCatalogHandler();
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
 
-    handler.current()?.({ payload: { revision: 2, __openbitfunSourceDeviceId: 'device-b' } });
+    sendCatalogHint({ revision: 2, __openbitfunSourceDeviceId: 'device-b' });
     await flushAsyncWork();
 
     expect(globalStateMocks.getOpenedWorkspaces).not.toHaveBeenCalled();
@@ -1438,33 +1376,24 @@ describe('WorkspaceManager assistant identity updates', () => {
     globalStateMocks.getRecentWorkspaces.mockResolvedValue([]);
     globalStateMocks.getAssistantWorkspaces.mockResolvedValue([defaultAssistant]);
 
-    let identityHandler: ((event: { payload: Record<string, unknown> }) => void) | null = null;
-    listenMock.mockImplementation((eventName, handler) => {
-      if (eventName === 'workspace-identity-changed') {
-        identityHandler = handler;
-      }
-      return Promise.resolve(() => undefined);
-    });
-
     const manager = await getFreshWorkspaceManager();
     await manager.initialize();
     await flushAsyncWork();
     await flushAsyncWork();
 
+    const identityHandler = desktopListener('workspace-identity-changed');
     expect(identityHandler).not.toBeNull();
-    identityHandler?.({
-      payload: {
-        workspaceId: defaultAssistant.id,
-        workspacePath: defaultAssistant.rootPath,
+    identityHandler({
+      workspaceId: defaultAssistant.id,
+      workspacePath: defaultAssistant.rootPath,
+      name: '小熊',
+      identity: {
         name: '小熊',
-        identity: {
-          name: '小熊',
-          creature: 'AI 助手',
-          vibe: '温和、靠谱、简洁',
-          avatar: 'flint-char:v1:tufts:19',
-        },
-        changedFields: ['avatar'],
+        creature: 'AI 助手',
+        vibe: '温和、靠谱、简洁',
+        avatar: 'flint-char:v1:tufts:19',
       },
+      changedFields: ['avatar'],
     });
 
     const next = manager.getState();

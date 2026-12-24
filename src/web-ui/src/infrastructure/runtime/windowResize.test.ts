@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { subscribeNativeWindowResizeEnd } from './windowResize';
 
 const bridge = vi.hoisted(() => ({ listen: vi.fn(), isMac: vi.fn() }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: bridge.listen }));
+vi.mock('@/infrastructure/desktop-host', () => ({ listenDesktopEvent: bridge.listen }));
 vi.mock('./environment', () => ({ isMacOSDesktopRuntime: bridge.isMac }));
 
 describe('controller-local resize completion', () => {
@@ -19,15 +19,15 @@ describe('controller-local resize completion', () => {
     await Promise.resolve();
     expect(bridge.listen.mock.calls[0][0]).toBe('window://resize-ended');
     const send = bridge.listen.mock.calls[0][1];
-    send({ payload: { version: 2 } });
-    send({ payload: 'ended' });
-    send({ payload: null });
+    send({ version: 2 });
+    send('ended');
+    send(null);
     expect(receive).not.toHaveBeenCalled();
-    send({ payload: { version: 1, futureField: true } });
+    send({ version: 1, futureField: true });
     expect(receive).toHaveBeenCalledOnce();
     dispose();
     expect(stop).toHaveBeenCalledOnce();
-    send({ payload: { version: 1 } });
+    send({ version: 1 });
     expect(receive).toHaveBeenCalledOnce();
   });
 

@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { subscribeNativeFullscreenChrome } from './fullscreenChrome';
 
 const bridge = vi.hoisted(() => ({ listen: vi.fn(), emitTo: vi.fn(), isMac: vi.fn() }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: bridge.listen, emitTo: bridge.emitTo }));
+vi.mock('@/infrastructure/desktop-host', () => ({
+  listenDesktopEvent: bridge.listen,
+  emitDesktopEventTo: bridge.emitTo,
+}));
 vi.mock('./environment', () => ({ isMacOSDesktopRuntime: bridge.isMac }));
 
 describe('controller-local fullscreen presentation handoff', () => {
@@ -17,6 +20,7 @@ describe('controller-local fullscreen presentation handoff', () => {
     bridge.listen.mockReturnValue(new Promise(resolve => { register = resolve; }));
     const receive = vi.fn();
     const dispose = subscribeNativeFullscreenChrome(receive);
+    expect(bridge.listen).toHaveBeenCalledWith('window://fullscreen-chrome', expect.any(Function));
     expect(bridge.emitTo).not.toHaveBeenCalled();
     const stop = vi.fn();
     register(stop);
@@ -24,9 +28,9 @@ describe('controller-local fullscreen presentation handoff', () => {
     const ready = bridge.emitTo.mock.calls[0][2];
     expect(ready).toEqual({ kind: 'ready', clientId: expect.any(String) });
     const send = bridge.listen.mock.calls[0][1];
-    send({ payload: 'fullscreen' });
+    send('fullscreen');
     expect(receive).toHaveBeenLastCalledWith({ phase: 'fullscreen' });
-    send({ payload: { phase: 'exiting', transitionId: 8, requiresAck: true } });
+    send({ phase: 'exiting', transitionId: 8, requiresAck: true });
     await receive.mock.calls.at(-1)![0].acknowledgePaint();
     expect(bridge.emitTo).toHaveBeenLastCalledWith('main', 'window://fullscreen-chrome-handoff', {
       kind: 'settled', clientId: ready.clientId, transitionId: 8,

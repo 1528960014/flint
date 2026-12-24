@@ -46,6 +46,7 @@ export function syncSessionToModernStore(sessionId: string): void {
 }
 
 const scopedProjectionOwners = new Map<string, number>();
+const syncConsumers = new Set<symbol>();
 
 function hasSameShellSessionSummary(a: Session | null, b: Session): boolean {
   if (!a) return false;
@@ -119,7 +120,6 @@ function syncActiveSessionToModernStore(): void {
   }
 }
 
-const syncConsumers = new Set<symbol>();
 let unsubscribeSource: (() => void) | undefined;
 
 /** Share one source subscription across the shell and standalone chat hosts. */

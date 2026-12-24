@@ -16,6 +16,7 @@ import {
   Icon,
   Menu,
   MenuItem,
+  MenuList,
   OverflowText,
   subscribeOverlayInteraction,
   Tooltip,
@@ -316,12 +317,13 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
     }
   }, []);
 
-  if (loadedPresets.length === 0) return null;
-
   const isLightweightModel = useMemo(
     () => isLightweightModelForFreehand(currentModelName),
     [currentModelName],
   );
+
+  if (loadedPresets.length === 0) return null;
+
   const showFreehandModelHint = isLightweightModel && activePresetId === 'freehand';
 
   const displayName = activePreset?.name ?? activePresetId;
@@ -429,8 +431,10 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
               </span>
             </div>
             {groupedPresets.map((group) => (
-              <div
+              <MenuList
                 key={group.id}
+                role="group"
+                aria-label={group.label}
                 className="openbitfun-kernel-preset-selector__group"
                 data-openbitfun-component="acp-mode-selector"
                 data-openbitfun-part="group"
@@ -493,7 +497,7 @@ export const KernelPresetSelector: React.FC<KernelPresetSelectorProps> = ({
                     </MenuItem>
                   );
                 })}
-              </div>
+              </MenuList>
             ))}
           </Menu>,
           getAppearanceOverlayHost(),

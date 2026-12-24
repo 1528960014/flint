@@ -1,4 +1,5 @@
 import { useDeviceDirectory, resolveDeviceNameFrom } from '@/infrastructure/account/deviceDirectory';
+import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { readCompactComposerInputWidth } from './compactComposerInputWidth';
 import { resolveKernelPresetIdFromMode } from './KernelPresetSelector';
 import { getComposerSubmissionText, getImageOnlyPrompt } from './composerSubmission';
@@ -60,7 +61,6 @@ import { usePromptSuggestionsEnabled } from '../hooks/usePromptSuggestionsEnable
 import { filterSlashCommands, useAcpSlashCommands } from '../hooks/useAcpSlashCommands';
 import { acpSessionRef, acpSlashCommandText } from '../utils/acpSession';
 import { isAntigravityAgentType } from '@/features/antigravity/types';
-import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { RetainedMountBoundary } from '@/shared/presence';
 import type { QueuedMessage } from '../types/flow-chat';
 import type {
@@ -1543,15 +1543,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     selectedIndex: 0,
   });
   const [browseFiles, setBrowseFiles] = useState(false);
-  const updateContextTrigger = useCallback((state: ContextTriggerState) => {
-    if (!state.isActive) setBrowseFiles(false);
-    setContextTriggerState(state);
-  }, []);
   const [contextTriggerState, setContextTriggerState] = useState<ContextTriggerState>({
     isActive: false,
     query: '',
     startOffset: 0,
   });
+  const updateContextTrigger = useCallback((state: ContextTriggerState) => {
+    if (!state.isActive) setBrowseFiles(false);
+    setContextTriggerState(state);
+  }, []);
   const canSelectMcp = resolveChatInputCanUseMcp({
     targetAgentType: effectiveSendAgentType,
     isAcpTargetSession,
@@ -4697,7 +4697,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [t]);
   const handleKernelPresetChange = useCallback((presetId: string) => {
     const previousPresetId = resolveKernelPresetIdFromMode(
-      effectiveTargetSession?.mode ?? modeState.current,
+      effectiveTargetSession?.mode ?? currentMode,
     );
     publishSessionModeSelection(presetId);
     if (effectiveTargetSessionStarted && previousPresetId !== presetId) {
@@ -4723,9 +4723,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       });
     }
   }, [
+    currentMode,
     effectiveTargetSession?.mode,
     effectiveTargetSessionStarted,
-    modeState.current,
     publishSessionModeSelection,
     sessionModeSelectionTarget,
     t,
@@ -5923,6 +5923,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     dispatchMode({ type: 'CLOSE_DROPDOWN' });
   }, []);
 
+  const handleOpenVoiceSettings = useCallback(() => {
+    useSettingsStore.getState().openPage('ai.media');
+    openScene('settings');
+  }, [openScene]);
+
   const { dictation: voiceDictation, isVoiceBarActive } = useChatInputVoice({
     enabled: Boolean(isSceneActive && targetCanCompose && !caps.transferInFlight),
     blocked: !targetCanCompose || caps.transferInFlight || isInterruptedTurnRecoveryInFlight,
@@ -5930,7 +5935,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     richTextInputRef,
     dispatchInput,
     onSendOrCancel: handleSendOrCancel,
-    openScene,
+    onOpenSettings: handleOpenVoiceSettings,
   });
 
   const footerPermissionControl = useMemo(() => {
@@ -6017,12 +6022,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     effectiveTargetSession,
     effectiveTargetSessionId,
     handleToolbarUsageReport,
+    isAcpTargetSession,
     loadContextUsageOverview,
     presentation,
     submitManualCompaction,
-    tokenUsage.current,
-    tokenUsage.max,
-    tokenUsage.source,
+    tokenUsage,
   ]);
 
   // Keep harness profile props helper reference for M3A new-session transfer contract

@@ -78,6 +78,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
 
   const mountedRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const nextRequestSeq = useCallback(() => ++requestSeqRef.current, []);
   const localInstallRef = useRef<{ terminalSeen: boolean } | null>(null);
   const lateCompletionRef = useRef<{ version?: string | null; expires: number } | null>(null);
   const isCurrent = useCallback(
@@ -87,7 +88,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
 
   const refresh = useCallback(async ({ preserveError = false } = {}) => {
     if (!mountedRef.current || localInstallRef.current) return;
-    const seq = ++requestSeqRef.current;
+    const seq = nextRequestSeq();
     setLoading(true);
     if (!preserveError) setError(null);
     try {
@@ -106,15 +107,15 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
     } finally {
       if (isCurrent(seq)) setLoading(false);
     }
-  }, [isCurrent]);
+  }, [isCurrent, nextRequestSeq]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      ++requestSeqRef.current;
+      nextRequestSeq();
     };
-  }, []);
+  }, [nextRequestSeq]);
 
   const onStatusChangedRef = useRef(onStatusChanged);
   onStatusChangedRef.current = onStatusChanged;
@@ -178,7 +179,7 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
   const beginMutation = () => {
     setLoading(false);
     setBusy(true);
-    return ++requestSeqRef.current;
+    return nextRequestSeq();
   };
 
   const handleInstall = async () => {

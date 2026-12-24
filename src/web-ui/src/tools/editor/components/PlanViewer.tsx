@@ -170,11 +170,13 @@ const PlanViewer: React.FC<PlanViewerProps> = props => {
     watchLocal={!!matching && matching.workspaceKind !== 'remote' && !connectionId && !conflict} />;
 };
 
-const PlanEditor: React.FC<PlanViewerProps & {
+type PlanEditorProps = PlanViewerProps & {
   identity: string; doc: PlanDocument | null; connectionId?: string;
   surface: ReturnType<typeof getActiveSurfaceScope>; conflict: boolean; watchLocal: boolean;
-}> = ({ filePath, fileName, workspaceId: effectiveWorkspaceId, workspacePath: effectiveWorkspacePath = '',
-  connectionId: effectiveRemoteConnectionId, identity, doc, surface, conflict, watchLocal }) => {
+};
+
+function PlanEditor({ filePath, fileName, workspaceId: effectiveWorkspaceId, workspacePath: effectiveWorkspacePath = '',
+  connectionId: effectiveRemoteConnectionId, identity, doc, surface, conflict, watchLocal }: PlanEditorProps) {
   const { t } = useI18n('tools');
   const planFileRef = useMemo(() => ({
     planFilePath: filePath, workspaceId: effectiveWorkspaceId, workspacePath: effectiveWorkspacePath,
@@ -224,9 +226,11 @@ const PlanEditor: React.FC<PlanViewerProps & {
   const externalDiskChangedRef = useRef(false);
 
   React.useLayoutEffect(() => {
+    // Invalidate reads from a previous activation before accepting results again.
+    readSequence.current++;
     active.current = true;
     if (doc) retainedPlans.set(doc, { identity, buffer });
-    return () => { active.current = false; readSequence.current++; };
+    return () => { active.current = false; };
   }, [doc, identity, buffer]);
   const current = useCallback(() => active.current && surface.isCurrent()
     && (!doc || retainedPlans.get(doc)?.buffer === buffer), [surface, doc, buffer]);
@@ -765,7 +769,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
       </div>
     </div>
   );
-};
+}
 
 export default PlanViewer;
 

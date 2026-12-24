@@ -63,8 +63,9 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
   const glyphLevel = heatLevel === 5 ? 'max' : baseGlyphLevel;
   const visible = choices.length > 0;
   useLayoutEffect(() => {
-    feedback?.select(owner.current, visible ? { position: fraction, band } : null);
-    return () => feedback?.select(owner.current, null);
+    const selectionOwner = owner.current;
+    feedback?.select(selectionOwner, visible ? { position: fraction, band } : null);
+    return () => feedback?.select(selectionOwner, null);
   }, [feedback, visible, fraction, band]);
   const statusLabel = reasoningSelectionLabel(selected, t);
   const showLabel = triggerPresentation === 'label' || Boolean(selected);

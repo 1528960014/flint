@@ -687,6 +687,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     let editor: monaco.editor.IStandaloneCodeEditor | null = null;
     let model: monaco.editor.ITextModel | null = null;
     const disposables: monaco.IDisposable[] = [];
+    const jumpRafIds = jumpRafIdsRef.current;
     let blurTimerId: number | null = null;
     let cancelled = false;
     isUnmountedRef.current = false;
@@ -1102,10 +1103,10 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
         window.clearTimeout(blurTimerId);
         blurTimerId = null;
       }
-      for (const rafId of jumpRafIdsRef.current) {
+      for (const rafId of jumpRafIds) {
         cancelAnimationFrame(rafId);
       }
-      jumpRafIdsRef.current.clear();
+      jumpRafIds.clear();
       for (const disposable of disposables) {
         try {
           disposable.dispose();

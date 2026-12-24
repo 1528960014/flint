@@ -157,11 +157,11 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   const boardViewMode = controlledBoardViewMode ?? internalBoardViewMode;
   const setBoardViewMode = onBoardViewModeChange ?? setInternalBoardViewMode;
 
-  const allWorkers = overview?.workers ?? [];
-  const allMissions = overview?.missions ?? [];
-  const allDelegations = overview?.delegations ?? [];
-  const allWorkflowDrafts = overview?.workflowDrafts ?? [];
-  const allApprovals = overview?.pendingApprovals ?? [];
+  const allWorkers = useMemo(() => overview?.workers ?? [], [overview?.workers]);
+  const allMissions = useMemo(() => overview?.missions ?? [], [overview?.missions]);
+  const allDelegations = useMemo(() => overview?.delegations ?? [], [overview?.delegations]);
+  const allWorkflowDrafts = useMemo(() => overview?.workflowDrafts ?? [], [overview?.workflowDrafts]);
+  const allApprovals = useMemo(() => overview?.pendingApprovals ?? [], [overview?.pendingApprovals]);
   const allAlerts = overview?.activeAlerts ?? [];
   const recentTimeline = overview?.recentTimeline ?? [];
 
@@ -169,8 +169,8 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   const hiddenSet = useMemo(() => new Set(hiddenMissionIds), [hiddenMissionIds]);
 
   const delegationsByMission = useMemo(
-    () => new Map<string, DelegationRecord>((overview?.delegations ?? []).map((d) => [d.missionId, d])),
-    [overview?.delegations],
+    () => new Map<string, DelegationRecord>(allDelegations.map((d) => [d.missionId, d])),
+    [allDelegations],
   );
 
   const missionById = useMemo(
@@ -188,8 +188,11 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
     return counts;
   }, [allMissions]);
 
-  const findAssistant = (candidateId: string): AssistantViewItem | undefined =>
-    lookupPool.find((a) => matchesAssistantId(candidateId, a));
+  const findAssistant = useCallback(
+    (candidateId: string): AssistantViewItem | undefined =>
+      lookupPool.find((a) => matchesAssistantId(candidateId, a)),
+    [lookupPool],
+  );
 
   const artifactCountByAssistant = useMemo(() => {
     const counts = new Map<string, number>();
@@ -239,7 +242,7 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
         };
       })
       .sort((a, b) => Date.parse(b.mission.updatedAt) - Date.parse(a.mission.updatedAt));
-  }, [allApprovals, allMissions, allWorkers, delegationsByMission, hiddenSet, lookupPool]);
+  }, [allApprovals, allMissions, allWorkers, delegationsByMission, findAssistant, hiddenSet]);
 
   const missionCards = useMemo(
     () => allMissionCards.filter((item) => !item.isTerminalHidden),

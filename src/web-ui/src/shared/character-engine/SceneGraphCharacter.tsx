@@ -241,20 +241,6 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
     let lastTs = performance.now();
     let lastRenderTs = lastTs;
 
-    const scheduleNext = () => {
-      if (cancelled) return;
-      if (frameIntervalMs >= 32) {
-        timerId = window.setTimeout(() => {
-          timerId = null;
-          if (!cancelled) {
-            rafId = window.requestAnimationFrame(tick);
-          }
-        }, frameIntervalMs);
-      } else {
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
     const tick = (now: number) => {
       rafId = 0;
       if (cancelled) return;
@@ -281,6 +267,20 @@ export const SceneGraphCharacter: React.FC<SceneGraphCharacterProps> = ({
       }
       scheduleNext();
     };
+
+    function scheduleNext() {
+      if (cancelled) return;
+      if (frameIntervalMs >= 32) {
+        timerId = window.setTimeout(() => {
+          timerId = null;
+          if (!cancelled) {
+            rafId = window.requestAnimationFrame(tick);
+          }
+        }, frameIntervalMs);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }
 
     scheduleNext();
 

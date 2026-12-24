@@ -459,31 +459,6 @@ const syncAcpContextUsageToStore = (
   }
 };
 
-// Reset before a new engine can render or operate on the previous engine's
-// options, even when agentType changes without changing the session ID.
-export const ModelSelector: React.FC<ModelSelectorProps> = props => {
-  const { sessionId } = props;
-  const readTarget = useCallback(() => {
-    if (!sessionId) {
-      const { activeWorkspaceId, currentWorkspace: ws } = workspaceManager.getState();
-      return JSON.stringify([activeWorkspaceId, ws?.id, ws?.rootPath, ws?.connectionId, ws?.sshHost]);
-    }
-    const session = FlowChatStore.getInstance().getState().sessions.get(sessionId);
-    const engine = acpAgentTypeFromSession(session);
-    return JSON.stringify([sessionId, !!session, engine, isUnmaterializedSessionDraft(session),
-      session?.draft?.workspaceId, session?.workspaceId ?? session?.config.workspaceId, session?.workspacePath ?? session?.config.workspacePath,
-      session?.projectWorkspaceId ?? session?.config.projectWorkspaceId, session?.projectWorkspacePath ?? session?.config.projectWorkspacePath,
-      session?.remoteConnectionId ?? session?.config.remoteConnectionId, session?.remoteSshHost ?? session?.config.remoteSshHost]);
-  }, [sessionId]);
-  const subscribe = useCallback((notify: () => void) => sessionId
-    ? FlowChatStore.getInstance().subscribeSelector(readTarget, notify) : workspaceManager.addEventListener(notify), [readTarget, sessionId]);
-  const target = useSyncExternalStore(subscribe, readTarget, readTarget);
-  const scope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
-  const ownsTarget = useCallback(() => scope.isCurrent() && target === readTarget(), [readTarget, scope, target]);
-  return <ScopedModelSelector key={JSON.stringify([scope.epoch, props.currentMode, props.externalSelection?.providerLabel, target])}
-    {...props} targetIdentity={target} ownsTarget={ownsTarget} />;
-};
-
 const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boolean; targetIdentity: string }> = ({
   ownsTarget, targetIdentity,
   currentMode,
@@ -974,6 +949,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
       }
     }
   }, [
+    activeSession?.config.modelName,
     activeSession?.config.workspacePath,
     activeSession?.config.remoteConnectionId,
     activeSession?.remoteConnectionId,
@@ -2015,6 +1991,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     loadConfigData,
     activeSession?.sessionKind,
     activeSession?.config.workspacePath,
+    activeSession?.config.remoteConnectionId,
     activeSession?.remoteConnectionId,
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
@@ -2208,7 +2185,6 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     reasoningLoading,
     sessionId,
     t,
-    targetIsSubagent,
   ]);
 
   const handleSetAcpFastMode = useCallback(async (enabled: boolean) => {
@@ -2238,6 +2214,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     }
   }, [
     activeSession?.config.workspacePath,
+    activeSession?.config.remoteConnectionId,
     activeSession?.remoteConnectionId,
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
@@ -2304,6 +2281,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     }
   }, [
     activeSession?.config.workspacePath,
+    activeSession?.config.remoteConnectionId,
     activeSession?.remoteConnectionId,
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
@@ -2512,6 +2490,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     }
   }, [
     activeSession?.config.workspacePath,
+    activeSession?.config.remoteConnectionId,
     activeSession?.remoteConnectionId,
     activeSession?.remoteSshHost,
     activeSession?.workspacePath,
@@ -3684,4 +3663,30 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     </div>
   );
 };
+
+// Reset before a new engine can render or operate on the previous engine's
+// options, even when agentType changes without changing the session ID.
+export const ModelSelector: React.FC<ModelSelectorProps> = props => {
+  const { sessionId } = props;
+  const readTarget = useCallback(() => {
+    if (!sessionId) {
+      const { activeWorkspaceId, currentWorkspace: ws } = workspaceManager.getState();
+      return JSON.stringify([activeWorkspaceId, ws?.id, ws?.rootPath, ws?.connectionId, ws?.sshHost]);
+    }
+    const session = FlowChatStore.getInstance().getState().sessions.get(sessionId);
+    const engine = acpAgentTypeFromSession(session);
+    return JSON.stringify([sessionId, !!session, engine, isUnmaterializedSessionDraft(session),
+      session?.draft?.workspaceId, session?.workspaceId ?? session?.config.workspaceId, session?.workspacePath ?? session?.config.workspacePath,
+      session?.projectWorkspaceId ?? session?.config.projectWorkspaceId, session?.projectWorkspacePath ?? session?.config.projectWorkspacePath,
+      session?.remoteConnectionId ?? session?.config.remoteConnectionId, session?.remoteSshHost ?? session?.config.remoteSshHost]);
+  }, [sessionId]);
+  const subscribe = useCallback((notify: () => void) => sessionId
+    ? FlowChatStore.getInstance().subscribeSelector(readTarget, notify) : workspaceManager.addEventListener(notify), [readTarget, sessionId]);
+  const target = useSyncExternalStore(subscribe, readTarget, readTarget);
+  const scope = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
+  const ownsTarget = useCallback(() => scope.isCurrent() && target === readTarget(), [readTarget, scope, target]);
+  return <ScopedModelSelector key={JSON.stringify([scope.epoch, props.currentMode, props.externalSelection?.providerLabel, target])}
+    {...props} targetIdentity={target} ownsTarget={ownsTarget} />;
+};
+
 export default ModelSelector;

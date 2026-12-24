@@ -258,6 +258,23 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
     setRefreshing(false);
   };
 
+  const loadDiff = useCallback(async () => {
+    setDiffLoading(true);
+    setDiffError('');
+    try {
+      const next = await activeApi.getConsolidationDiff();
+      setDiff(next);
+    } catch (error) {
+      if (error instanceof MemoryWorkbenchUnavailableError) {
+        setDiffError(t('workbench.diff.unavailable'));
+      } else {
+        setDiffError(t('workbench.errors.actionFailed', { error: errorMessage(error) }));
+      }
+    } finally {
+      setDiffLoading(false);
+    }
+  }, [activeApi, t]);
+
   const handleWrite = async (kind: 'remember' | 'consolidate') => {
     setSubmitting(kind);
     setActionError('');
@@ -363,23 +380,6 @@ export function MemoryWorkbenchPanel({ api }: MemoryWorkbenchPanelProps) {
       setEditingId(null);
     }
   };
-
-  const loadDiff = useCallback(async () => {
-    setDiffLoading(true);
-    setDiffError('');
-    try {
-      const next = await activeApi.getConsolidationDiff();
-      setDiff(next);
-    } catch (error) {
-      if (error instanceof MemoryWorkbenchUnavailableError) {
-        setDiffError(t('workbench.diff.unavailable'));
-      } else {
-        setDiffError(t('workbench.errors.actionFailed', { error: errorMessage(error) }));
-      }
-    } finally {
-      setDiffLoading(false);
-    }
-  }, [activeApi, t]);
 
   const toggleDiff = () => {
     const next = !diffOpen;

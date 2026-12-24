@@ -54,67 +54,6 @@ export interface BrowserFixtureOutput {
   screenshot?: Buffer;
 }
 
-/**
- * Chrome on Windows relaunches itself and returns from the launcher before the
- * browser writes `--screenshot` or `--dump-dom` output, so the fixture drives
- * the browser over CDP instead of depending on inherited stdio and exit timing.
- */
-export async function runBrowserFixture(
-  browser: string,
-  file: string,
-  options: BrowserFixtureOptions = {},
-): Promise<BrowserFixtureOutput> {
-  const port = await availablePort();
-  // A reused profile directory makes a new Chrome launch attach to an existing
-  // browser and silently ignore the requested debugging port.
-  const profile = mkdtempSync(join(tmpdir(), 'openbitfun-browser-fixture-'));
-  const launch = spawn(browser, [
-    ...browserFixtureFlags(), '--headless=new', '--disable-gpu', '--no-first-run',
-    '--disable-background-networking', '--disable-extensions',
-    `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, 'about:blank',
-  ], { windowsHide: true, stdio: 'ignore' });
-  launch.unref();
-  let cdp: CdpConnection | undefined;
-  try {
-    const target = await browserTarget(port);
-    cdp = await CdpConnection.connect(target);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    if (options.width && options.height) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: options.width,
-        height: options.height,
-        deviceScaleFactor: 1,
-        mobile: false,
-      });
-    }
-    if (options.hideScrollbars) await cdp.send('Emulation.setScrollbarsHidden', { hidden: true });
-    if (options.touch) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-    const loaded = cdp.once('Page.loadEventFired');
-    await cdp.send('Page.navigate', { url: pathToFileURL(file).href });
-    await loaded;
-    await delay(options.settleMs ?? 100);
-    const evaluated = await cdp.send<{ result: { value?: string } }>('Runtime.evaluate', {
-      expression: "document.getElementById('result')?.textContent ?? ''",
-      returnByValue: true,
-    });
-    const text = evaluated.result.value ?? '';
-    let screenshot: Buffer | undefined;
-    if (options.screenshot) {
-      const captured = await cdp.send<{ data: string }>('Page.captureScreenshot', { format: 'png' });
-      screenshot = Buffer.from(captured.data, 'base64');
-    }
-    return { text, ...(screenshot ? { screenshot } : {}) };
-  } finally {
-    if (cdp) {
-      void cdp.send('Browser.close').catch(() => {});
-      await delay(50);
-      cdp.close();
-    }
-    await rm(profile, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }).catch(() => {});
-  }
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -210,5 +149,66 @@ class CdpConnection {
 
   close(): void {
     this.socket.close();
+  }
+}
+
+/**
+ * Chrome on Windows relaunches itself and returns from the launcher before the
+ * browser writes `--screenshot` or `--dump-dom` output, so the fixture drives
+ * the browser over CDP instead of depending on inherited stdio and exit timing.
+ */
+export async function runBrowserFixture(
+  browser: string,
+  file: string,
+  options: BrowserFixtureOptions = {},
+): Promise<BrowserFixtureOutput> {
+  const port = await availablePort();
+  // A reused profile directory makes a new Chrome launch attach to an existing
+  // browser and silently ignore the requested debugging port.
+  const profile = mkdtempSync(join(tmpdir(), 'openbitfun-browser-fixture-'));
+  const launch = spawn(browser, [
+    ...browserFixtureFlags(), '--headless=new', '--disable-gpu', '--no-first-run',
+    '--disable-background-networking', '--disable-extensions',
+    `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, 'about:blank',
+  ], { windowsHide: true, stdio: 'ignore' });
+  launch.unref();
+  let cdp: CdpConnection | undefined;
+  try {
+    const target = await browserTarget(port);
+    cdp = await CdpConnection.connect(target);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    if (options.width && options.height) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: options.width,
+        height: options.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+    }
+    if (options.hideScrollbars) await cdp.send('Emulation.setScrollbarsHidden', { hidden: true });
+    if (options.touch) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    const loaded = cdp.once('Page.loadEventFired');
+    await cdp.send('Page.navigate', { url: pathToFileURL(file).href });
+    await loaded;
+    await delay(options.settleMs ?? 100);
+    const evaluated = await cdp.send<{ result: { value?: string } }>('Runtime.evaluate', {
+      expression: "document.getElementById('result')?.textContent ?? ''",
+      returnByValue: true,
+    });
+    const text = evaluated.result.value ?? '';
+    let screenshot: Buffer | undefined;
+    if (options.screenshot) {
+      const captured = await cdp.send<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      screenshot = Buffer.from(captured.data, 'base64');
+    }
+    return { text, ...(screenshot ? { screenshot } : {}) };
+  } finally {
+    if (cdp) {
+      void cdp.send('Browser.close').catch(() => {});
+      await delay(50);
+      cdp.close();
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }).catch(() => {});
   }
 }

@@ -626,10 +626,11 @@ describe('CollabRoomStateMachine: timestamps, identity/isSelf, dual-Dot mention 
       const rows = Array.from(container.querySelectorAll('[data-testid="collab-message-row"]'));
       expect(rows.map(r => r.getAttribute('data-event-id'))).toEqual(['evt_1', 'evt_2']);
 
-      // Verify Dot agent row rendered real middle-dot separator and never literal `\u00b7`.
+      // Dot identity and role are separate localized badges, not raw metadata.
       const dotRow = rows[1];
       expect(dotRow?.textContent).not.toContain('\\u00b7');
-      expect(dotRow?.textContent).toContain(' · builder · dot');
+      expect(dotRow?.querySelector('.collab-room__message-head')?.textContent).toContain('collabRoom.dot.externalBadge');
+      expect(dotRow?.querySelector('.collab-room__dot-role-chip')?.textContent).toBe('collabRoom.dot.roles.builder');
 
       // Verify tripped Dot progress event surfaces circuit-breaker state for the active room
       // and refreshes room detail cleanly without duplicating timeline rows.

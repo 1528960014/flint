@@ -240,7 +240,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
   const internalGreetingRef = useRef<HTMLHeadingElement>(null);
   const greetingRef = heroHeadingRef ?? internalGreetingRef;
   const [range, setRange] = useState<StudioRange>('all');
-  const [usageRev, setUsageRev] = useState(0);
+  const [localSnapshot, setLocalSnapshot] = useState(() => collectPrismUsageSnapshot());
   const [fetchedStats, setFetchedStats] = useState<{ stats: UsageStatistics; now: Date } | null>(null);
 
   useEffect(() => {
@@ -249,7 +249,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
       if (timer !== null) return;
       timer = window.setTimeout(() => {
         timer = null;
-        setUsageRev((v) => v + 1);
+        setLocalSnapshot(collectPrismUsageSnapshot());
       }, 300);
     };
     const unsubscribe = typeof flowChatStore?.subscribe === 'function'
@@ -288,10 +288,8 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
     };
   }, [usageStats, isActive, timeZone]);
 
-  const localSnapshot = useMemo(() => collectPrismUsageSnapshot(), [usageRev]);
-
   const effectiveStats = usageStats !== undefined ? usageStats : fetchedStats?.stats ?? null;
-  const effectiveNow = usageNow ?? fetchedStats?.now ?? new Date();
+  const effectiveNow = usageNow ?? fetchedStats?.now;
 
   const metrics = useMemo<StudioMetricsView>(() => {
     const hasBackendData = Boolean(
@@ -301,7 +299,7 @@ export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({
     if (hasBackendData && effectiveStats) {
       return buildMetricsFromBackend(
         effectiveStats,
-        effectiveNow,
+        effectiveNow ?? new Date(),
         timeZone,
         localSnapshot.totalSessions,
         localSnapshot.todayTurns,

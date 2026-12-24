@@ -14,13 +14,13 @@ import {
   Textarea,
 } from '@openbitfun/ui';
 import { ChevronDown, Pencil, Search, Terminal } from 'lucide-react';
-import AssistantAvatar from '@/app/components/AssistantAvatar/AssistantAvatar';
+import AssistantAvatar from '@/shared/ui/AssistantAvatar/AssistantAvatar';
 import AssistantPicturePicker from '@/app/components/AssistantAvatar/AssistantPicturePicker';
 import {
   createDefaultAssistantAvatarValue,
   parseAssistantAvatarValue,
   serializeAssistantAvatarValue,
-} from '@/app/components/AssistantAvatar/assistantAvatarSelection';
+} from '@/shared/ui/AssistantAvatar/assistantAvatarSelection';
 import {
   EMPTY_IDENTITY_DOCUMENT,
   serializeIdentityDocument,
