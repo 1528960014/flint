@@ -823,3 +823,145 @@ async fn remember_promptly_indexes_the_new_entry() {
         "the prompt embedding must embed the remembered text itself"
     );
 }
+
+#[tokio::test]
+async fn backfill_orders_newest_first_and_respects_budget() {
+    let dir = TempDir::new().unwrap();
+    let gateway = Gateway::start();
+    let roots = MemoryRoots::new(dir.path().join("memory"));
+    let mut entries = Vec::new();
+    for (id, ts, body) in [
+        ("mem_0_oldest", "2026-01-01T00:00:00Z", "oldest body"),
+        ("mem_z_middle", "2026-06-01T00:00:00Z", "middle body"),
+        ("mem_a_tie", "2026-12-23T12:00:00Z", "tie body a"),
+        ("mem_b_tie", "2026-12-23T12:00:00Z", "tie body b"),
+        ("mem_c_tie", "2026-12-23T12:00:00Z", "tie body c"),
+    ] {
+        let mut entry = fact(id, body, MemoryDurability::Evergreen);
+        entry.created_at = ts.into();
+        entry.updated_at = ts.into();
+        entries.push(entry);
+    }
+    put(&roots.global_root.join(MEMORY_INDEX_FILE_NAME), &entries, 0);
+
+    // Explicitly set batch_size = 1 so every single entry crosses a real SQL
+    // composite keyset boundary `(updated_at < ? OR (updated_at = ? AND id < ?))`.
+    fs::create_dir_all(roots.config_file.parent().unwrap()).unwrap();
+    write_text_atomic(
+        &roots.config_file,
+        &serde_json::json!({
+            "cloud_embedding": {
+                "enabled": true,
+                "endpoint": format!("http://{}/v1", gateway.address),
+                "model": "fixture-model",
+                "batch_size": 1,
+                "timeout_ms": 5000
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let e = engine(&roots);
+
+    // Bounded backfill of 2 entries with batch_size=1 must traverse
+    // `mem_c_tie` -> `mem_b_tie` across two separate SQL keyset pages.
+    let embedded = e
+        .backfill_scope_for_maintenance(MemoryScope::Global, 2)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 2);
+    assert_eq!(gateway.take(), vec!["tie body c", "tie body b"]);
+
+    // Next bounded pass finishes `mem_a_tie` -> `mem_z_middle` -> `mem_0_oldest`
+    // in strict `(updated_at DESC, id DESC)` order across three SQL keyset pages.
+    let embedded = e
+        .backfill_scope_for_maintenance(MemoryScope::Global, 10)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 3);
+    assert_eq!(
+        gateway.take(),
+        vec!["tie body a", "middle body", "oldest body"]
+    );
+
+    // Subsequent pass is a zero-HTTP no-op.
+    let embedded = e
+        .backfill_scope_for_maintenance(MemoryScope::Global, 10)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 0);
+    assert!(gateway.take().is_empty());
+}
+
+#[tokio::test]
+async fn update_entry_promptly_reembeds_changed_text() {
+    let dir = TempDir::new().unwrap();
+    let gateway = Gateway::start();
+    let roots = MemoryRoots::new(dir.path().join("memory"));
+    let e = engine(&roots);
+    e.set_cloud_embedding_config(CloudEmbeddingConfigWrite {
+        enabled: true,
+        endpoint: format!("http://{}/v1", gateway.address),
+        model: "fixture-model".into(),
+        api_key: None,
+    })
+    .await
+    .unwrap();
+
+    let created = e
+        .remember(MemoryRememberRequest {
+            text: "Routine placeholder note.".into(),
+            scope: Some(MemoryScope::Global),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // Wait for initial embedding to land so update genuinely replaces a stale vector.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let count: i64 = Connection::open(&roots.index_db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM embeddings WHERE entry_id=?", [&created.id], |r| r.get(0))
+            .unwrap();
+        if count > 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let _ = gateway.take();
+
+    // Update text to match the gateway's [1, 0] semantic direction.
+    e.update_entry(
+        &created.id,
+        MemoryEntryPatch {
+            text: Some("Never turn the calibration ring by hand.".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let matched: i64 = Connection::open(&roots.index_db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM embeddings m JOIN entries e ON e.id=m.entry_id AND e.content_hash=m.content_hash WHERE e.id=?",
+                [&created.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if matched > 0 && gateway.calls.lock().unwrap().iter().any(|t| t == "Never turn the calibration ring by hand.") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "updated entry was never promptly re-embedded"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let hits = e.search(query("spectral")).await.unwrap().hits;
+    assert_eq!(hits[0].entry.id, created.id);
+    assert_eq!(hits[0].matched_by, MemoryMatchKind::Semantic);
+}

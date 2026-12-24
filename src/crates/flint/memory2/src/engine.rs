@@ -954,16 +954,22 @@ impl MemoryEngine {
         if self.inner.policy.is_room_isolated() || !self.current_settings().enabled {
             return;
         }
+        let inflight_key = format!(
+            "{}|{}",
+            entry.id,
+            crate::sqlite_index::entry_content_hash(&entry)
+                .unwrap_or_else(|_| entry.updated_at.clone())
+        );
         if !PROMPT_EMBEDDING_INFLIGHT
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(entry.id.clone())
+            .insert(inflight_key.clone())
         {
             return;
         }
         let engine = self.clone();
         tokio::spawn(async move {
-            let _guard = InflightEntryGuard(entry.id.clone());
+            let _guard = InflightEntryGuard(inflight_key);
             let outcome = tokio::time::timeout(PROMPT_EMBEDDING_TIMEOUT, async {
                 let settings = engine.current_settings();
                 let provider = engine.build_provider(&settings).await?;
@@ -978,7 +984,7 @@ impl MemoryEngine {
                     })
                 })
                 .await?;
-                if !stored {
+                if stored.is_none() {
                     debug!("memory: prompt embedding skipped after an embedding model switch");
                 }
                 Ok::<(), MemoryError>(())
@@ -1065,7 +1071,7 @@ impl MemoryEngine {
         let _guard = MEMORY_WRITE_LOCK.lock().await;
         let inner = Arc::clone(&self.inner);
         let id = id.to_string();
-        blocking(move || {
+        let entry = blocking(move || {
             let entry = if inner.policy.is_room_isolated() {
                 inner.store.update_in_scope(MemoryScope::Room, &id, &patch)?
             } else {
@@ -1078,7 +1084,14 @@ impl MemoryEngine {
             }
             Ok(entry)
         })
-        .await
+        .await?;
+        drop(_guard);
+        // Re-embed active entries right away after an edit invalidates their
+        // content_hash, so semantic recall sees the updated text immediately.
+        if !entry.is_superseded() {
+            self.promptly_embed_new_entry(entry.clone());
+        }
+        Ok(entry)
     }
 
     pub async fn forget(&self, id: &str) -> MemoryResult<bool> {
@@ -1637,35 +1650,101 @@ impl MemoryEngine {
     /// Explicit rebuild and host-enabled background maintenance own document
     /// embedding. Search embeds only its query, even on an entirely cold index.
     async fn backfill_embeddings(&self, scopes: &[MemoryScope]) -> MemoryResult<()> {
-        let settings = self.current_settings();
-        if !settings.enabled {
+        self.backfill_embeddings_bounded(scopes, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Incrementally refresh the SQLite index without touching Git snapshots
+    /// or `MEMORY_WRITE_LOCK`.
+    pub(crate) async fn refresh_index_for_maintenance(&self) -> MemoryResult<()> {
+        if self.inner.policy.is_room_isolated() {
             return Ok(());
+        }
+        let inner = Arc::clone(&self.inner);
+        blocking(move || refresh_index(&inner)).await
+    }
+
+    /// Incrementally refresh the SQLite index for `scope` and backfill up to
+    /// `max_entries` newest-first missing vectors without touching Git snapshots
+    /// or `MEMORY_WRITE_LOCK`.
+    pub(crate) async fn backfill_scope_for_maintenance(
+        &self,
+        scope: MemoryScope,
+        max_entries: usize,
+    ) -> MemoryResult<usize> {
+        if self.inner.policy.is_room_isolated() || !self.current_settings().enabled {
+            return Ok(0);
+        }
+        self.refresh_index_for_maintenance().await?;
+        if max_entries == 0 {
+            return Ok(0);
+        }
+        self.backfill_embeddings_bounded(&[scope], Some(max_entries))
+            .await
+    }
+
+    /// Backfill missing or stale vectors newest-first (`updated_at DESC, id DESC`),
+    /// committing each provider batch immediately so a transient error never
+    /// discards earlier batches. When `max_entries` is `Some(n)`, stops after
+    /// embedding at most `n` entries.
+    pub(crate) async fn backfill_embeddings_bounded(
+        &self,
+        scopes: &[MemoryScope],
+        max_entries: Option<usize>,
+    ) -> MemoryResult<usize> {
+        let settings = self.current_settings();
+        if !settings.enabled || max_entries == Some(0) {
+            return Ok(0);
         }
         let provider = self.build_provider(&settings).await?;
         let keys = self.scope_keys_for(scopes);
+        if keys.is_empty() {
+            return Ok(0);
+        }
         let fingerprint = provider.fingerprint();
         let inner = self.inner.clone();
         let fp = fingerprint.clone();
         blocking(move || with_writer(&inner, |db| db.prepare_embeddings(&fp))).await?;
-        // Keyset traversal: churn or a row that changes while being embedded
-        // cannot repeatedly consume a batch ahead of older ids.
-        let mut after = String::new();
+
+        let chunk_size = settings.batch_size.clamp(1, 64);
+        // Newest-first composite keyset traversal `(updated_at, id)`:
+        // newly remembered/digested entries always embed first, and churn or a
+        // mid-flight edit cannot starve older entries.
+        let mut cursor: Option<(String, String)> = None;
+        let mut embedded_total = 0usize;
         loop {
-            let (inner, model, keys) = (
+            let batch_limit = match max_entries {
+                Some(limit) => {
+                    let remaining = limit.saturating_sub(embedded_total);
+                    if remaining == 0 {
+                        return Ok(embedded_total);
+                    }
+                    chunk_size.min(remaining)
+                }
+                None => chunk_size,
+            };
+            let (inner, model, keys, before) = (
                 self.inner.clone(),
                 provider.model().to_owned(),
                 keys.clone(),
+                cursor.clone(),
             );
             let pending = blocking(move || {
                 with_writer(&inner, |db| {
-                    db.pending_embeddings(&model, &keys, 64, Some(&after))
+                    db.pending_embeddings(
+                        &model,
+                        &keys,
+                        batch_limit,
+                        before.as_ref().map(|(ts, id)| (ts.as_str(), id.as_str())),
+                    )
                 })
             })
             .await?;
             let Some(last) = pending.last() else {
-                return Ok(());
+                return Ok(embedded_total);
             };
-            after = last.id.clone();
+            cursor = Some((last.updated_at.clone(), last.id.clone()));
             // Do not hold a SQLite slot (or a Markdown mutation lock) over network I/O.
             let rows = embedding::embed_entries(provider.as_ref(), &pending).await?;
             let (inner, model, fp) = (
@@ -1673,15 +1752,16 @@ impl MemoryEngine {
                 provider.model().to_owned(),
                 fingerprint.clone(),
             );
-            if !blocking(move || {
+            let Some(stored_rows) = blocking(move || {
                 with_writer(&inner, |db| {
                     db.store_embeddings_for(&model, Some(&fp), &rows)
                 })
             })
             .await?
-            {
-                return Ok(());
-            }
+            else {
+                return Ok(embedded_total);
+            };
+            embedded_total += stored_rows;
         }
     }
 
@@ -1835,6 +1915,10 @@ fn read_config_object(path: &Path) -> MemoryResult<serde_json::Value> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
         Err(error) => Err(MemoryError::io("read memory config", path, error)),
     }
+}
+
+pub(crate) fn cloud_embedding_enabled(config_file: &Path) -> bool {
+    read_settings(config_file).enabled
 }
 
 fn read_settings(path: &Path) -> CloudEmbeddingSettings {

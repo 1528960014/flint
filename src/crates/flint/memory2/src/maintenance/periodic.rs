@@ -99,6 +99,143 @@ fn scoped_roots(global: &MemoryRoots, source: &MemoryRoots, scope: MemoryScope) 
     }
 }
 
+/// Sweep global memory and each distinct configured assistant/project root and
+/// backfill up to `max_entries` newest-first missing embeddings.
+///
+/// Decoupled from the six-hour Git consolidation cycle so newly auto-digested
+/// entries are indexed and embedded promptly even when consolidation is not due
+/// or when a scope's Git snapshot repository is unavailable. Returns the total
+/// number of entries newly embedded across all scopes.
+pub async fn run_embedding_backfill(
+    global: &MemoryRoots,
+    workspaces: &[MaintenanceWorkspace],
+    max_entries: usize,
+) -> MemoryResult<usize> {
+    if max_entries == 0 {
+        return Ok(0);
+    }
+    let config_file = global.config_file.clone();
+    let enabled = blocking(move || Ok(crate::engine::cloud_embedding_enabled(&config_file))).await?;
+    if !enabled {
+        return Ok(0);
+    }
+
+    let mut seen = HashSet::new();
+    let mut targets: Vec<(MemoryRoots, MemoryScope, PathBuf)> = Vec::new();
+    let mut failure = None;
+    let locals = std::iter::once(global)
+        .chain(workspaces.iter().map(|ws| &ws.roots))
+        .flat_map(|roots| {
+            [MemoryScope::Assistant, MemoryScope::Project].map(|scope| (roots, scope))
+        });
+    for (source, scope) in std::iter::once((global, MemoryScope::Global)).chain(locals) {
+        let Some(root) = source.root_for(scope) else {
+            continue;
+        };
+        let path = root.clone();
+        match blocking(move || {
+            if !has_memory_files(&path)? {
+                return Ok(None);
+            }
+            fs::canonicalize(&path)
+                .map(Some)
+                .map_err(|e| MemoryError::io("resolve backfill root", &path, e))
+        })
+        .await
+        {
+            Ok(Some(key)) => {
+                if seen.insert(key) {
+                    targets.push((scoped_roots(global, source, scope), scope, root.clone()));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!(
+                    "memory: periodic embedding backfill failed for {}: {e}",
+                    root.display()
+                );
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return match failure {
+            Some(error) => Err(error),
+            None => Ok(0),
+        };
+    }
+
+    // Two-pass fair allocation so a backlog in one scope (e.g. `global`) can
+    // never starve `assistant`/`project` scopes of incremental index refresh or
+    // immediate embedding for freshly auto-digested entries.
+    let per_scope_floor = (max_entries / targets.len()).max(1);
+    let mut embedded = 0usize;
+    let mut saturated: Vec<usize> = Vec::new();
+
+    for (idx, (roots, scope, path)) in targets.iter().enumerate() {
+        let remaining = max_entries.saturating_sub(embedded);
+        let budget = per_scope_floor.min(remaining);
+        let roots = roots.clone();
+        let scope = *scope;
+        let result: MemoryResult<usize> = async {
+            let engine = blocking(move || MemoryEngine::open(roots)).await?;
+            engine.backfill_scope_for_maintenance(scope, budget).await
+        }
+        .await;
+        match result {
+            Ok(count) => {
+                embedded += count;
+                if budget > 0 && count >= budget {
+                    saturated.push(idx);
+                }
+            }
+            Err(e) => {
+                log::warn!(
+                    "memory: periodic embedding backfill failed for {}: {e}",
+                    path.display()
+                );
+                failure.get_or_insert(e);
+            }
+        }
+    }
+
+    // Pass 2: redistribute any unused tick budget to scopes that still have backlog.
+    for idx in saturated {
+        let remaining = max_entries.saturating_sub(embedded);
+        if remaining == 0 {
+            break;
+        }
+        let (roots, scope, path) = &targets[idx];
+        let roots = roots.clone();
+        let scope = *scope;
+        let result: MemoryResult<usize> = async {
+            let engine = blocking(move || MemoryEngine::open(roots)).await?;
+            engine
+                .backfill_embeddings_bounded(&[scope], Some(remaining))
+                .await
+        }
+        .await;
+        match result {
+            Ok(count) => embedded += count,
+            Err(e) => {
+                log::warn!(
+                    "memory: periodic embedding backfill failed for {}: {e}",
+                    path.display()
+                );
+                failure.get_or_insert(e);
+            }
+        }
+    }
+
+    if embedded > 0 {
+        Ok(embedded)
+    } else if let Some(error) = failure {
+        Err(error)
+    } else {
+        Ok(0)
+    }
+}
+
 /// Sweep global memory and each distinct configured assistant/project root.
 /// Returns the number of scopes whose memory changed (not the number visited).
 pub async fn run_consolidation_if_due(

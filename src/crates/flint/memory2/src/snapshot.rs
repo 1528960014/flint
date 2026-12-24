@@ -631,12 +631,15 @@ impl SnapshotRepo {
                 command.env_remove(key);
             }
         }
+        let safe_dir = git_safe_directory_value(&self.root);
         command
             .arg("-C")
             .arg(&self.root)
             .arg("--git-dir=.git")
             .arg("--work-tree=.")
             .arg("--no-replace-objects")
+            .arg("-c")
+            .arg(format!("safe.directory={safe_dir}"))
             .arg("-c")
             .arg("core.hooksPath=/dev/null")
             .arg("-c")
@@ -685,6 +688,45 @@ impl SnapshotRepo {
             },
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         })
+    }
+}
+
+fn git_safe_directory_value(root: &Path) -> String {
+    // Only canonicalize non-symlink leaf directories so a direct caller passing
+    // a symlink cannot inadvertently allowlist an unrelated target directory,
+    // while still resolving platform ancestor aliases (e.g. /var -> /private/var).
+    let leaf_is_symlink = std::fs::symlink_metadata(root)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false);
+    let resolved = if leaf_is_symlink {
+        root.to_path_buf()
+    } else {
+        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+    };
+    let raw = resolved.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let stripped = raw
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!("//{rest}"))
+            .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or_else(|| raw.into_owned());
+        let forward = stripped.replace('\\', "/");
+        let trimmed = forward.trim_end_matches('/');
+        // Preserve trailing slash for Windows drive roots (e.g. "C:/").
+        if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+            format!("{trimmed}/")
+        } else {
+            trimmed.to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if raw == "/" {
+            "/".to_owned()
+        } else {
+            raw.trim_end_matches('/').to_owned()
+        }
     }
 }
 

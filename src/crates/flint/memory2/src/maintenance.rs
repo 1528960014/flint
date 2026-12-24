@@ -25,10 +25,14 @@ use crate::{
 
 mod periodic;
 mod scan;
-pub use periodic::{cleanup_empty_session_dirs, run_consolidation_if_due};
+pub use periodic::{cleanup_empty_session_dirs, run_consolidation_if_due, run_embedding_backfill};
 
 const STATE_FILE: &str = "auto-digest-state.json";
 const MAX_SESSIONS_PER_TICK: usize = 2;
+/// Pure cursor advances (empty or terminal cancelled/failed/zombie turns that
+/// require zero model calls) drain under their own higher budget so dead
+/// sessions clear rapidly without consuming LLM slots.
+const MAX_NOOP_ADVANCES_PER_TICK: usize = 64;
 /// While user main sessions are still pending, delegated child sessions
 /// (`flint-delegation-*` / `subagent-*`) may consume at most one slot per
 /// sweep, so a burst of delegated work can never crowd out the user's own
@@ -364,8 +368,29 @@ pub async fn run_digest_sweep(
     let list = workspaces.to_vec();
     let (mut state, candidates) = blocking(move || {
         let mut state = load_state(&view)?;
-        let candidates = scan::candidates(&list, &state.sessions, now_ms)?;
+        let scan::ScanOutcome {
+            candidates,
+            prune_pending,
+        } = scan::candidates(&list, &state.sessions, now_ms)?;
         let mut dirty = false;
+        for session_id in prune_pending {
+            if let Some(cursor) = state.sessions.get_mut(&session_id) {
+                if cursor.pending_through_turn_index.take().is_some() {
+                    dirty = true;
+                }
+            }
+        }
+        for cursor in state.sessions.values_mut() {
+            if let (Some(done), Some(pending)) = (
+                cursor.last_digested_turn_index,
+                cursor.pending_through_turn_index,
+            ) {
+                if done >= pending {
+                    cursor.pending_through_turn_index = None;
+                    dirty = true;
+                }
+            }
+        }
         for c in &candidates {
             if let Some(end) = c.through {
                 let pending = &mut state
@@ -390,7 +415,9 @@ pub async fn run_digest_sweep(
     // `candidates` is already ordered user-first by the scan. Delegated child
     // sessions additionally run under a per-sweep quota whenever a user
     // session is still pending; backoff, idempotent cursors and slot budgets
-    // are unchanged for both classes.
+    // are unchanged for both classes. Pure zero-LLM cursor advances (skipped
+    // terminal failed/cancelled/empty turns) run under a separate higher budget
+    // so dead sessions cannot wedge the queue or steal LLM slots.
     let (user_candidates, delegated_candidates): (Vec<_>, Vec<_>) =
         candidates.into_iter().partition(|c| !c.delegated);
     let had_user_backlog = !user_candidates.is_empty();
@@ -399,15 +426,20 @@ pub async fn run_digest_sweep(
     } else {
         MAX_SESSIONS_PER_TICK
     };
-    let mut delegated_attempted = 0usize;
+    let mut llm_attempted = 0usize;
+    let mut delegated_llm_attempted = 0usize;
+    let mut noop_advanced = 0usize;
+    let mut extra_scans_after_llm_full = 0usize;
+    let mut state_dirty = false;
     for candidate in user_candidates.into_iter().chain(delegated_candidates) {
-        if attempted.len() >= MAX_SESSIONS_PER_TICK {
+        let llm_slots_full = llm_attempted >= MAX_SESSIONS_PER_TICK;
+        if llm_slots_full
+            && (noop_advanced >= MAX_NOOP_ADVANCES_PER_TICK
+                || extra_scans_after_llm_full >= MAX_NOOP_ADVANCES_PER_TICK)
+        {
             break;
         }
         let session_id = candidate.session_id.clone();
-        if candidate.delegated && delegated_attempted >= delegated_quota {
-            continue;
-        }
         // Discover the bounded tail even during legacy failure backoff; otherwise a
         // session admitted near day seven could expire before its first retry.
         let backing_off = state
@@ -418,25 +450,31 @@ pub async fn run_digest_sweep(
         if backing_off || attempted.contains(&session_id) {
             continue;
         }
-        let workspace = &workspaces[candidate.workspace];
         let delegated = candidate.delegated;
+        let can_call_llm =
+            !llm_slots_full && (!delegated || delegated_llm_attempted < delegated_quota);
+        if !can_call_llm
+            && (noop_advanced >= MAX_NOOP_ADVANCES_PER_TICK
+                || extra_scans_after_llm_full >= MAX_NOOP_ADVANCES_PER_TICK)
+        {
+            continue;
+        }
+        if !can_call_llm {
+            extra_scans_after_llm_full += 1;
+        }
+        let workspace = &workspaces[candidate.workspace];
         let candidate = std::sync::Arc::new(candidate);
         let selected = candidate.clone();
-        let outcome = match blocking(move || scan::batch(&selected)).await {
+        let batch_result = blocking(move || scan::batch(&selected)).await;
+        match batch_result {
             Ok(None) => continue,
-            Ok(Some((end, transcript))) => digest_batch(workspace, candidate, &transcript, model)
-                .await
-                .map(|written| written.map(|count| (end, count))),
-            Err(_) => Err("read turns"),
-        };
-        attempted.insert(session_id.clone());
-        if delegated {
-            delegated_attempted += 1;
-        }
-        let cursor = state.sessions.entry(session_id.clone()).or_default();
-        match outcome {
-            Ok(None) => continue, // source changed during the call; rediscover next time
-            Ok(Some((end, written))) => {
+            Ok(Some((end, transcript))) if transcript.is_empty() => {
+                if noop_advanced >= MAX_NOOP_ADVANCES_PER_TICK {
+                    continue;
+                }
+                attempted.insert(session_id.clone());
+                noop_advanced += 1;
+                let cursor = state.sessions.entry(session_id).or_default();
                 cursor.last_digested_turn_index = Some(end);
                 if cursor.pending_through_turn_index.is_some_and(|p| end >= p) {
                     cursor.pending_through_turn_index = None;
@@ -444,19 +482,71 @@ pub async fn run_digest_sweep(
                 cursor.last_digested_at_ms = now_ms;
                 cursor.last_failed_at_ms = None;
                 report.completed += 1;
-                report.written += written;
+                state_dirty = true;
             }
-            Err(stage) => {
+            Ok(Some((end, transcript))) => {
+                if !can_call_llm {
+                    continue;
+                }
+                attempted.insert(session_id.clone());
+                llm_attempted += 1;
+                if delegated {
+                    delegated_llm_attempted += 1;
+                }
+                let outcome = digest_batch(workspace, candidate, &transcript, model)
+                    .await
+                    .map(|written| written.map(|count| (end, count)));
+                let cursor = state.sessions.entry(session_id.clone()).or_default();
+                match outcome {
+                    Ok(None) => continue, // source changed during the call; rediscover next time
+                    Ok(Some((end, written))) => {
+                        cursor.last_digested_turn_index = Some(end);
+                        if cursor.pending_through_turn_index.is_some_and(|p| end >= p) {
+                            cursor.pending_through_turn_index = None;
+                        }
+                        cursor.last_digested_at_ms = now_ms;
+                        cursor.last_failed_at_ms = None;
+                        report.completed += 1;
+                        report.written += written;
+                    }
+                    Err(stage) => {
+                        cursor.last_failed_at_ms = Some(now_ms);
+                        report.failures.push((session_id, stage));
+                    }
+                }
+                let view = global.clone();
+                state = blocking(move || {
+                    save_state(&view, &state)?;
+                    Ok(state)
+                })
+                .await?;
+                state_dirty = false;
+            }
+            Err(_) => {
+                if !can_call_llm {
+                    continue;
+                }
+                attempted.insert(session_id.clone());
+                llm_attempted += 1;
+                if delegated {
+                    delegated_llm_attempted += 1;
+                }
+                let cursor = state.sessions.entry(session_id.clone()).or_default();
                 cursor.last_failed_at_ms = Some(now_ms);
-                report.failures.push((session_id, stage));
+                report.failures.push((session_id, "read turns"));
+                let view = global.clone();
+                state = blocking(move || {
+                    save_state(&view, &state)?;
+                    Ok(state)
+                })
+                .await?;
+                state_dirty = false;
             }
         }
+    }
+    if state_dirty {
         let view = global.clone();
-        state = blocking(move || {
-            save_state(&view, &state)?;
-            Ok(state)
-        })
-        .await?;
+        blocking(move || save_state(&view, &state)).await?;
     }
     Ok(report)
 }

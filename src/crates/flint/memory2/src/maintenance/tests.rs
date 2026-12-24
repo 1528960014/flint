@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use super::{
-    cleanup_empty_session_dirs, run_consolidation_if_due, run_digest_sweep, DigestModel,
-    DigestSweepReport, MaintenanceWorkspace,
+    cleanup_empty_session_dirs, run_consolidation_if_due, run_digest_sweep, run_embedding_backfill,
+    DigestModel, DigestSweepReport, MaintenanceWorkspace,
 };
 use crate::{
     text_similarity, MarkdownStore, MemoryDurability, MemoryError, MemoryRememberRequest,
@@ -1095,4 +1095,488 @@ async fn delegation_backlog_drains_when_no_user_session_is_pending() {
         state["sessions"]["flint-delegation-dlg_2"]["lastDigestedTurnIndex"],
         0
     );
+}
+
+#[tokio::test]
+async fn terminal_non_completed_turns_advance_cursor_without_model_call_and_clear_pending() {
+    let f = Sandbox::new();
+    for (id, status) in [
+        ("flint-delegation-dlg_cancelled", "cancelled"),
+        ("flint-delegation-dlg_failed", "failed"),
+        ("user-interrupted", "interrupted"),
+    ] {
+        f.session(id, HOUR, json!({"lastTurn": {"status": status}}));
+        write_json(
+            &f.turn_path(id, 0),
+            &json!({
+                "sessionId": id, "turnIndex": 0, "status": status,
+                "userMessage": {"content": "should never reach model"},
+                "modelRounds": [{"textItems": [{"content": "aborted output"}]}]
+            }),
+        );
+    }
+    let model = RecordingModel::new(NO_FACTS);
+    let report = f.sweep(&model, NOW).await;
+    assert!(report.failures.is_empty());
+    assert_eq!(report.completed, 3, "all three dead sessions clear in one tick");
+    assert!(
+        model.transcripts().is_empty(),
+        "skipped terminal turns must not invoke the model"
+    );
+    let state = f.state();
+    for id in [
+        "flint-delegation-dlg_cancelled",
+        "flint-delegation-dlg_failed",
+        "user-interrupted",
+    ] {
+        assert_eq!(state["sessions"][id]["lastDigestedTurnIndex"], 0);
+        assert!(
+            state["sessions"][id].get("pendingThroughTurnIndex").is_none(),
+            "{id} must not stay wedged in pending"
+        );
+    }
+    // Second sweep is completely idle.
+    assert_eq!(f.sweep(&model, NOW).await.completed, 0);
+}
+
+#[tokio::test]
+async fn stale_inprogress_zombie_turn_advances_cursor_without_blocking_later_turns() {
+    let f = Sandbox::new();
+    // Case 1: turn 0 stuck inprogress, turn 1 already completed -> skip turn 0, digest turn 1.
+    f.session("flint-delegation-dlg_with_later", 10 * MINUTE, json!({}));
+    write_json(
+        &f.turn_path("flint-delegation-dlg_with_later", 0),
+        &json!({
+            "sessionId": "flint-delegation-dlg_with_later", "turnIndex": 0, "status": "inprogress",
+            "userMessage": {"content": "zombie-turn-0"},
+            "modelRounds": []
+        }),
+    );
+    f.turn(
+        "flint-delegation-dlg_with_later",
+        1,
+        "valid-turn-1",
+        "completed-reply",
+    );
+
+    // Case 2: only turn 0 stuck inprogress, session idle >= 1h with terminal metadata -> skip.
+    f.session(
+        "flint-delegation-dlg_stale_only",
+        2 * HOUR,
+        json!({"lastTurn": {"status": "interrupted"}}),
+    );
+    write_json(
+        &f.turn_path("flint-delegation-dlg_stale_only", 0),
+        &json!({
+            "sessionId": "flint-delegation-dlg_stale_only", "turnIndex": 0, "status": "inprogress",
+            "userMessage": {"content": "stale-zombie-only"},
+            "modelRounds": []
+        }),
+    );
+
+    // Case 3: only turn 0 inprogress, idle only 10m -> still wait (do not advance prematurely).
+    f.session("user-fresh-inprogress", 10 * MINUTE, json!({}));
+    write_json(
+        &f.turn_path("user-fresh-inprogress", 0),
+        &json!({
+            "sessionId": "user-fresh-inprogress", "turnIndex": 0, "status": "inprogress",
+            "userMessage": {"content": "fresh-live-turn"},
+            "modelRounds": []
+        }),
+    );
+
+    let model = RecordingModel::new(NO_FACTS);
+    let report = f.sweep(&model, NOW).await;
+    assert!(report.failures.is_empty());
+    assert_eq!(report.completed, 2);
+    let calls = model.transcripts();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("valid-turn-1"));
+    assert!(!calls[0].contains("zombie-turn-0"));
+    assert!(!calls[0].contains("stale-zombie-only"));
+
+    let state = f.state();
+    assert_eq!(
+        state["sessions"]["flint-delegation-dlg_with_later"]["lastDigestedTurnIndex"],
+        1
+    );
+    assert_eq!(
+        state["sessions"]["flint-delegation-dlg_stale_only"]["lastDigestedTurnIndex"],
+        0
+    );
+    assert!(
+        state["sessions"]["flint-delegation-dlg_stale_only"]
+            .get("pendingThroughTurnIndex")
+            .is_none()
+    );
+    assert!(
+        state["sessions"]["user-fresh-inprogress"]["lastDigestedTurnIndex"].is_null()
+    );
+}
+
+#[tokio::test]
+async fn noop_cursor_advances_do_not_consume_llm_tick_budget() {
+    let f = Sandbox::new();
+    // 5 dead cancelled user sessions (older) + 2 real user sessions (newer).
+    for i in 0..5 {
+        let id = format!("user-dead-{i}");
+        f.session(&id, (10 + i as u64) * HOUR, json!({"lastTurn": {"status": "cancelled"}}));
+        write_json(
+            &f.turn_path(&id, 0),
+            &json!({
+                "sessionId": id, "turnIndex": 0, "status": "cancelled",
+                "userMessage": {"content": "cancelled"}, "modelRounds": []
+            }),
+        );
+    }
+    for id in ["user-live-1", "user-live-2"] {
+        f.session(id, HOUR, json!({}));
+        f.turn(id, 0, &format!("real-{id}"), "real-reply");
+    }
+    let model = RecordingModel::new(NO_FACTS);
+    let report = f.sweep(&model, NOW).await;
+    assert!(report.failures.is_empty());
+    assert_eq!(report.completed, 7, "5 no-ops + 2 LLM sessions in one tick");
+    assert_eq!(model.transcripts().len(), 2);
+}
+
+#[tokio::test]
+async fn excluded_or_missing_metadata_session_clears_orphan_pending_watermark() {
+    let f = Sandbox::new();
+    // A session directory whose metadata.json disappeared after being pinned as pending.
+    fs::create_dir_all(f.ws.sessions_dir.join("orphan-missing-meta/turns")).unwrap();
+    // A session later marked memoryMode=disabled.
+    f.session("opted-out", HOUR, json!({"memoryMode": "disabled"}));
+    f.turn("opted-out", 0, "private", "");
+    // A busy session currently running a turn must KEEP its pending watermark.
+    f.session("still-busy", HOUR, json!({"lastTurn": {"status": "inprogress"}}));
+    f.turn("still-busy", 0, "earlier", "");
+
+    f.seed_state(&json!({
+        "sessions": {
+            "orphan-missing-meta": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 1, "lastDigestedAtMs": 0},
+            "opted-out": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 0, "lastDigestedAtMs": 0},
+            "still-busy": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 0, "lastDigestedAtMs": 0},
+            "offline-workspace-session": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 3, "lastDigestedAtMs": 0}
+        }
+    }));
+
+    let model = RecordingModel::new(NO_FACTS);
+    let report = f.sweep(&model, NOW).await;
+    assert!(report.failures.is_empty());
+    assert_eq!(report.completed, 0);
+    let state = f.state();
+    assert!(state["sessions"]["orphan-missing-meta"].get("pendingThroughTurnIndex").is_none());
+    assert!(state["sessions"]["opted-out"].get("pendingThroughTurnIndex").is_none());
+    assert_eq!(state["sessions"]["still-busy"]["pendingThroughTurnIndex"], 0);
+    assert_eq!(state["sessions"]["offline-workspace-session"]["pendingThroughTurnIndex"], 3);
+}
+
+#[tokio::test]
+async fn run_embedding_backfill_embeds_digested_entries_without_git_consolidation_and_skips_empty_scopes() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let f = Sandbox::new();
+    // Disabled cloud embeddings -> zero side effects, no index_db created.
+    assert_eq!(
+        run_embedding_backfill(&f.global, std::slice::from_ref(&f.ws), 64)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(!f.global.index_db.exists());
+
+    // Start a tiny loopback OpenAI-compatible embeddings stub.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut sock = stream.unwrap();
+            if done.load(Ordering::Acquire) {
+                break;
+            }
+            let mut reader = BufReader::new(&sock);
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let n = req["input"].as_array().unwrap().len();
+            let data: Vec<Value> = (0..n).map(|i| json!({"index": i, "embedding": [1.0, 0.0]})).collect();
+            let resp = json!({"data": data}).to_string();
+            write!(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            )
+            .unwrap();
+        }
+    });
+
+    // Enable cloud embedding in config.json pointing to loopback stub.
+    fs::create_dir_all(f.global.config_file.parent().unwrap()).unwrap();
+    write_json(
+        &f.global.config_file,
+        &json!({
+            "cloud_embedding": {
+                "enabled": true,
+                "endpoint": format!("http://{addr}/v1"),
+                "model": "fixture-embed",
+                "batch_size": 8,
+                "timeout_ms": 5000
+            }
+        }),
+    );
+
+    // Digest a session -> writes facts directly to Markdown without Git consolidation.
+    f.session("digest-me", HOUR, json!({}));
+    f.turn("digest-me", 0, "Prefer rustfmt defaults.", "Understood.");
+    let model = RecordingModel::new(
+        r#"{"memories":[{"text":"Always format Rust code using rustfmt defaults.","scope":"project"}]}"#,
+    );
+    let digest = f.sweep(&model, NOW).await;
+    assert_eq!(digest.written, 1);
+    assert!(
+        !f.ws.roots.project_root.as_ref().unwrap().join(".git").exists(),
+        "no Git consolidation has run"
+    );
+
+    // Independent backfill indexes and embeds the freshly digested entry immediately.
+    let embedded = run_embedding_backfill(&f.global, std::slice::from_ref(&f.ws), 64)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 1);
+    assert!(
+        !f.ws.roots.project_root.as_ref().unwrap().join(".git").exists(),
+        "embedding backfill must not require or initialize Git snapshots"
+    );
+    // Second run is a no-op because the vector is already fresh.
+    assert_eq!(
+        run_embedding_backfill(&f.global, std::slice::from_ref(&f.ws), 64)
+            .await
+            .unwrap(),
+        0
+    );
+
+    stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(addr);
+    let _ = server.join();
+}
+
+#[tokio::test]
+async fn stale_inprogress_requires_explicit_non_terminal_status_and_terminal_last_turn() {
+    let f = Sandbox::new();
+    // 1) Missing `lastTurn` in metadata + `inprogress` turn idle 2h -> must NOT skip.
+    let no_last_turn = f.ws.sessions_dir.join("missing-last-turn");
+    fs::create_dir_all(no_last_turn.join("turns")).unwrap();
+    write_json(
+        &no_last_turn.join("metadata.json"),
+        &json!({
+            "sessionId": "missing-last-turn",
+            "lastActiveAt": NOW - 2 * HOUR
+        }),
+    );
+    write_json(
+        &f.turn_path("missing-last-turn", 0),
+        &json!({
+            "sessionId": "missing-last-turn", "turnIndex": 0, "status": "inprogress",
+            "userMessage": {"content": "ambiguous-turn"}, "modelRounds": []
+        }),
+    );
+
+    // 2) Unknown future status ("done") with terminal metadata idle 2h -> fail-safe, must NOT skip.
+    f.session("unknown-future-status", 2 * HOUR, json!({"lastTurn": {"status": "completed"}}));
+    write_json(
+        &f.turn_path("unknown-future-status", 0),
+        &json!({
+            "sessionId": "unknown-future-status", "turnIndex": 0, "status": "done",
+            "userMessage": {"content": "future-schema-turn"}, "modelRounds": []
+        }),
+    );
+
+    let model = RecordingModel::new(NO_FACTS);
+    let report = f.sweep(&model, NOW).await;
+    assert!(report.failures.is_empty());
+    assert_eq!(report.completed, 0);
+    assert!(model.transcripts().is_empty());
+    let state = f.state();
+    assert!(state["sessions"]["missing-last-turn"]["lastDigestedTurnIndex"].is_null());
+    assert!(state["sessions"]["unknown-future-status"]["lastDigestedTurnIndex"].is_null());
+}
+
+#[tokio::test]
+async fn transient_metadata_error_and_cross_bucket_busy_preserve_pending_watermark() {
+    let f = Sandbox::new();
+    // Half-written/corrupt metadata.json must be treated as TransientError, not Excluded.
+    let half_written = f.ws.sessions_dir.join("transient-corrupt-meta");
+    fs::create_dir_all(half_written.join("turns")).unwrap();
+    fs::write(half_written.join("metadata.json"), b"{half-written").unwrap();
+
+    // Cross-bucket scenario: same session id exists in bucket A as excluded/empty
+    // and in bucket B as currently `Busy` (inprogress). `keep_pending` must win.
+    let legacy_bucket = f.ws.sessions_dir.with_file_name("legacy-sessions");
+    fs::create_dir_all(legacy_bucket.join("dual-bucket-busy/turns")).unwrap();
+    write_json(
+        &legacy_bucket.join("dual-bucket-busy/metadata.json"),
+        &json!({"sessionId": "dual-bucket-busy", "lastActiveAt": NOW - HOUR, "memoryMode": "disabled"}),
+    );
+    f.session(
+        "dual-bucket-busy",
+        HOUR,
+        json!({"lastTurn": {"status": "inprogress"}}),
+    );
+    f.turn("dual-bucket-busy", 0, "earlier", "reply");
+
+    f.seed_state(&json!({
+        "sessions": {
+            "transient-corrupt-meta": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 2, "lastDigestedAtMs": 0},
+            "dual-bucket-busy": {"lastDigestedTurnIndex": null, "pendingThroughTurnIndex": 1, "lastDigestedAtMs": 0}
+        }
+    }));
+
+    let legacy_ws = MaintenanceWorkspace {
+        sessions_dir: legacy_bucket,
+        roots: f.ws.roots.clone(),
+        default_scope: f.ws.default_scope,
+    };
+    let model = RecordingModel::new(NO_FACTS);
+    let report = run_digest_sweep(&f.global, &[legacy_ws, f.ws.clone()], &model, NOW)
+        .await
+        .unwrap();
+    assert!(report.failures.is_empty());
+    let state = f.state();
+    assert_eq!(state["sessions"]["transient-corrupt-meta"]["pendingThroughTurnIndex"], 2);
+    assert_eq!(state["sessions"]["dual-bucket-busy"]["pendingThroughTurnIndex"], 1);
+}
+
+#[tokio::test]
+async fn run_embedding_backfill_fairly_serves_project_under_heavy_global_backlog() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let f = Sandbox::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    let seen_texts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = seen_texts.clone();
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut sock = stream.unwrap();
+            if done.load(Ordering::Acquire) {
+                break;
+            }
+            let mut reader = BufReader::new(&sock);
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let inputs = req["input"].as_array().unwrap();
+            let mut guard = seen_clone.lock().unwrap();
+            for item in inputs {
+                guard.push(item.as_str().unwrap().to_owned());
+            }
+            drop(guard);
+            let data: Vec<Value> = (0..inputs.len())
+                .map(|i| json!({"index": i, "embedding": [1.0, 0.0]}))
+                .collect();
+            let resp = json!({"data": data}).to_string();
+            write!(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp.len(),
+                resp
+            )
+            .unwrap();
+        }
+    });
+
+    fs::create_dir_all(f.global.config_file.parent().unwrap()).unwrap();
+    write_json(
+        &f.global.config_file,
+        &json!({
+            "cloud_embedding": {
+                "enabled": true,
+                "endpoint": format!("http://{addr}/v1"),
+                "model": "fixture-embed",
+                "batch_size": 4,
+                "timeout_ms": 5000
+            }
+        }),
+    );
+
+    // Seed 8 global backlog entries + 2 fresh project entries, and run with max_entries = 6.
+    // Fair two-pass allocation must embed BOTH project entries + 4 global entries in ONE tick
+    // instead of letting global consume all 6 slots and starving project.
+    let store = MarkdownStore::new(f.ws.roots.clone());
+    for i in 0..8 {
+        store
+            .remember(&MemoryRememberRequest {
+                text: format!("Global backlog memory entry number {i}."),
+                scope: Some(MemoryScope::Global),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    for i in 0..2 {
+        store
+            .remember(&MemoryRememberRequest {
+                text: format!("Fresh project digested fact number {i}."),
+                scope: Some(MemoryScope::Project),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    let embedded = run_embedding_backfill(&f.global, std::slice::from_ref(&f.ws), 6)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 6);
+    let texts = seen_texts.lock().unwrap().clone();
+    let project_hits = texts
+        .iter()
+        .filter(|t| t.contains("Fresh project digested fact"))
+        .count();
+    let global_hits = texts
+        .iter()
+        .filter(|t| t.contains("Global backlog memory entry"))
+        .count();
+    assert_eq!(
+        project_hits, 2,
+        "project scope must not be starved by global backlog, got {texts:?}"
+    );
+    assert_eq!(
+        global_hits, 4,
+        "unused project floor budget should redistribute to global backlog, got {texts:?}"
+    );
+
+    stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(addr);
+    let _ = server.join();
 }
