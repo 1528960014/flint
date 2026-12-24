@@ -11723,13 +11723,14 @@ Host *
     }
 
     #[tokio::test]
-    async fn registers_exact_143_commands_without_duplicates() {
+    async fn registers_exact_144_commands_without_duplicates() {
         let (dir, _store, router, _events) = setup_router("count");
         let commands = router.registered_commands();
-        assert_eq!(commands.len(), 143, "expected exactly 143 commands");
+        assert_eq!(commands.len(), 144, "expected exactly 144 commands");
         for required in [
             "flint_spark_worker",
             "flint_spark_worker_call",
+            "flint_spark_agent_load_session_history",
             "flint_spark_agent_tools_list",
             "flint_spark_agent_tool_invoke",
             "flint_spark_bus_call",
