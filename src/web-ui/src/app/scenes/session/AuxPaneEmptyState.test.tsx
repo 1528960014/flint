@@ -6,6 +6,8 @@ import type { ClosedTabRecord } from '@/app/components/panels/content-canvas/typ
 import { activateSurface, resetDeviceSurfaceForTest } from '@/infrastructure/peer-device/deviceSurface';
 import { useNavSceneStore } from '@/app/stores/navSceneStore';
 import { AuxPaneEmptyState } from './AuxPaneEmptyState';
+// Load the real lazy inspector during collection, not inside the DOM wait.
+import './ConductorInspector';
 const mock = vi.hoisted(() => ({
   workspace: { id: 'remote-project', name: 'Project Atlas', rootPath: '/srv/project', workspaceKind: 'remote', connectionId: 'ssh-1', connectionName: 'Build host' } as { id: string; name: string; rootPath: string; workspaceKind: string; connectionId?: string; connectionName?: string } | null,
   canvas: {

@@ -177,7 +177,7 @@ export function registerPinnedTabTitleResolver(
   resolver: (tab: SceneTab) => string | undefined,
 ): () => void {
   pinnedTabTitleResolver = resolver;
-  savePersistedPinnedSceneTabs(useSceneStore.getState().openTabs, pinnedTabTitleResolver);
+  syncPersistedPinnedSceneTabs();
   return () => {
     if (pinnedTabTitleResolver === resolver) {
       pinnedTabTitleResolver = undefined;
@@ -191,10 +191,6 @@ export function isRestoredPinnedTabAwaitingHydration(tabId: SceneTabId): boolean
 
 export function markRestoredPinnedTabHydrated(tabId: SceneTabId): void {
   restoredPinnedSessionTabIds.delete(tabId);
-}
-
-export function syncPersistedPinnedSceneTabs(): void {
-  savePersistedPinnedSceneTabs(useSceneStore.getState().openTabs, pinnedTabTitleResolver);
 }
 
 function resolveNavSceneId(sceneId: SceneTabId | null): SceneTabId | null {
@@ -674,7 +670,7 @@ export const useSceneStore = create<SceneState>((set, get) => ({
   togglePinScene: id => set(state => {
     const nextTabs = orderPinnedTabsFirst(state.openTabs.map(tab => {
       if (tab.id !== id) return tab;
-      const nextPinned = !Boolean(tab.pinned);
+      const nextPinned = !tab.pinned;
       if (!nextPinned) {
         restoredPinnedSessionTabIds.delete(id);
       }
@@ -859,6 +855,9 @@ export const useSceneStore = create<SceneState>((set, get) => ({
   },
 }));
 
+export function syncPersistedPinnedSceneTabs(): void {
+  savePersistedPinnedSceneTabs(useSceneStore.getState().openTabs, pinnedTabTitleResolver);
+}
 
 const stopModuleReconciliation = moduleRegistry.subscribe(() => {
   const state = useSceneStore.getState();

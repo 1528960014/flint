@@ -41,7 +41,7 @@ export function useSessionTaskProgress(
     return flowChatStore.getState().sessions.get(sessionId);
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [childWaitSignature, setChildWaitSignature] = useState('');
+  const [, setChildWaitSignature] = useState('');
   const allBgJobs = useOrchestrationStore((state) => state.bgJobs);
 
   useEffect(() => {
@@ -92,6 +92,8 @@ export function useSessionTaskProgress(
     });
   }, [sessionId, waitingForAgents]);
 
+  // The signature triggers renders; the projection reads the current session snapshot.
+  const waitSessions = waitingForAgents ? flowChatStore.getState().sessions : undefined;
   const progress = useMemo(() => {
     if (!session) return null;
     const mode = sessionTaskModeFromSession(session);
@@ -101,10 +103,10 @@ export function useSessionTaskProgress(
       turns: session.dialogTurns,
       runningBgJobCount,
       nowMs,
-      sessions: waitingForAgents ? flowChatStore.getState().sessions : undefined,
+      sessions: waitSessions,
       parentSessionId: sessionId ?? undefined,
     });
-  }, [session, runningBgJobCount, nowMs, waitingForAgents, childWaitSignature, sessionId]);
+  }, [session, runningBgJobCount, nowMs, waitSessions, sessionId]);
 
   // Heartbeat only while a turn is actually running; idle sessions never tick.
   const turnInProgress = progress?.heartbeat.turnInProgress === true;

@@ -1,6 +1,4 @@
 import React, { useCallback } from 'react';
-import { useSettingsStore } from '@/app/scenes/settings/settingsStore';
-import type { SceneTabId } from '@/app/components/SceneBar/types';
 import type { InputAction } from '../../reducers/inputReducer';
 import type { RichTextInputElement } from '../RichTextInput';
 import { useVoiceDictation } from '../../features/voiceInput/useVoiceDictation';
@@ -18,7 +16,7 @@ export interface UseChatInputVoiceOptions {
   richTextInputRef: React.RefObject<RichTextInputElement | null>;
   dispatchInput: (action: InputAction) => void;
   onSendOrCancel: (messageOverride?: string) => Promise<void> | void;
-  openScene: (sceneId: SceneTabId) => void;
+  onOpenSettings: () => void;
 }
 
 export interface UseChatInputVoiceResult {
@@ -33,13 +31,8 @@ export function useChatInputVoice({
   richTextInputRef,
   dispatchInput,
   onSendOrCancel,
-  openScene,
+  onOpenSettings,
 }: UseChatInputVoiceOptions): UseChatInputVoiceResult {
-  const handleOpenVoiceSettings = useCallback(() => {
-    useSettingsStore.getState().openPage('ai.media');
-    openScene('settings');
-  }, [openScene]);
-
   const handleVoiceInsertText = useCallback((spoken: string) => {
     const clean = spoken.trim();
     if (!clean) return;
@@ -76,7 +69,7 @@ export function useChatInputVoice({
     onInsertText: handleVoiceInsertText,
     onReplaceSpan: handleVoiceReplaceSpan,
     onSubmitAfterInsert: handleVoiceSubmitAfterInsert,
-    onOpenSettings: handleOpenVoiceSettings,
+    onOpenSettings,
   });
 
   return {

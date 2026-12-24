@@ -189,8 +189,7 @@ export function ChannelSyncPanel({ onApplied }: ChannelSyncPanelProps = {}) {
 
   useEffect(() => {
     setErrors(validateChannelDraft(draft, selectedTargetIds, selectedModels.length > 0));
-    // `selectedModels` is derived from `models` and `selectedModelIds`.
-  }, [draft, selectedTargetIds, models, selectedModelIds]);
+  }, [draft, selectedTargetIds, selectedModels.length]);
 
   function patchDraft(patch: Partial<ChannelDraft>) {
     setDraft(current => ({ ...current, ...patch }));

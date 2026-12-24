@@ -2,7 +2,7 @@ import type { UsageStatistics, UsageStatisticsEntry, UsageChannel } from '@/infr
 import { createCalendarDateKeyFormatter } from '@/infrastructure/i18n/core/I18nService';
 import { isChiefAssistantWorkspace, type SuperAgentOverview } from '@/core/super-agent';
 import { colorForAssistant, isActiveDelegationStatus, isActiveWorkerStatus, shortEngineBadge } from '@/app/scenes/super-agent/superAgentViewModel';
-import { parseAssistantAvatarValue } from '@/app/components/AssistantAvatar/assistantAvatarSelection';
+import { parseAssistantAvatarValue } from '@/shared/ui/AssistantAvatar/assistantAvatarSelection';
 import { getCachedCharacterAccent } from '@/shared/character-engine';
 import { resolveAssistantName } from '@/shared/utils/assistantName';
 import type { WorkspaceInfo } from '@/shared/types';

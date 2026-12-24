@@ -218,7 +218,7 @@ export function processToolEvent(
     }
 
     case 'GenUIStream': {
-      const batcher = context.eventBatcher as { add?: Function } | undefined;
+      const batcher = context.eventBatcher;
       if (typeof batcher?.add === 'function') {
         const eventData: ToolEventData = {
           sessionId,

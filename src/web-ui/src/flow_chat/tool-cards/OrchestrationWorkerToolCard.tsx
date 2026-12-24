@@ -815,7 +815,7 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
   const { t, currentLanguage } = useI18n('flow-chat');
   const { t: tComponents } = useI18n('components');
   const workspaceContext = useOptionalWorkspaceContext();
-  const assistantWorkspaces = workspaceContext?.allAssistantWorkspacesList ?? [];
+  const assistantWorkspaces = workspaceContext?.allAssistantWorkspacesList;
   const liveWorkers = useOrchestrationStore((state) => state.workers);
   const loadWorkers = useOrchestrationStore((state) => state.loadWorkers);
   const overview = useSuperAgentStore((state) => state.overview);
@@ -890,7 +890,7 @@ export const OrchestrationWorkerToolCard: React.FC<ToolCardProps> = ({ toolItem 
         workerRecordsById,
         delegationsById,
         missionsById,
-        assistantWorkspaces,
+        assistantWorkspaces: assistantWorkspaces ?? [],
         profiles,
         t,
       }),

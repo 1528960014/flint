@@ -193,9 +193,16 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
     img.src = `data:image/jpeg;base64,${frame.data}`;
   }, []);
 
+  // Navigation uses the existing client. Only snapshot the URL when starting a connection.
+  const activeUrlRef = useRef(activeUrl);
+  useEffect(() => {
+    activeUrlRef.current = activeUrl;
+  }, [activeUrl]);
+
   // Connect live CDP Screencast whenever `renderMode === 'live'`.
   useEffect(() => {
-    if (renderMode !== 'live' || !activeUrl) {
+    const connectionUrl = activeUrlRef.current;
+    if (renderMode !== 'live' || !connectionUrl) {
       clientRef.current?.dispose();
       clientRef.current = null;
       setLiveState('idle');
@@ -211,7 +218,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
     const start = async () => {
       try {
         const target = await fingerprintBrowserAPI.openPreviewTarget({
-          url: activeUrl,
+          url: connectionUrl,
           targetId: targetRef.current?.targetId,
         });
         if (cancelled) return;
@@ -245,7 +252,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
           width,
           height,
           deviceScaleFactor: window.devicePixelRatio || 1,
-          initialUrl: activeUrl,
+          initialUrl: connectionUrl,
           currentTargetUrl: target.url,
         });
       } catch (err) {

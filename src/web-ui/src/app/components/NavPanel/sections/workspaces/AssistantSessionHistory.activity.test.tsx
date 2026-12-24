@@ -99,11 +99,13 @@ it('shows an unopened dispatch in the history row and avatar, then honors the te
       kind: 'delegation_progress', missionId: run.missionId, delegationId: run.delegationId, sessionId, turnId,
       updatedAt: '2026-01-01T00:00:00Z', clearedStall: false, progress: { roundIndex: 30 },
     }); });
-    expect(useSuperAgentStore.getState().overview?.delegations?.[0].progress?.roundIndex).toBe(30);
+    expect(useSuperAgentStore.getState().progressByDelegation[run.delegationId]?.progress.roundIndex).toBe(30);
+    expect(useSuperAgentStore.getState().overview?.delegations?.[0].progress).toBeUndefined();
     expect(useSuperAgentStore.getState().activeDelegations).toBe(bindings);
     run = { ...run, progress: { roundIndex: 36 }, updatedAt: '2026-01-02T00:00:00Z' };
     await act(async () => { await useSuperAgentStore.getState().refresh(); });
     expect(useSuperAgentStore.getState().activeDelegations).toBe(bindings);
+    expect(useSuperAgentStore.getState().progressByDelegation[run.delegationId]?.progress.roundIndex).toBe(36);
     expect(readMetadata).toHaveBeenCalledTimes(1);
 
     activity = { ...activity, lastTurn: { turnId, turnIndex: 0, status: 'completed' }, unreadCompletion: 'completed' };

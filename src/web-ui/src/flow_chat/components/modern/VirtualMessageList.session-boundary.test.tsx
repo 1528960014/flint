@@ -994,10 +994,11 @@ describe('VirtualMessageList natural scroll contract', () => {
       expect(mocks.handleViewportResize).not.toHaveBeenCalled();
       expect(mocks.scheduleFollowToLatest).not.toHaveBeenCalled();
 
-      const [resume] = [...animationFrames.values()];
-      expect(resume).toBeDefined();
-      if (!resume) throw new Error('Expected a deferred viewport recovery frame');
-      act(() => resume(16));
+      // The browser runs all callbacks queued for this frame, not just the first.
+      const resumeFrame = [...animationFrames.values()];
+      animationFrames.clear();
+      expect(resumeFrame.length).toBeGreaterThan(0);
+      act(() => resumeFrame.forEach(callback => callback(16)));
 
       expect(mocks.handleViewportResize).not.toHaveBeenCalled();
       expect(mocks.scheduleFollowToLatest).toHaveBeenCalledTimes(1);

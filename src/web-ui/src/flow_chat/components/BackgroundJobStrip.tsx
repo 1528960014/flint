@@ -82,11 +82,12 @@ export const BackgroundJobStrip: React.FC<BackgroundJobStripProps> = ({ sessionI
   );
 
   useEffect(() => {
-    if (!expandedJob) return;
+    const jobId = expandedJob?.id;
+    if (!jobId) return;
     let cancelled = false;
-    void readBgJobLog(expandedJob.id, 80).then(detail => {
+    void readBgJobLog(jobId, 80).then(detail => {
       if (cancelled || !detail) return;
-      setLogLinesByJob(prev => ({ ...prev, [expandedJob.id]: detail.tailLines }));
+      setLogLinesByJob(prev => ({ ...prev, [jobId]: detail.tailLines }));
     });
     return () => {
       cancelled = true;

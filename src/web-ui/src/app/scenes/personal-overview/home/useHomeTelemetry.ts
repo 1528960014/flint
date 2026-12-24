@@ -11,7 +11,7 @@ import { useCharacterPacks } from '@/infrastructure/config/services/CharacterPac
 import { getActiveSurfaceScope, onSurfaceActivated, type SurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import { useSuperAgentStore } from '@/core/super-agent';
-import { parseAssistantAvatarValue } from '@/app/components/AssistantAvatar/assistantAvatarSelection';
+import { parseAssistantAvatarValue } from '@/shared/ui/AssistantAvatar/assistantAvatarSelection';
 import { loadPackManifest } from '@/shared/character-engine';
 import { createCalendarDateKeyFormatter } from '@/infrastructure/i18n/core/I18nService';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';

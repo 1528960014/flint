@@ -78,11 +78,16 @@ export const ThemeQuickSwitcher: React.FC = () => {
       triggerRef.current?.focus();
     }
     setClosing(true);
-    window.setTimeout(() => {
+  }, []);
+
+  useEffect(() => {
+    if (!closing) return;
+    const timer = window.setTimeout(() => {
       setOpen(false);
       setClosing(false);
     }, 110);
-  }, []);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
 
   const handleBackdropDismiss = useCallback(() => {
     close();

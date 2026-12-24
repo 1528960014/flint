@@ -7,7 +7,10 @@ import {
 } from '@/flow_chat/services/sessionOpenIntent';
 import { startAutoSync } from '@/flow_chat/services/storeSync';
 import { sessionNavStatusService } from '@/flow_chat/services/sessionNavStatusService';
-import { isEphemeralMainSessionActivation } from '@/flow_chat/services/mainSessionActivationIntent';
+import { isEphemeralMainSessionActivation, onSessionTabPromotion } from '@/flow_chat/services/mainSessionActivationIntent';
+import { useActiveInspectorSubagentSessionId } from '@/flow_chat/hooks/useActiveInspectorSubagentSessionId';
+import { selectActiveBtwSessionTab, type BtwSessionPanelData } from '@/flow_chat/services/btwSessionPane';
+import { useAgentCanvasStore } from '../components/panels/content-canvas/stores';
 import { resolveSessionTitle } from '@/flow_chat/utils/sessionTitle';
 import { i18nService } from '@/infrastructure/i18n';
 import { workspaceManager, type WorkspaceEvent } from '@/infrastructure/services/business/workspaceManager';
@@ -37,6 +40,14 @@ const BUSY_SESSION_STATUS_KINDS = new Set(['running', 'queued', 'approval', 'inp
  * The shell coordinates navigation with the one active-session presentation.
  */
 export function startSessionSceneLifecycle(): () => void {
+  const stopPromotion = onSessionTabPromotion(id => useSceneStore.getState().promoteSessionTab(id));
+  const syncInspector = () => {
+    const tab = selectActiveBtwSessionTab(useAgentCanvasStore.getState());
+    const data = tab?.content.data as BtwSessionPanelData | undefined;
+    useActiveInspectorSubagentSessionId.setState(data?.childSessionId ?? null, true);
+  };
+  const stopInspector = useAgentCanvasStore.subscribe(syncInspector);
+  syncInspector();
   const stopProjectionSync = startAutoSync();
   const stopPaneLayoutSync = startSessionPaneLayoutSync();
   const stopPinnedTitleResolver = registerPinnedTabTitleResolver(tab => {
@@ -307,6 +318,9 @@ export function startSessionSceneLifecycle(): () => void {
     unsubscribeSessions();
     unsubscribeScenes();
     unsubscribeWorkspaces();
+    stopPromotion();
+    stopInspector();
+    useActiveInspectorSubagentSessionId.setState(null, true);
     stopNavigation();
     stopPinnedTitleResolver();
     stopPaneLayoutSync();

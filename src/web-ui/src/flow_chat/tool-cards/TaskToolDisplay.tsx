@@ -340,9 +340,7 @@ const TaskLaunchDisplay: React.FC<ToolCardProps> = ({
     readSubagentSnapshot,
     readSubagentSnapshot,
   );
-  const activeInspectorSessionId = typeof useActiveInspectorSubagentSessionId === 'function'
-    ? useActiveInspectorSubagentSessionId()
-    : null;
+  const activeInspectorSessionId = useActiveInspectorSubagentSessionId();
   const linkedSubagentSession = linkedSubagentSessionId
     ? flowChatStore.getState().sessions.get(linkedSubagentSessionId)
     : undefined;

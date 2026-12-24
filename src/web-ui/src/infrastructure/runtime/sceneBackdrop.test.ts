@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeNativeSceneBackdrop } from './sceneBackdrop';
 
 const bridge = vi.hoisted(() => ({ emit: vi.fn(), isMac: vi.fn() }));
-vi.mock('@tauri-apps/api/event', () => ({ emitTo: bridge.emit }));
+vi.mock('@/infrastructure/desktop-host', () => ({ emitDesktopEventTo: bridge.emit }));
 vi.mock('./environment', () => ({ isMacOSDesktopRuntime: bridge.isMac }));
 
 describe('native scene background', () => {
@@ -111,6 +111,7 @@ describe('native scene background', () => {
     bridge.emit.mockRejectedValue(new Error('unavailable'));
     ({ dispose } = observeNativeSceneBackdrop(element)); flush();
     await Promise.resolve();
+    expect(bridge.emit).toHaveBeenCalledOnce();
     expect(lastSurface()).not.toBeNull();
   });
 });

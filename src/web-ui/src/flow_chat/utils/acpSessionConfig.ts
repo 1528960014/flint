@@ -98,6 +98,18 @@ export interface AcpReasoningState {
   selectedPreset: string;
 }
 
+const EFFORT_LABELS: Record<string, string> = {
+  off: 'Off',
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  auto: 'Auto',
+};
+
 // ACP values are opaque: use a recognized suffix or label for paint, not for writes.
 function effortMeaning(value: string, label = ''): string {
   for (const hint of [value, value.split(/[:/]/).pop(), label]) {
@@ -183,18 +195,6 @@ const EFFORT_ORDER: Record<string, number> = {
   xhigh: 6,
   max: 7,
   auto: 8,
-};
-
-const EFFORT_LABELS: Record<string, string> = {
-  off: 'Off',
-  none: 'None',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'XHigh',
-  max: 'Max',
-  auto: 'Auto',
 };
 
 export interface ExtractedAcpModelEffort {

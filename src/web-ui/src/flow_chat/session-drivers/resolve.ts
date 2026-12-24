@@ -93,6 +93,16 @@ export function resolveSessionDriverIdWith(
   return 'local';
 }
 
+/** Keep dispatch store internals out of persisted-session diagnostics. */
+export function dispatchObserverSnapshot(sessionId: string) {
+  const dispatchState = dispatchJobStore.getState();
+  const observerJobIds = Object.values(dispatchState.jobs)
+    .filter(job => job.sessionId === sessionId)
+    .map(job => job.jobId);
+  const sessionTombstoned = dispatchState.dismissedSessionIds.includes(sessionId);
+  return { observerJobIds, sessionTombstoned, dismissedSessionCount: dispatchState.dismissedSessionIds.length };
+}
+
 export function dispatchJobStoreObservesSession(sessionId: string): boolean {
   // `jobs` always exists on the real store; the fallback tolerates partial
   // test doubles of dispatchJobStore so an unrelated suite cannot turn a

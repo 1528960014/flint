@@ -12,7 +12,7 @@ const startup = vi.hoisted(() => ({
 }));
 
 vi.mock('./infrastructure/appearance', () => ({ appearanceService: startup.appearance, localSkinFiles: startup.files }));
-vi.mock('./infrastructure/visual-skin', () => ({ skinRuntime: startup.skin }));
+vi.mock('./infrastructure/visual-skin/runtimeInstance', () => ({ skinRuntime: startup.skin }));
 // Hold the scheduled React tree until the test explicitly commits it to a real root.
 vi.mock('react-dom/client', () => ({ default: { createRoot: () => ({ render: startup.render }) } }));
 vi.mock('./app/startup/MainApplicationRoot', () => ({ default: () => <main>Main window</main> }));

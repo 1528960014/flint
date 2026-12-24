@@ -155,6 +155,10 @@ export function useMiniAppBridge(
   const localeRef = useRef(currentLanguage);
   localeRef.current = currentLanguage;
 
+  const appRef = useRef(app);
+  useLayoutEffect(() => {
+    appRef.current = app;
+  }, [app]);
   const runScopeRef = useRef<MiniAppRunScope>(runScope);
   runScopeRef.current = runScope;
   // Whether this app opts out of the JS Worker. When true, framework primitive
@@ -756,7 +760,7 @@ export function useMiniAppBridge(
         }
 
         if (await handleSparkSurfaceRpc({
-          app,
+          app: appRef.current,
           method,
           params,
           strictRuntime: strictRuntimeRef.current,

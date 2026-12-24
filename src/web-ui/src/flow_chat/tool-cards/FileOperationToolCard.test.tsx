@@ -144,6 +144,18 @@ vi.mock('../../infrastructure/contexts/WorkspaceContext', () => ({
   }),
 }));
 
+// Resolve the real workbench graph during collection; keep the card's tab mock
+// until the integration case explicitly enables the real implementation.
+const tabUtils = await vi.importActual<typeof import('../../shared/utils/tabUtils')>(
+  '../../shared/utils/tabUtils',
+);
+const { useContentResourceStore } = await vi.importActual<
+  typeof import('../../app/workbench/contentResourceStore')
+>('../../app/workbench/contentResourceStore');
+const { useSceneStore, resetSceneStoreForTest } = await vi.importActual<typeof import('../../app/stores/sceneStore')>(
+  '../../app/stores/sceneStore',
+);
+
 describe('FileOperationToolCard', () => {
   let dom: JSDOM;
   let container: HTMLDivElement;
@@ -393,15 +405,6 @@ describe('FileOperationToolCard', () => {
 
   it('replaces an existing remote diff in the same Workbench resource', async () => {
     mocks.snapshotsAvailable = false;
-    const tabUtils = await vi.importActual<typeof import('../../shared/utils/tabUtils')>(
-      '../../shared/utils/tabUtils',
-    );
-    const { useContentResourceStore } = await vi.importActual<
-      typeof import('../../app/workbench/contentResourceStore')
-    >('../../app/workbench/contentResourceStore');
-    const { useSceneStore, resetSceneStoreForTest } = await vi.importActual<typeof import('../../app/stores/sceneStore')>(
-      '../../app/stores/sceneStore',
-    );
     useContentResourceStore.setState({ resources: {} });
     resetSceneStoreForTest();
     mocks.createDiffEditorTab.mockImplementation(tabUtils.createDiffEditorTab);

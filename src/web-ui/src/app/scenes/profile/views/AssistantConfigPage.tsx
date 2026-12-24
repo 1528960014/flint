@@ -200,7 +200,7 @@ const AssistantConfigPage: React.FC = () => {
   const updateChiefProfileCard = useSuperAgentStore((s) => s.updateProfile);
   const selectedAssistantWorkspaceId = useMyAgentStore((s) => s.selectedAssistantWorkspaceId);
   const workspaceCtx = useWorkspaceContext();
-  const assistantWorkspacesList = workspaceCtx.allAssistantWorkspacesList ?? [];
+  const assistantWorkspacesList = workspaceCtx.allAssistantWorkspacesList;
   const currentWorkspace = workspaceCtx.currentWorkspace;
   const primaryAssistantWorkspaceId = workspaceCtx.primaryAssistantWorkspaceId;
   const updateWorkspaceInfo = workspaceCtx.updateWorkspaceInfo;
@@ -211,7 +211,7 @@ const AssistantConfigPage: React.FC = () => {
 
   const effectiveWorkspaceId = useMemo(() => {
     const inList = (id: string | null | undefined) =>
-      id && assistantWorkspacesList.some((w) => w.id === id) ? id : null;
+      id && assistantWorkspacesList?.some((w) => w.id === id) ? id : null;
 
     return (
       inList(activeWorkspaceId) ??
@@ -230,7 +230,7 @@ const AssistantConfigPage: React.FC = () => {
   const workspace = useMemo(
     () =>
       effectiveWorkspaceId
-        ? assistantWorkspacesList.find((w) => w.id === effectiveWorkspaceId) ?? null
+        ? assistantWorkspacesList?.find((w) => w.id === effectiveWorkspaceId) ?? null
         : null,
     [assistantWorkspacesList, effectiveWorkspaceId],
   );

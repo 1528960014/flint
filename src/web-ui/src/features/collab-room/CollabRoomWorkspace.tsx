@@ -1615,7 +1615,7 @@ export const CollabRoomWorkspace: React.FC<CollabRoomWorkspaceProps> = ({
 
   useEffect(() => {
     if (!selectedRoomId) return;
-    void loadWorktreeStatus(selectedRoomId, selectedWorkspaceByRoom[selectedRoomId]);
+    void loadWorktreeStatus(selectedRoomId, selectedWorkspaceId);
   }, [selectedRoomId, selectedWorkspaceId, loadWorktreeStatus]);
 
   const handleWorkspaceChange = (workspaceId: string) => {

@@ -94,8 +94,15 @@ describe('global search ownership', () => {
     expect(globalSearch).not.toContain('setActiveId(navigableItems[0].id)');
     expect(globalSearch).toContain("if (event.key === 'ArrowDown')");
     expect(globalSearch).toContain('setActiveId(navigableItems[nextIndex]?.id ?? null)');
+    expect(globalSearch).toContain('const selected = item.id === activeId;');
     expect(globalSearchStyles).toMatch(
-      /&:hover\s*\{\s*border-color: var\(--openbitfun-color-border-default\)/,
+      /&__result\s*\{[^{}]*&:hover\s*\{\s*border-color: var\(--openbitfun-color-field-border-hover\);/,
+    );
+    expect(globalSearchStyles).toMatch(
+      /\.global-search__result:hover:not\(\.is-selected\)\s*\{\s*border-color: transparent;/,
+    );
+    expect(globalSearchStyles).toMatch(
+      /\.global-search__action-card\[data-selected='true'\],\s*\.global-search__result\.is-selected\s*\{\s*@include focus\.ring\(\$inset: true\);/,
     );
   });
 

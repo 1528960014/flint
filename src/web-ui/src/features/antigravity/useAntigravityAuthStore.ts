@@ -145,191 +145,6 @@ function ensureSignInPolling(): void {
   }, SIGN_IN_POLL_MS);
 }
 
-async function pollSignIn(): Promise<void> {
-  if (!isActive()) {
-    stopSignInPolling();
-    return;
-  }
-  if (signInPollInFlight) return;
-  signInPollInFlight = true;
-  try {
-    const current = store.getState();
-    if (!current.signIn || isSettledSignInPhase(current.signIn.phase)) {
-      stopSignInPolling();
-      return;
-    }
-    if (Date.now() - signInStartedAt > SIGN_IN_DEADLINE_MS) {
-      store.setState({
-        signIn: { ...current.signIn, phase: 'expired' },
-        errorCode: 'antigravity.expired',
-      });
-      stopSignInPolling();
-      return;
-    }
-    const scope = getActiveSurfaceScope();
-    if (scope.surfaceId !== surfaceId) {
-      stopSignInPolling();
-      return;
-    }
-    const snapshot = await fetchAntigravityAuthStatus({ refresh: true });
-    if (!scope.isCurrent()) return;
-    applySnapshot(snapshot);
-    if (snapshot.status === 'unavailable') stopSignInPolling();
-  } catch (error) {
-    store.setState({ errorCode: errorCodeOf(error) });
-    if (isAntigravityBackendUnavailable(error)) stopSignInPolling();
-  } finally {
-    signInPollInFlight = false;
-  }
-}
-
-function mergeCachedUsageIntoAccounts(
-  previousAccounts: AntigravityAuthSnapshot['accounts'],
-  incomingAccounts: AntigravityAuthSnapshot['accounts'],
-): AntigravityAuthSnapshot['accounts'] {
-  const prevById = new Map(previousAccounts.map(account => [account.id, account.usage]));
-  return incomingAccounts.map(account => {
-    const incomingUsage = account.usage ?? null;
-    const previousUsage = prevById.get(account.id) ?? null;
-    if (incomingUsage && previousUsage) {
-      const inTs = Date.parse(incomingUsage.checkedAt);
-      const prevTs = Date.parse(previousUsage.checkedAt);
-      if (Number.isFinite(prevTs) && (!Number.isFinite(inTs) || prevTs > inTs)) {
-        return { ...account, usage: previousUsage };
-      }
-    }
-    if (!incomingUsage && previousUsage) {
-      return { ...account, usage: previousUsage };
-    }
-    return account;
-  });
-}
-
-function maybeAutoProbeActiveUsage(): void {
-  const state = store.getState();
-  if (!isActive() || state.refreshingUsageAccountId) return;
-  const activeId = state.snapshot.activeAccountId;
-  if (!activeId) return;
-  const activeAccount = state.snapshot.accounts.find(account => account.id === activeId);
-  if (!activeAccount || activeAccount.authKind !== 'google_oauth') return;
-  // 历史磁盘被动缓存的 unsupported 不锁死自动探测；仅当本会话已实测过才跳过重复探测
-  const staleCachedUnsupported = activeAccount.usage?.status === 'unsupported'
-    && !getCachedAntigravityUsage(activeId, { surfaceId });
-  if (activeAccount.usage && activeAccount.usage.status !== 'unavailable' && !staleCachedUnsupported) return;
-  void state.refreshAccountUsage(activeId, { force: false });
-}
-
-function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
-  const previous = store.getState();
-  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.snapshot.accounts, snapshot.accounts);
-  const nextSnapshot: AntigravityAuthSnapshot = {
-    ...snapshot,
-    accounts: mergedAccounts,
-  };
-  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
-  let signIn = previous.signIn;
-  if (nextSnapshot.flow) {
-    signIn = nextSnapshot.flow;
-    if (!isSettledSignInPhase(nextSnapshot.flow.phase)) {
-      if (!signInStartedAt) signInStartedAt = Date.now();
-    }
-  } else if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status === 'signed_in') {
-    signIn = { ...signIn, phase: 'signed_in' };
-  }
-
-  store.setState({
-    snapshot: nextSnapshot,
-    signIn,
-    errorCode: nextSnapshot.status === 'unavailable'
-      ? snapshotErrorCode(nextSnapshot.error) ?? 'antigravity.backend_unavailable'
-      : null,
-  });
-
-  if (
-    previous.snapshot.activeAccountId
-    && nextSnapshot.activeAccountId
-    && previous.snapshot.activeAccountId !== nextSnapshot.activeAccountId
-  ) {
-    notifyAntigravityAccountSwitched(nextSnapshot.activeAccountId);
-    maybeAutoProbeActiveUsage();
-  } else if (
-    previous.signIn
-    && !isSettledSignInPhase(previous.signIn.phase)
-    && signIn?.phase === 'signed_in'
-  ) {
-    maybeAutoProbeActiveUsage();
-  }
-
-  if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status !== 'unavailable') {
-    ensureSignInPolling();
-  } else {
-    stopSignInPolling();
-  }
-}
-
-function applyAccountList(list: AntigravityAccountList): void {
-  const previous = store.getState().snapshot;
-  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.accounts, list.accounts);
-  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
-  const snapshot: AntigravityAuthSnapshot = {
-    ...previous,
-    accounts: mergedAccounts,
-    activeAccountId: list.activeAccountId,
-    authKind: list.authKind,
-    adcAvailable: list.adcAvailable,
-    status: list.status,
-    backendAvailable: list.backendAvailable,
-    checkedAt: list.checkedAt,
-    ...(list.error ? { error: list.error } : {}),
-  };
-  if (list.status === 'unavailable') {
-    store.setState({
-      snapshot,
-      errorCode: snapshotErrorCode(list.error) ?? 'antigravity.backend_unavailable',
-    });
-    return;
-  }
-  store.setState({
-    snapshot,
-    errorCode: null,
-  });
-  lastRefreshAt = Date.now();
-}
-
-function attachListeners(): void {
-  if (listenersAttached || typeof window === 'undefined' || typeof document === 'undefined') return;
-  const scheduleRefresh = () => {
-    if (focusDebounceTimer !== null) clearTimeout(focusDebounceTimer);
-    focusDebounceTimer = setTimeout(() => {
-      focusDebounceTimer = null;
-      if (!isActive() || Date.now() - lastRefreshAt < REFRESH_TTL_MS) return;
-      void store.getState().refresh({ force: true });
-    }, FOCUS_DEBOUNCE_MS);
-  };
-  const handleVisibility = () => {
-    if (document.visibilityState === 'visible') scheduleRefresh();
-  };
-  const handleClientsChanged = () => {
-    if (isActive()) void store.getState().retry();
-  };
-  window.addEventListener('focus', scheduleRefresh);
-  document.addEventListener('visibilitychange', handleVisibility);
-  window.addEventListener(ACP_CLIENTS_CHANGED_EVENT, handleClientsChanged);
-  const unlistenSurface = onSurfaceActivated(() => {
-    if (isActive()) void store.getState().refresh({ force: true });
-    else stopSignInPolling();
-  });
-  listenersAttached = true;
-  detachListeners = () => {
-    window.removeEventListener('focus', scheduleRefresh);
-    document.removeEventListener('visibilitychange', handleVisibility);
-    window.removeEventListener(ACP_CLIENTS_CHANGED_EVENT, handleClientsChanged);
-    unlistenSurface();
-    listenersAttached = false;
-    detachListeners = null;
-  };
-}
-
 const store = createStore<AntigravityAuthStoreState>((set, get) => ({
   snapshot: createInitialSnapshot(),
   signIn: null,
@@ -657,6 +472,191 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
     });
   },
 }));
+
+async function pollSignIn(): Promise<void> {
+  if (!isActive()) {
+    stopSignInPolling();
+    return;
+  }
+  if (signInPollInFlight) return;
+  signInPollInFlight = true;
+  try {
+    const current = store.getState();
+    if (!current.signIn || isSettledSignInPhase(current.signIn.phase)) {
+      stopSignInPolling();
+      return;
+    }
+    if (Date.now() - signInStartedAt > SIGN_IN_DEADLINE_MS) {
+      store.setState({
+        signIn: { ...current.signIn, phase: 'expired' },
+        errorCode: 'antigravity.expired',
+      });
+      stopSignInPolling();
+      return;
+    }
+    const scope = getActiveSurfaceScope();
+    if (scope.surfaceId !== surfaceId) {
+      stopSignInPolling();
+      return;
+    }
+    const snapshot = await fetchAntigravityAuthStatus({ refresh: true });
+    if (!scope.isCurrent()) return;
+    applySnapshot(snapshot);
+    if (snapshot.status === 'unavailable') stopSignInPolling();
+  } catch (error) {
+    store.setState({ errorCode: errorCodeOf(error) });
+    if (isAntigravityBackendUnavailable(error)) stopSignInPolling();
+  } finally {
+    signInPollInFlight = false;
+  }
+}
+
+function mergeCachedUsageIntoAccounts(
+  previousAccounts: AntigravityAuthSnapshot['accounts'],
+  incomingAccounts: AntigravityAuthSnapshot['accounts'],
+): AntigravityAuthSnapshot['accounts'] {
+  const prevById = new Map(previousAccounts.map(account => [account.id, account.usage]));
+  return incomingAccounts.map(account => {
+    const incomingUsage = account.usage ?? null;
+    const previousUsage = prevById.get(account.id) ?? null;
+    if (incomingUsage && previousUsage) {
+      const inTs = Date.parse(incomingUsage.checkedAt);
+      const prevTs = Date.parse(previousUsage.checkedAt);
+      if (Number.isFinite(prevTs) && (!Number.isFinite(inTs) || prevTs > inTs)) {
+        return { ...account, usage: previousUsage };
+      }
+    }
+    if (!incomingUsage && previousUsage) {
+      return { ...account, usage: previousUsage };
+    }
+    return account;
+  });
+}
+
+function maybeAutoProbeActiveUsage(): void {
+  const state = store.getState();
+  if (!isActive() || state.refreshingUsageAccountId) return;
+  const activeId = state.snapshot.activeAccountId;
+  if (!activeId) return;
+  const activeAccount = state.snapshot.accounts.find(account => account.id === activeId);
+  if (!activeAccount || activeAccount.authKind !== 'google_oauth') return;
+  // 历史磁盘被动缓存的 unsupported 不锁死自动探测；仅当本会话已实测过才跳过重复探测
+  const staleCachedUnsupported = activeAccount.usage?.status === 'unsupported'
+    && !getCachedAntigravityUsage(activeId, { surfaceId });
+  if (activeAccount.usage && activeAccount.usage.status !== 'unavailable' && !staleCachedUnsupported) return;
+  void state.refreshAccountUsage(activeId, { force: false });
+}
+
+function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
+  const previous = store.getState();
+  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.snapshot.accounts, snapshot.accounts);
+  const nextSnapshot: AntigravityAuthSnapshot = {
+    ...snapshot,
+    accounts: mergedAccounts,
+  };
+  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
+  let signIn = previous.signIn;
+  if (nextSnapshot.flow) {
+    signIn = nextSnapshot.flow;
+    if (!isSettledSignInPhase(nextSnapshot.flow.phase)) {
+      if (!signInStartedAt) signInStartedAt = Date.now();
+    }
+  } else if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status === 'signed_in') {
+    signIn = { ...signIn, phase: 'signed_in' };
+  }
+
+  store.setState({
+    snapshot: nextSnapshot,
+    signIn,
+    errorCode: nextSnapshot.status === 'unavailable'
+      ? snapshotErrorCode(nextSnapshot.error) ?? 'antigravity.backend_unavailable'
+      : null,
+  });
+
+  if (
+    previous.snapshot.activeAccountId
+    && nextSnapshot.activeAccountId
+    && previous.snapshot.activeAccountId !== nextSnapshot.activeAccountId
+  ) {
+    notifyAntigravityAccountSwitched(nextSnapshot.activeAccountId);
+    maybeAutoProbeActiveUsage();
+  } else if (
+    previous.signIn
+    && !isSettledSignInPhase(previous.signIn.phase)
+    && signIn?.phase === 'signed_in'
+  ) {
+    maybeAutoProbeActiveUsage();
+  }
+
+  if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status !== 'unavailable') {
+    ensureSignInPolling();
+  } else {
+    stopSignInPolling();
+  }
+}
+
+function applyAccountList(list: AntigravityAccountList): void {
+  const previous = store.getState().snapshot;
+  const mergedAccounts = mergeCachedUsageIntoAccounts(previous.accounts, list.accounts);
+  seedCachedAntigravityUsages(mergedAccounts, surfaceId);
+  const snapshot: AntigravityAuthSnapshot = {
+    ...previous,
+    accounts: mergedAccounts,
+    activeAccountId: list.activeAccountId,
+    authKind: list.authKind,
+    adcAvailable: list.adcAvailable,
+    status: list.status,
+    backendAvailable: list.backendAvailable,
+    checkedAt: list.checkedAt,
+    ...(list.error ? { error: list.error } : {}),
+  };
+  if (list.status === 'unavailable') {
+    store.setState({
+      snapshot,
+      errorCode: snapshotErrorCode(list.error) ?? 'antigravity.backend_unavailable',
+    });
+    return;
+  }
+  store.setState({
+    snapshot,
+    errorCode: null,
+  });
+  lastRefreshAt = Date.now();
+}
+
+function attachListeners(): void {
+  if (listenersAttached || typeof window === 'undefined' || typeof document === 'undefined') return;
+  const scheduleRefresh = () => {
+    if (focusDebounceTimer !== null) clearTimeout(focusDebounceTimer);
+    focusDebounceTimer = setTimeout(() => {
+      focusDebounceTimer = null;
+      if (!isActive() || Date.now() - lastRefreshAt < REFRESH_TTL_MS) return;
+      void store.getState().refresh({ force: true });
+    }, FOCUS_DEBOUNCE_MS);
+  };
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') scheduleRefresh();
+  };
+  const handleClientsChanged = () => {
+    if (isActive()) void store.getState().retry();
+  };
+  window.addEventListener('focus', scheduleRefresh);
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener(ACP_CLIENTS_CHANGED_EVENT, handleClientsChanged);
+  const unlistenSurface = onSurfaceActivated(() => {
+    if (isActive()) void store.getState().refresh({ force: true });
+    else stopSignInPolling();
+  });
+  listenersAttached = true;
+  detachListeners = () => {
+    window.removeEventListener('focus', scheduleRefresh);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener(ACP_CLIENTS_CHANGED_EVENT, handleClientsChanged);
+    unlistenSurface();
+    listenersAttached = false;
+    detachListeners = null;
+  };
+}
 
 function dispose(): void {
   stopSignInPolling();

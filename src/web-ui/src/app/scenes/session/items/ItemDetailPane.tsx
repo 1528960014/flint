@@ -60,7 +60,10 @@ export function ItemDetailPane({ item, positionLabel, onStep, canStep, onBack, o
   // cursor to the owner's current activity baseline. Own comments never move
   // that baseline, so this cannot mark someone else's later reply as read.
   useEffect(() => {
-    const baseline = flintItemActivityCursor(item);
+    const baseline = flintItemActivityCursor({
+      othersLastEventId: item.othersLastEventId,
+      lastEventId: item.lastEventId,
+    });
     if (baseline) markSeen(item.id, baseline);
   }, [item.id, item.othersLastEventId, item.lastEventId, markSeen]);
 

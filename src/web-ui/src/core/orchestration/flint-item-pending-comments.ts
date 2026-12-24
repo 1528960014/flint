@@ -86,12 +86,12 @@ export function subscribePendingComments(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+const EMPTY: FlintItemPendingComment[] = [];
+
 /** Snapshot for one item's FIFO; identity-stable between mutations. */
 export function getPendingComments(itemId: string, surfaceId = getActiveSurfaceId()): FlintItemPendingComment[] {
   return queues.get(surfaceScopedKey(surfaceId, itemId)) ?? EMPTY;
 }
-
-const EMPTY: FlintItemPendingComment[] = [];
 
 /** React hook: the optimistic tail of one item's activity list. */
 export function useItemPendingComments(itemId: string): FlintItemPendingComment[] {

@@ -562,6 +562,7 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
   useEffect(() => {
     if (!containerRef.current) return;
     const container = containerRef.current;
+    const rafIds = rafIdsRef.current;
 
     // Let fit() determine size; backend starts at 80x24 and syncs via resize.
     const terminal = new XTerm({
@@ -927,10 +928,10 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       fontLoadCancelled = true;
-      for (const rafId of rafIdsRef.current) {
+      for (const rafId of rafIds) {
         cancelAnimationFrame(rafId);
       }
-      rafIdsRef.current.clear();
+      rafIds.clear();
       resizeDebouncer.dispose();
       webglAddonRef.current?.dispose();
       terminal.dispose();
@@ -943,7 +944,7 @@ const Terminal = forwardRef<TerminalRef, TerminalProps>(({
       resizeDebouncerRef.current = null;
       lastBackendSizeRef.current = null;
     };
-  }, []);
+  }, [scheduleRaf]);
 
   useEffect(() => {
     let idle: ReturnType<typeof setTimeout> | undefined;

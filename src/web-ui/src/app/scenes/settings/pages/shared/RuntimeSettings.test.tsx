@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeviceControlSettingsPage from '../tools/DeviceControlSettingsPage';
 import ExecutionSettingsPage from '../ai/ExecutionSettingsPage';
 import WorkspaceSearchSection from '../development/WorkspaceSearchSection';
+import { useSceneStore } from '@/app/stores/sceneStore';
+import { readModelSelections } from '@/infrastructure/config/services/modelSelections';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 const mocks = vi.hoisted(() => {
@@ -14,6 +16,7 @@ const mocks = vi.hoisted(() => {
     t: (key: string) => key,
     workspace: null as { workspaceKind: string } | null,
     computerUseEnabled: false,
+    savedConcurrency: null as number | null,
   };
 });
 vi.mock('@/infrastructure/config/hooks', () => ({ useAIExperienceSettings: () => ({ settings: { enable_workspace_search: true }, isLoading: false, error: null, reload: vi.fn() }) }));
@@ -34,7 +37,9 @@ vi.mock('@/infrastructure/api/service-api/DesktopExternalControlAPI', () => ({
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: { getSystemInfo: async () => ({ platform: 'macos' }) } }));
 vi.mock('../../../../../infrastructure/config/services/ConfigManager', () => ({ configManager: { hasCachedConfig: () => false, getCachedConfig: () => undefined,
   getConfig: mocks.getConfig,
+  watch: () => () => {},
   getOptionalConfig: async (path: string) => {
+    if (path === 'ai.subagent_max_concurrency') return mocks.savedConcurrency;
     if (path === 'ai.agent_model_selections') return {
       mode: { kind: 'model', model_ref: 'primary' },
       subagents: { default: { kind: 'model', model_ref: 'fast' }, builtin: {}, fork: { kind: 'inherit' } },
@@ -61,7 +66,6 @@ vi.mock('../ai/SessionTitleSection', () => ({ default: () => null }));
 vi.mock('../ai/DefaultHarnessSection', () => ({ default: () => <div>default-harness-config</div> }));
 vi.mock('../ai/ReviewCapacitySection', () => ({ default: () => null }));
 vi.mock('../ai/ToolJsonRepairSection', () => ({ default: () => null }));
-vi.mock('../ai/SubagentModelOverrideSection', () => ({ default: () => null }));
 vi.mock('../tools/FingerprintBrowserSection', () => ({ default: () => null }));
 vi.mock('@openbitfun/ui', async (original) => ({
   ...await original<typeof import('@openbitfun/ui')>(),
@@ -77,13 +81,15 @@ const render = async () => { await act(async () => root.render(<DeviceControlSet
 
 beforeEach(() => {
   mocks.workspace = null;
+  mocks.savedConcurrency = null;
   mocks.computerUseEnabled = false;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.getConfig.mockReset().mockResolvedValue(null);
   mocks.setConfig.mockReset().mockResolvedValue(undefined);
   mocks.error.mockReset();
   mocks.success.mockReset();
-  mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { request?: { path?: string } }) => {
+    if (command === 'get_config' && args?.request?.path === 'ai.allow_subagent_model_override') return true;
     if (command === 'computer_use_get_status') return { computerUseEnabled: false, accessibilityGranted: true, screenCaptureGranted: false, platformNote: null };
     return { success: true };
   });
@@ -92,9 +98,12 @@ beforeEach(() => {
   root = createRoot(container);
 });
 
+const settingsRow = (label: string) => Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
+  .find(row => row.textContent?.includes(label))!;
+
 describe('Tool execution concurrency settings', () => {
-  const concurrencyInput = (label: string) => Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
-    .find(row => row.textContent?.includes(label))!.querySelector('input')!;
+  const concurrencyRow = () => settingsRow('config.subagentMaxConcurrency');
+  const concurrencyInput = () => concurrencyRow().querySelector('input')!;
 
   async function editAndBlur(input: HTMLInputElement, value: string) {
     await act(async () => input.focus());
@@ -106,59 +115,96 @@ describe('Tool execution concurrency settings', () => {
   }
 
   it.each([
-    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '50', 32],
-    ['config.swarmMaxConcurrency', 'ai.swarm_max_concurrency', '100', 64],
-    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '20', 20],
-    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '5.5', 6],
-    ['config.swarmMaxConcurrency', 'ai.swarm_max_concurrency', '0', 1],
-  ])('saves a supported integer for %s when entering %s / %s', async (label, path, draft, expected) => {
+    ['50', 16],
+    ['100', 16],
+    ['20', 16],
+    ['16', 16],
+    ['12', 12],
+    ['5.5', 6],
+    ['0', 1],
+  ])('saves subagent concurrency %s as a supported integer (%i)', async (draft, expected) => {
     await act(async () => root.render(<ExecutionSettingsPage />));
-    const input = concurrencyInput(label);
+    expect(container.textContent).not.toContain('config.swarmMaxConcurrency');
+    const input = concurrencyInput();
+    expect(input.value).toBe('4');
     await editAndBlur(input, draft);
-    expect(mocks.setConfig).toHaveBeenCalledWith(path, expected);
+    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', expected);
     expect(input.value).toBe(String(expected));
+    expect(concurrencyRow().querySelector('[role="status"]')?.textContent).toBe('changeStatus.saved');
     expect(mocks.error).not.toHaveBeenCalled();
   });
 
   it('preserves an existing value outside the current save range until it is edited', async () => {
-    mocks.getConfig.mockImplementation(async (path: string) => path === 'ai.subagent_max_concurrency' ? 50 : null);
+    mocks.savedConcurrency = 50;
     await act(async () => root.render(<ExecutionSettingsPage />));
-    expect(concurrencyInput('config.subagentMaxConcurrency').value).toBe('50');
+    const input = concurrencyInput();
+    const hint = () => concurrencyRow().querySelector('[data-openbitfun-part="rowLabel"] button')!.getAttribute('aria-label');
+    expect(input.value).toBe('16');
+    expect(hint()).toContain('Saved value 50 exceeds host cap; effective limit is 16.');
     expect(mocks.setConfig).not.toHaveBeenCalled();
+
+    await editAndBlur(input, '8');
+    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', 8);
+    expect(input.value).toBe('8');
+    expect(hint()).not.toContain('Saved value 50');
   });
 
   it.each([
-    ['config.subagentMaxConcurrency', 5],
-    ['config.swarmMaxConcurrency', 16],
-  ])('restores the saved value and exposes the host error for %s', async (label, previous) => {
+    [null, 4],
+    [5, 5],
+    [16, 16],
+  ])('restores the previous concurrency (stored: %s) and exposes the host error', async (saved, previous) => {
+    mocks.savedConcurrency = saved;
     mocks.setConfig.mockRejectedValue(new Error('Host rejected the concurrency setting'));
     await act(async () => root.render(<ExecutionSettingsPage />));
-    const input = concurrencyInput(label);
-    await editAndBlur(input, '20');
+    const input = concurrencyInput();
     expect(input.value).toBe(String(previous));
+    await editAndBlur(input, '7');
+    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', 7);
+    expect(input.value).toBe(String(previous));
+    expect(concurrencyRow().querySelector('[role="status"]')?.textContent).toBe('changeStatus.error');
     expect(mocks.error).toHaveBeenCalledWith('messages.saveFailed: Host rejected the concurrency setting');
   });
 });
+
 describe('Fork subagent model settings', () => {
   it.each([
-    ['local', 'config.subagentModelInherit', 'sessionTitle.model.primary', 'ai.agent_model_selections.subagents.fork', { kind: 'model', model_ref: 'primary' }],
-    ['legacy-peer', 'sessionTitle.model.primary', 'sessionTitle.model.fast', 'ai.agent_model_defaults.subagents.fork', { kind: 'fixed', model_id: 'fast' }],
-  ])('loads and saves the fork model independently on %s', async (surface, initialLabel, nextLabel, path, selection) => {
+    ['local', { kind: 'inherit' }],
+    ['legacy-peer', { kind: 'model', model_ref: 'primary' }],
+  ] as const)('opens Agents and keeps fork and default models independent of the override policy on %s', async (surface, fork) => {
     activateSurface(surface);
+    const before = await readModelSelections();
+    expect(before.subagents.fork).toEqual(fork);
+    expect(before.subagents.default).toEqual({ kind: 'model', model_ref: 'fast' });
     await act(async () => root.render(<ExecutionSettingsPage />));
-    const forkModel = button('config.forkSubagentDefaultModel');
-    const defaultModel = button('config.subagentDefaultModel');
-    expect(forkModel.textContent).toContain(initialLabel);
-    expect(defaultModel.textContent).toContain('sessionTitle.model.fast');
+    expect(button('config.forkSubagentDefaultModel')).toBeUndefined();
+    expect(button('config.subagentDefaultModel')).toBeUndefined();
+    const openScene = vi.spyOn(useSceneStore.getState(), 'openScene').mockImplementation(() => {});
+    try {
+      await act(async () => button('config.subagentModelSettings').click());
+      expect(openScene).toHaveBeenCalledExactlyOnceWith('agents');
+    } finally {
+      openScene.mockRestore();
+    }
+    expect(mocks.setConfig).not.toHaveBeenCalled();
 
-    await act(async () => forkModel.click());
-    const nextOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-      .find(option => option.textContent === nextLabel)!;
-    await act(async () => nextOption.click());
-
-    expect(mocks.setConfig.mock.calls).toEqual([[path, selection]]);
-    expect(forkModel.textContent).toContain(nextLabel);
-    expect(defaultModel.textContent).toContain('sessionTitle.model.fast');
+    const row = settingsRow('config.subagentModelOverride.label');
+    const toggle = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const supported = surface === 'local';
+    expect(toggle.disabled).toBe(!supported);
+    expect(toggle.checked).toBe(supported);
+    await act(async () => toggle.click());
+    if (supported) {
+      expect(mocks.setConfig.mock.calls).toEqual([['ai.allow_subagent_model_override', false]]);
+      expect(toggle.checked).toBe(false);
+    } else {
+      expect(row.textContent).toContain('config.subagentModelOverride.unsupported');
+      expect(mocks.invoke).not.toHaveBeenCalledWith('get_config', expect.objectContaining({
+        request: expect.objectContaining({ path: 'ai.allow_subagent_model_override' }),
+      }), undefined);
+      expect(mocks.setConfig).not.toHaveBeenCalled();
+    }
+    expect(await readModelSelections()).toEqual(before);
   });
 });
 afterEach(async () => {

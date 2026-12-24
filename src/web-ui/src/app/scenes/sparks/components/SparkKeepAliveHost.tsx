@@ -157,7 +157,8 @@ const PortalRunnerItem: React.FC<PortalRunnerItemProps> = ({
           top: rect.top,
           width: rect.width,
           height: rect.height,
-          zIndex: 12,
+          // The slot lives in the main workspace (z-index: 1); its fixed frame is a shell sibling.
+          zIndex: 2,
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',

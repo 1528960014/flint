@@ -9,7 +9,7 @@
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, FileText } from 'lucide-react';
-import { AssistantAvatar, type AssistantAvatarStatus } from '@/app/components/AssistantAvatar';
+import { AssistantAvatar, type AssistantAvatarStatus } from '@/shared/ui/AssistantAvatar';
 import { useI18n } from '@/infrastructure/i18n';
 import type { MissionArtifact } from '@/core/super-agent/types';
 import type { SubagentDealStripState } from './SubagentElementDealStrip';

@@ -17,7 +17,7 @@ function syncVendorRootAttrs(
   isPrismTheme: boolean,
   appearanceId: string,
   mode: 'dark' | 'light',
-  prefs: PrismPreferences,
+  prefs: Pick<PrismPreferences, 'accentTone' | 'ambientAura'>,
 ): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
@@ -121,7 +121,10 @@ export function usePrismSuite(): PrismSuiteState {
   const isDarkMode = rootAppearance.mode === 'dark';
 
   useEffect(() => {
-    syncVendorRootAttrs(isPrismTheme, rootAppearance.id, rootAppearance.mode, prefs);
+    syncVendorRootAttrs(isPrismTheme, rootAppearance.id, rootAppearance.mode, {
+      accentTone: prefs.accentTone,
+      ambientAura: prefs.ambientAura,
+    });
   }, [isPrismTheme, rootAppearance.id, rootAppearance.mode, prefs.accentTone, prefs.ambientAura]);
 
   return {

@@ -46,7 +46,7 @@ vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   }),
 }));
 
-vi.mock('@/app/components/AssistantAvatar', () => ({
+vi.mock('@/shared/ui/AssistantAvatar', () => ({
   AssistantAvatar: ({
     presetId,
     emoji,

@@ -91,14 +91,14 @@ export class CdpScreencastClient {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
 
-      const handleOpen = () => {
+      function handleOpen() {
         ws.removeEventListener('error', handleInitError);
         resolve();
-      };
-      const handleInitError = () => {
+      }
+      function handleInitError() {
         ws.removeEventListener('open', handleOpen);
         reject(new Error('无法连接到指纹浏览器 CDP WebSocket'));
-      };
+      }
 
       ws.addEventListener('open', handleOpen, { once: true });
       ws.addEventListener('error', handleInitError, { once: true });

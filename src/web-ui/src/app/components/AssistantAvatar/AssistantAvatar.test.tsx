@@ -3,12 +3,12 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import AssistantAvatar from './AssistantAvatar';
+import AssistantAvatar from '@/shared/ui/AssistantAvatar/AssistantAvatar';
 import {
   formatAssistantCharacterPresetId,
   resolveAssistantAvatarPreset,
-} from './assistantAvatarPresets';
-import { serializeAssistantAvatarValue } from './assistantAvatarSelection';
+} from '@/shared/ui/AssistantAvatar/assistantAvatarPresets';
+import { serializeAssistantAvatarValue } from '@/shared/ui/AssistantAvatar/assistantAvatarSelection';
 import { parseIdentityDocument, serializeIdentityDocument } from '@/app/scenes/my-agent/identityDocument';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;

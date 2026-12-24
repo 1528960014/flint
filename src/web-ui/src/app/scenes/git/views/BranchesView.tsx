@@ -50,11 +50,6 @@ function useGitList<T>(read: (() => Promise<T[]>) | null, revision: number) {
   return result && result.read === read && result.revision === revision ? result.rows : null;
 }
 
-const BranchesView: React.FC<BranchesViewProps> = props => {
-  const surface = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
-  return <WorkspaceBranches key={surface.key(surface.epoch, props.workspaceId, props.workspacePath)} {...props} surface={surface} />;
-};
-
 const WorkspaceBranches: React.FC<BranchesViewProps & { surface: SurfaceScope }> = ({ workspacePath, workspaceId, surface }) => {
   const { t } = useTranslation('panels/git');
   const { t: tComponents } = useI18n('components');
@@ -464,6 +459,11 @@ const WorkspaceBranches: React.FC<BranchesViewProps & { surface: SurfaceScope }>
       />
     </div>
   );
+};
+
+const BranchesView: React.FC<BranchesViewProps> = props => {
+  const surface = useSyncExternalStore(onSurfaceActivated, getActiveSurfaceScope, getActiveSurfaceScope);
+  return <WorkspaceBranches key={surface.key(surface.epoch, props.workspaceId, props.workspacePath)} {...props} surface={surface} />;
 };
 
 export default BranchesView;

@@ -130,11 +130,6 @@ export const PrismRippleBackdrop: React.FC<PrismRippleBackdropProps> = ({
       };
     };
 
-    const schedule = () => {
-      if (disposed || rafId) return;
-      rafId = window.requestAnimationFrame(drawFrame);
-    };
-
     const updateCalmZone = () => {
       const calmEl = calmRef?.current;
       if (!field?.setCalmZones || !calmEl) return;
@@ -219,6 +214,11 @@ export const PrismRippleBackdrop: React.FC<PrismRippleBackdropProps> = ({
         schedule();
       }
     };
+
+    function schedule() {
+      if (disposed || rafId) return;
+      rafId = window.requestAnimationFrame(drawFrame);
+    }
 
     const onPointerMove = (ev: PointerEvent) => {
       if (disposed || reducedMotion || !waves || windowBlurred) return;

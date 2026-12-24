@@ -7,19 +7,14 @@
    - Zero native selects, zero distorted SVGs, GPU-composited micro-motion
    ============================================================================ */
 
+$radius-sm: 7px;
+$radius-md: 10px;
+$radius-lg: 14px;
+$accent-soft: color-mix(in srgb, var(--openbitfun-color-accent-default) 13%, transparent);
+$accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, transparent);
+
 /* ==================== 1. DEFAULT THEME BRIDGE (dark / light) ==================== */
 .vb-home {
-  --vb-radius-sm: 7px;
-  --vb-radius-md: 10px;
-  --vb-radius-lg: 14px;
-  --vb-radius-pill: var(--openbitfun-radius-pill);
-
-  --vb-ease-std: var(--flint-ease-snappy);
-  --vb-ease-out: var(--flint-ease-spring);
-  --vb-dur-fast: var(--flint-dur-fast);
-  --vb-dur-base: var(--flint-dur-mid);
-  --vb-dur-slow: var(--flint-dur-panel);
-
   --surface-elevated: var(--openbitfun-color-surface-raised);
   --surface-well: color-mix(in srgb, var(--openbitfun-color-surface-scene) 58%, var(--openbitfun-color-surface-raised));
   --surface-hover: var(--openbitfun-color-action-neutral-surface-hover);
@@ -34,21 +29,11 @@
   --hairline-strong: var(--flint-hairline-elevated);
   --specular: var(--flint-specular-subtle);
 
-  --vb-accent: var(--openbitfun-color-accent-default);
-  --vb-accent-soft: color-mix(in srgb, var(--vb-accent) 13%, transparent);
-  --vb-accent-border: color-mix(in srgb, var(--vb-accent) 34%, transparent);
-
   --status-ok: var(--openbitfun-color-status-success-content);
   --status-warn: var(--openbitfun-color-status-warning-content);
   --status-danger: var(--openbitfun-color-status-danger-content);
   --status-danger-soft: var(--openbitfun-color-status-danger-surface);
   --status-danger-border: var(--openbitfun-color-status-danger-border);
-
-  --vb-shadow-card:
-    var(--flint-shadow-card),
-    0 8px 20px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent);
-  --vb-shadow-float: var(--flint-shadow-floating);
-  --vb-shadow-well: inset 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
 
   --tip-bg: var(--ink-1);
   --tip-border: color-mix(in srgb, var(--openbitfun-color-surface-scene) 18%, transparent);
@@ -76,13 +61,13 @@
     var(--openbitfun-color-surface-scene) 66%,
     var(--openbitfun-color-surface-chrome) 100%
   );
-  --vu-dial-glow: color-mix(in srgb, var(--vb-accent) 14%, transparent);
+  --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
   --vu-tick-major: var(--ink-1);
   --vu-tick-minor: color-mix(in srgb, var(--ink-1) 30%, transparent);
   --vu-tick-label: color-mix(in srgb, var(--ink-2) 86%, transparent);
   --vu-red: var(--status-danger);
   --vu-amber: var(--status-warn);
-  --vu-needle: var(--vb-accent);
+  --vu-needle: var(--openbitfun-color-accent-default);
   --vu-glass-glare: linear-gradient(
     132deg,
     color-mix(in srgb, var(--openbitfun-color-content-on-dark) 48%, transparent) 0%,
@@ -123,21 +108,19 @@
   --chart-axis-text: var(--ink-3);
   --chart-line-sub: color-mix(in srgb, var(--ink-1) 22%, transparent);
   --chart-bar-muted: color-mix(in srgb, var(--ink-1) 13%, transparent);
-  --chart-bar-mid: color-mix(in srgb, var(--ink-1) 28%, transparent);
-  --chart-bar-peak: var(--vb-accent);
-  --chart-crosshair: color-mix(in srgb, var(--vb-accent) 34%, transparent);
+  --chart-crosshair: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, transparent);
   --chart-pill-bg: var(--ink-1);
   --chart-pill-ink: var(--openbitfun-color-surface-scene);
 
   --track-bg: color-mix(in srgb, var(--ink-1) 7.5%, transparent);
   --heat-0: color-mix(in srgb, var(--ink-1) 5.8%, transparent);
-  --heat-1: color-mix(in srgb, var(--vb-accent) 22%, var(--surface-elevated));
-  --heat-2: color-mix(in srgb, var(--vb-accent) 46%, var(--surface-elevated));
-  --heat-3: color-mix(in srgb, var(--vb-accent) 72%, var(--surface-elevated));
-  --heat-4: var(--vb-accent);
+  --heat-1: color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, var(--surface-elevated));
+  --heat-2: color-mix(in srgb, var(--openbitfun-color-accent-default) 46%, var(--surface-elevated));
+  --heat-3: color-mix(in srgb, var(--openbitfun-color-accent-default) 72%, var(--surface-elevated));
+  --heat-4: var(--openbitfun-color-accent-default);
   --glow-top: radial-gradient(
     780px 260px at 54% -90px,
-    color-mix(in srgb, var(--vb-accent) 7%, transparent),
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 7%, transparent),
     transparent 72%
   );
 
@@ -168,7 +151,7 @@
   --tip-ink-1: var(--ink-1);
   --glow-top: radial-gradient(
     780px 260px at 54% -90px,
-    color-mix(in srgb, var(--vb-accent) 12%, transparent),
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent),
     transparent 72%
   );
   --vu-chassis-bg: linear-gradient(
@@ -188,11 +171,11 @@
     0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
   --vu-dial-bg: radial-gradient(
     115% 112% at 50% 98%,
-    color-mix(in srgb, var(--vb-accent) 20%, var(--openbitfun-color-surface-panel)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, var(--openbitfun-color-surface-panel)) 0%,
     var(--openbitfun-color-surface-scene) 54%,
     var(--openbitfun-color-surface-chrome) 100%
   );
-  --vu-dial-glow: color-mix(in srgb, var(--vb-accent) 20%, transparent);
+  --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, transparent);
   --vu-tick-major: color-mix(in srgb, var(--ink-1) 92%, transparent);
   --vu-tick-minor: color-mix(in srgb, var(--ink-1) 28%, transparent);
   --vu-tick-label: color-mix(in srgb, var(--ink-2) 82%, transparent);
@@ -240,11 +223,11 @@
 :root[data-openbitfun-appearance='flint-prism-obsidian'] .vb-home {
   --vu-dial-bg: radial-gradient(
     115% 112% at 50% 98%,
-    color-mix(in srgb, var(--vb-accent) 22%, var(--openbitfun-color-surface-panel)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 22%, var(--openbitfun-color-surface-panel)) 0%,
     color-mix(in srgb, var(--openbitfun-color-surface-scene) 94%, var(--openbitfun-color-surface-panel)) 54%,
     var(--openbitfun-color-surface-chrome) 100%
   );
-  --vu-dial-glow: color-mix(in srgb, var(--vb-accent) 20%, transparent);
+  --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, transparent);
   --vu-needle: var(--openbitfun-color-accent-hover);
 }
 
@@ -252,15 +235,15 @@
 :root[data-openbitfun-appearance='flint-prism-warm'] .vb-home {
   --vu-dial-bg: radial-gradient(
     112% 112% at 50% 98%,
-    color-mix(in srgb, var(--vb-accent) 32%, var(--openbitfun-color-surface-panel)) 0%,
-    color-mix(in srgb, var(--vb-accent) 10%, var(--openbitfun-color-surface-scene)) 54%,
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 32%, var(--openbitfun-color-surface-panel)) 0%,
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, var(--openbitfun-color-surface-scene)) 54%,
     var(--openbitfun-color-surface-chrome) 100%
   );
   --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-accent-hover) 28%, transparent);
-  --vu-needle: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 42%, var(--vb-accent));
+  --vu-needle: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 42%, var(--openbitfun-color-accent-default));
   --glow-top: radial-gradient(
     780px 260px at 54% -90px,
-    color-mix(in srgb, var(--vb-accent) 14%, transparent),
+    color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent),
     transparent 72%
   );
 }
@@ -278,8 +261,8 @@
     var(--openbitfun-color-surface-scene) 66%,
     var(--openbitfun-color-surface-chrome) 100%
   );
-  --vu-dial-glow: color-mix(in srgb, var(--vb-accent) 10%, transparent);
-  --vu-needle: var(--vb-accent);
+  --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
+  --vu-needle: var(--openbitfun-color-accent-default);
   --vu-glass-glare: linear-gradient(
     132deg,
     color-mix(in srgb, var(--openbitfun-color-surface-raised) 74%, transparent) 0%,
@@ -302,7 +285,7 @@
     var(--openbitfun-color-surface-chrome) 100%
   );
   --vu-dial-glow: color-mix(in srgb, var(--openbitfun-color-surface-raised) 52%, transparent);
-  --vu-needle: var(--vb-accent);
+  --vu-needle: var(--openbitfun-color-accent-default);
   --vu-glass-glare: linear-gradient(
     132deg,
     color-mix(in srgb, var(--openbitfun-color-surface-panel) 62%, transparent) 0%,
@@ -331,7 +314,7 @@
   .vb-filter-rail {
     background: color-mix(in srgb, var(--surface-elevated) 54%, transparent);
     padding-inline: 14px;
-    border-radius: var(--vb-radius-md);
+    border-radius: $radius-md;
     border: 1px solid var(--hairline);
     -webkit-backdrop-filter: blur(12px) saturate(1.2);
     backdrop-filter: blur(12px) saturate(1.2);
@@ -432,7 +415,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: var(--vb-radius-sm);
+  border-radius: $radius-sm;
   background: var(--surface-hover);
   border: 1px solid var(--hairline);
 }
@@ -448,7 +431,7 @@
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-top-tab:hover { color: var(--ink-1); }
@@ -468,7 +451,7 @@
 .vb-ghost-btn {
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--vb-radius-sm);
+  border-radius: $radius-sm;
   border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
@@ -478,9 +461,9 @@
   color: var(--ink-2);
   white-space: nowrap;
   transition:
-    background-color var(--vb-dur-fast) var(--vb-ease-std),
-    color var(--vb-dur-fast) var(--vb-ease-std),
-    border-color var(--vb-dur-fast) var(--vb-ease-std);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-ghost-btn:hover:not(:disabled) {
@@ -490,8 +473,8 @@
 }
 
 .vb-ghost-btn.is-accent {
-  background: var(--vb-accent-soft);
-  border-color: var(--vb-accent-border);
+  background: $accent-soft;
+  border-color: $accent-border;
   color: var(--ink-1);
 }
 
@@ -643,7 +626,7 @@
   letter-spacing: var(--openbitfun-type-flow-title-letter-spacing);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-scope-tab:hover { color: var(--ink-2); }
@@ -657,10 +640,10 @@
   bottom: 0;
   height: 2px;
   border-radius: 2px 2px 0 0;
-  background: var(--vb-accent);
+  background: var(--openbitfun-color-accent-default);
   transform: scaleX(0);
   opacity: 0;
-  transition: transform var(--vb-dur-base) var(--vb-ease-out), opacity var(--vb-dur-fast) var(--vb-ease-std);
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring), opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-scope-tab.is-active::after { transform: scaleX(1); opacity: 1; }
@@ -681,7 +664,7 @@
 }
 
 .vb-scope-num.is-low { color: var(--status-danger); opacity: 1; }
-.vb-scope-tab.is-active .vb-scope-num { color: var(--vb-accent); opacity: 1; font-weight: var(--openbitfun-type-label-selected-font-weight); }
+.vb-scope-tab.is-active .vb-scope-num { color: var(--openbitfun-color-accent-default); opacity: 1; font-weight: var(--openbitfun-type-label-selected-font-weight); }
 .vb-scope-tab.is-active .vb-scope-num.is-low { color: var(--status-danger); }
 
 .vb-scope-expand {
@@ -694,7 +677,7 @@
   color: var(--ink-3);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-scope-expand:hover { color: var(--ink-1); }
@@ -716,7 +699,7 @@
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-time-btn:hover { color: var(--ink-1); background: var(--surface-hover); }
@@ -727,7 +710,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  animation: vbFadeIn var(--vb-dur-base) var(--vb-ease-out);
+  animation: vbFadeIn var(--flint-dur-mid) var(--flint-ease-spring);
 }
 
 @keyframes vbFadeIn {
@@ -738,11 +721,14 @@
 .vb-card {
   background: var(--surface-elevated);
   border: 1px solid var(--hairline);
-  border-radius: var(--vb-radius-lg);
-  box-shadow: var(--vb-shadow-card), var(--specular);
+  border-radius: $radius-lg;
+  box-shadow:
+    var(--flint-shadow-card),
+    0 8px 20px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
+    var(--specular);
   padding: 20px 24px;
   min-width: 0;
-  transition: border-color var(--vb-dur-fast) var(--vb-ease-std), background-color var(--vb-dur-base) var(--vb-ease-std);
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-mid) var(--flint-ease-snappy);
 }
 
 .vb-card-head {
@@ -780,7 +766,7 @@
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  transition: color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-link-subtle:hover { color: var(--ink-1); }
@@ -825,7 +811,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-account-mask-chip:hover {
@@ -839,21 +825,21 @@
   justify-content: space-between;
   gap: 8px;
   padding: 5px 8px;
-  border-radius: var(--vb-radius-sm);
-  background: var(--vb-accent-soft);
-  border: 1px solid var(--vb-accent-border);
+  border-radius: $radius-sm;
+  background: $accent-soft;
+  border: 1px solid $accent-border;
 }
 
 .vb-vu-confirm-btn {
   height: 22px;
   padding: 0 9px;
   border-radius: 5px;
-  background: var(--vb-accent);
+  background: var(--openbitfun-color-accent-default);
   color: var(--openbitfun-color-action-primary-content);
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   white-space: nowrap;
-  transition: opacity var(--vb-dur-fast) var(--vb-ease-std);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-vu-confirm-btn:hover:not(:disabled) { opacity: 0.9; }
@@ -876,7 +862,7 @@
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   color: var(--ink-3);
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-vu-switch button.is-active {
@@ -1154,7 +1140,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-led-well {
@@ -1171,13 +1157,13 @@
 .vb-led-seg {
   border-radius: 1.2px;
   background: var(--vu-led-off);
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), box-shadow var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .vb-led-seg.on-ok { background: var(--vu-led-ok); box-shadow: 0 0 4px var(--vu-led-ok-glow); }
 .vb-led-seg.on-warn { background: var(--vu-led-warn); box-shadow: 0 0 4px var(--vu-led-warn-glow); }
 .vb-led-seg.on-danger { background: var(--vu-led-danger); box-shadow: 0 0 5px var(--vu-led-danger-glow); }
-.vb-led-seg.on-accent { background: var(--vb-accent); box-shadow: 0 0 4px color-mix(in srgb, var(--vb-accent) 35%, transparent); }
+.vb-led-seg.on-accent { background: var(--openbitfun-color-accent-default); box-shadow: 0 0 4px color-mix(in srgb, var(--openbitfun-color-accent-default) 35%, transparent); }
 
 .vb-led-val {
   font-variant-numeric: tabular-nums;
@@ -1234,7 +1220,7 @@
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   color: var(--ink-2);
 
-  &.is-up { color: var(--vb-accent); font-weight: var(--openbitfun-type-label-selected-font-weight); }
+  &.is-up { color: var(--openbitfun-color-accent-default); font-weight: var(--openbitfun-type-label-selected-font-weight); }
   &.is-warn { color: var(--status-warn); font-weight: var(--openbitfun-type-label-selected-font-weight); }
 }
 
@@ -1262,6 +1248,7 @@
 
 .vb-svg-stage-wrap {
   position: relative;
+  isolation: isolate;
   width: 100%;
   height: 196px;
   cursor: crosshair;
@@ -1277,15 +1264,15 @@
 }
 
 /* Chart SVG paint classes (zero cross-file custom vars) */
-.vb-chart-stop-accent { stop-color: var(--vb-accent); }
+.vb-chart-stop-accent { stop-color: var(--openbitfun-color-accent-default); }
 .vb-chart-grid-line { stroke: var(--chart-grid); }
-.vb-chart-avg-line { stroke: var(--vb-accent); stroke-opacity: 0.32; }
+.vb-chart-avg-line { stroke: var(--openbitfun-color-accent-default); stroke-opacity: 0.32; }
 .vb-chart-line-sub { stroke: var(--chart-line-sub); }
-.vb-chart-line-main { stroke: var(--vb-accent); }
-.vb-chart-line-dim { stroke: var(--vb-accent); stroke-opacity: 0.28; }
+.vb-chart-line-main { stroke: var(--openbitfun-color-accent-default); }
+.vb-chart-line-dim { stroke: var(--openbitfun-color-accent-default); stroke-opacity: 0.28; }
 .vb-chart-crosshair { stroke: var(--chart-crosshair); }
-.vb-chart-dot-halo { fill: var(--vb-accent); fill-opacity: 0.18; }
-.vb-chart-dot-core { fill: var(--surface-elevated); stroke: var(--vb-accent); }
+.vb-chart-dot-halo { fill: var(--openbitfun-color-accent-default); fill-opacity: 0.18; }
+.vb-chart-dot-core { fill: var(--surface-elevated); stroke: var(--openbitfun-color-accent-default); }
 
 .vb-chart-axis-text {
   font-family: var(--openbitfun-type-body-sm-font-family);
@@ -1313,9 +1300,9 @@
   pointer-events: none;
   transform: translate(-50%, 0);
   opacity: 0;
-  transition: opacity var(--vb-dur-fast) var(--vb-ease-std);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   white-space: nowrap;
-  z-index: 10;
+  z-index: 1;
 
   &.is-visible { opacity: 1; }
 }
@@ -1335,7 +1322,7 @@
   padding: 4px 7px;
   border-radius: 6px;
   text-align: left;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &.is-live { background: var(--surface-hover); }
 }
@@ -1360,7 +1347,7 @@
   border-radius: 50%;
   flex-shrink: 0;
 
-  &.is-accent { background: var(--vb-accent); }
+  &.is-accent { background: var(--openbitfun-color-accent-default); }
   &.is-ink { background: var(--ink-2); }
   &.is-ok { background: var(--status-ok); }
   &.is-muted { background: var(--ink-3); opacity: 0.55; }
@@ -1380,7 +1367,7 @@
   flex: 1;
   min-height: 220px;
   padding: 28px 24px;
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   background: var(--surface-well);
   border: 1px dashed var(--hairline-strong);
   display: flex;
@@ -1432,8 +1419,8 @@
   height: 36px;
   padding: 0 8px;
   margin: 0 -8px;
-  border-radius: var(--vb-radius-sm);
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std);
+  border-radius: $radius-sm;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover,
   &:focus-within {
@@ -1452,7 +1439,7 @@
   color: var(--ink-3);
 }
 
-.vb-model-row:first-child .vb-model-rank { color: var(--vb-accent); font-weight: var(--openbitfun-type-label-selected-font-weight); }
+.vb-model-row:first-child .vb-model-rank { color: var(--openbitfun-color-accent-default); font-weight: var(--openbitfun-type-label-selected-font-weight); }
 
 .vb-model-name {
   font-family: var(--openbitfun-type-code-sm-font-family);
@@ -1466,7 +1453,7 @@
 
 .vb-thin-track {
   height: 4px;
-  border-radius: var(--vb-radius-pill);
+  border-radius: var(--openbitfun-radius-pill);
   background: var(--track-bg);
   overflow: hidden;
 }
@@ -1474,10 +1461,10 @@
 .vb-thin-fill {
   width: 100%;
   height: 100%;
-  border-radius: var(--vb-radius-pill);
-  background: var(--vb-accent);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-accent-default);
   transform-origin: left center;
-  transition: transform var(--vb-dur-slow) var(--vb-ease-out);
+  transition: transform var(--flint-dur-panel) var(--flint-ease-spring);
 
   &.is-muted { background: var(--ink-2); opacity: 0.44; }
 }
@@ -1496,10 +1483,10 @@
   bottom: calc(100% + 6px);
   right: 8px;
   padding: 6px 10px;
-  border-radius: var(--vb-radius-sm);
+  border-radius: $radius-sm;
   background: var(--tip-bg);
   border: 1px solid var(--tip-border);
-  box-shadow: var(--vb-shadow-float);
+  box-shadow: var(--flint-shadow-floating);
   font-size: var(--openbitfun-type-meta-font-size);
   color: var(--tip-ink-1);
   white-space: nowrap;
@@ -1509,26 +1496,26 @@
   animation: none;
   transform: translateY(3px);
   transition:
-    opacity var(--vb-dur-fast) var(--vb-ease-out),
-    transform var(--vb-dur-fast) var(--vb-ease-out),
-    visibility 0s linear var(--vb-dur-fast);
+    opacity var(--flint-dur-fast) var(--flint-ease-spring),
+    transform var(--flint-dur-fast) var(--flint-ease-spring),
+    visibility 0s linear var(--flint-dur-fast);
   z-index: var(--openbitfun-layer-tooltip);
 }
 
 .vb-model-row:hover .vb-row-tip,
 .vb-model-row:focus-within .vb-row-tip {
   transition:
-    opacity var(--vb-dur-fast) var(--vb-ease-out),
-    transform var(--vb-dur-fast) var(--vb-ease-out),
+    opacity var(--flint-dur-fast) var(--flint-ease-spring),
+    transform var(--flint-dur-fast) var(--flint-ease-spring),
     visibility 0s linear 0s;
 }
 
 /* Full-width adaptive Heatmap Matrix (36 weeks overview / 52 weeks annual) */
 .vb-heat-well {
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   background: var(--surface-well);
   border: 1px solid var(--hairline);
-  box-shadow: var(--vb-shadow-well);
+  box-shadow: inset 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
   padding: 10px 12px 11px;
   display: flex;
   flex-direction: column;
@@ -1564,7 +1551,7 @@
   border: none;
   padding: 0;
   background: var(--heat-0);
-  transition: transform var(--vb-dur-fast) var(--vb-ease-std);
+  transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover { transform: scale(1.28); z-index: 2; }
   &.lv-1 { background: var(--heat-1); }
@@ -1602,7 +1589,7 @@
   border-radius: 7px;
   background: var(--tip-bg);
   border: 1px solid var(--tip-border);
-  box-shadow: var(--vb-shadow-float);
+  box-shadow: var(--flint-shadow-floating);
   font-size: var(--openbitfun-type-meta-font-size);
   font-variant-numeric: tabular-nums;
   color: var(--tip-ink-1);
@@ -1610,7 +1597,7 @@
   z-index: var(--openbitfun-layer-tooltip);
   opacity: 0;
   transform: translate(-50%, -100%);
-  transition: opacity var(--vb-dur-fast) var(--vb-ease-std);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   white-space: nowrap;
 
   &.is-visible { opacity: 1; }
@@ -1632,7 +1619,7 @@
   flex-direction: column;
   gap: 6px;
   text-align: left;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), border-color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: var(--surface-hover);
@@ -1640,10 +1627,10 @@
   }
 
   &.is-active {
-    background: var(--vb-accent-soft);
-    border-color: var(--vb-accent-border);
-    .vb-agent-tok { color: var(--vb-accent); }
-    .vb-agent-bar-fill { background: var(--vb-accent); opacity: 1; }
+    background: $accent-soft;
+    border-color: $accent-border;
+    .vb-agent-tok { color: var(--openbitfun-color-accent-default); }
+    .vb-agent-bar-fill { background: var(--openbitfun-color-accent-default); opacity: 1; }
   }
 }
 
@@ -1712,7 +1699,7 @@
   background: var(--ink-3);
   opacity: 0.55;
   transform-origin: left center;
-  transition: transform var(--vb-dur-slow) var(--vb-ease-out), background-color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: transform var(--flint-dur-panel) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 /* ==================== 10. SECONDARY TABS (MODELS & HEATMAP) ==================== */
@@ -1774,7 +1761,7 @@
 
 .vb-pool-item {
   padding: 11px 13px;
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   background: var(--surface-well);
   border: 1px solid var(--hairline);
   display: flex;
@@ -1824,13 +1811,13 @@
   align-items: center;
   height: 21px;
   padding: 0 8px;
-  border-radius: var(--vb-radius-pill);
+  border-radius: var(--openbitfun-radius-pill);
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
 
   &.is-accent {
-    background: var(--vb-accent-soft);
-    color: var(--vb-accent);
+    background: $accent-soft;
+    color: var(--openbitfun-color-accent-default);
   }
   &.is-warn {
     background: color-mix(in srgb, var(--status-warn) 14%, transparent);
@@ -1938,7 +1925,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--vb-accent);
+  background: var(--openbitfun-color-accent-default);
   opacity: 0.85;
 }
 
@@ -1960,7 +1947,7 @@
 .vb-tbl-share-fill {
   width: 100%;
   height: 100%;
-  background: var(--vb-accent);
+  background: var(--openbitfun-color-accent-default);
   border-radius: 99px;
   transform-origin: left center;
 }
@@ -2031,14 +2018,14 @@
 .vb-hourly-bar {
   width: min(100%, 10px);
   height: 100%;
-  border-radius: var(--vb-radius-pill);
+  border-radius: var(--openbitfun-radius-pill);
   background: var(--chart-bar-muted);
   transform-origin: center bottom;
-  transition: transform var(--vb-dur-base) var(--vb-ease-out), background-color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: transform var(--flint-dur-mid) var(--flint-ease-spring), background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &.is-zero { background: var(--track-bg); }
   &.is-peak,
-  &.is-hovered { background: var(--vb-accent); }
+  &.is-hovered { background: var(--openbitfun-color-accent-default); }
 }
 
 .vb-hourly-axis {
@@ -2067,7 +2054,7 @@
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   color: var(--ink-3);
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std), color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover,
   &.is-open {
@@ -2085,7 +2072,7 @@
 
 .vb-account-trigger-caret {
   flex-shrink: 0;
-  transition: transform var(--vb-dur-fast) var(--vb-ease-std);
+  transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &.is-open { transform: rotate(180deg); }
 }
@@ -2096,10 +2083,10 @@
   left: 0;
   width: 260px;
   padding: 6px;
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   background: var(--surface-overlay);
   border: 1px solid var(--hairline-strong);
-  box-shadow: var(--vb-shadow-float);
+  box-shadow: var(--flint-shadow-floating);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   z-index: var(--openbitfun-layer-popover);
@@ -2124,15 +2111,15 @@
 .vb-account-option {
   width: 100%;
   padding: 7px 8px;
-  border-radius: var(--vb-radius-sm);
+  border-radius: $radius-sm;
   display: flex;
   align-items: center;
   gap: 8px;
   text-align: left;
-  transition: background-color var(--vb-dur-fast) var(--vb-ease-std);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover { background: var(--surface-hover); }
-  &.is-selected { background: var(--vb-accent-soft); }
+  &.is-selected { background: $accent-soft; }
 }
 
 .vb-account-option-check {
@@ -2140,7 +2127,7 @@
   height: 14px;
   display: grid;
   place-items: center;
-  color: var(--vb-accent);
+  color: var(--openbitfun-color-accent-default);
   flex-shrink: 0;
 }
 
@@ -2179,7 +2166,7 @@
   flex: 1;
   min-height: 88px;
   padding: 14px;
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   border: 1px dashed var(--hairline);
   background: var(--surface-well);
   display: flex;
@@ -2196,7 +2183,7 @@
   margin-top: 4px;
   height: 30px;
   padding: 0 13px;
-  border-radius: var(--vb-radius-sm);
+  border-radius: $radius-sm;
   background: var(--ink-1);
   color: var(--openbitfun-color-surface-scene);
   font-size: var(--openbitfun-type-label-sm-font-size);
@@ -2205,7 +2192,7 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: opacity var(--vb-dur-fast) var(--vb-ease-std);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover:not(:disabled) { opacity: 0.88; }
   &:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -2217,7 +2204,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 13px;
-  border-radius: var(--vb-radius-md);
+  border-radius: $radius-md;
   background: var(--status-danger-soft);
   border: 1px solid var(--status-danger-border);
   color: var(--status-danger);
@@ -2228,7 +2215,7 @@
 .vb-error-retry {
   height: 23px;
   padding: 0 10px;
-  border-radius: var(--vb-radius-pill);
+  border-radius: var(--openbitfun-radius-pill);
   border: 1px solid currentColor;
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);

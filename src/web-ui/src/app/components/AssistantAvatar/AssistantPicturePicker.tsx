@@ -13,11 +13,11 @@ import {
 import {
   formatAssistantCharacterPresetId,
   listAssistantAvatarPresetsForPack,
-} from './assistantAvatarPresets';
+} from '@/shared/ui/AssistantAvatar/assistantAvatarPresets';
 import {
   parseAssistantAvatarValue,
   serializeAssistantAvatarValue,
-} from './assistantAvatarSelection';
+} from '@/shared/ui/AssistantAvatar/assistantAvatarSelection';
 import { resizeAssistantImage } from './resizeAssistantImage';
 import './AssistantPicturePicker.scss';
 

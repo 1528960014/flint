@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogClose, Icon } from '@openbitfun/ui';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
 import { useI18n } from '@/infrastructure/i18n';
@@ -69,9 +69,9 @@ function ImageLightboxDialog({ image, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useI18n('components');
-  const items = image.gallery && image.gallery.length > 1
+  const items = useMemo(() => image.gallery && image.gallery.length > 1
     ? image.gallery
-    : [{ source: image.source, alt: image.alt }];
+    : [image], [image]);
   // Navigation is pinned by source rather than by index: a re-render with a
   // refreshed source list must not silently jump to a different image.
   const [pinnedSource, setPinnedSource] = useState<string | null>(null);
@@ -84,7 +84,7 @@ function ImageLightboxDialog({ image, onClose }: {
   const baseIndex = Math.max(0, items.findIndex(item => item.source === image.source));
   const pinnedIndex = pinnedSource ? items.findIndex(item => item.source === pinnedSource) : -1;
   const index = pinnedIndex >= 0 && pinnedIndex < items.length ? pinnedIndex : baseIndex;
-  const item = items[index] ?? { source: image.source, alt: image.alt };
+  const item = items[index] ?? image;
   const hasGallery = items.length > 1;
   const imageCopy = useImageLightboxCopy(item.source);
 

@@ -336,19 +336,6 @@ const ModelSettingsPage: React.FC = () => {
     SelectedModelDraft,
     'key' | 'reasoning' | 'reasoningProjectionCatalog' | 'reasoningProjectionSnapshot'
   > | null>(null);
-  const resetEditorPanels = useCallback(() => {
-    setModelPickerOpen(false);
-    manualModelInputActiveRef.current = false;
-    setIsAddingCustomModel(false);
-    setManualModelInput('');
-    setManagingSubscriptionProvider(null);
-    returnSubscriptionFocusRef.current = false;
-    setModelPanelDraftKey(null);
-    modelPanelInitialRef.current = null;
-    returnModelFocusKeyRef.current = null;
-    setReasoningPanelDraftKey(null);
-    reasoningPanelInitialRef.current = null;
-  }, []);
   useEffect(() => {
     const draftKey = returnModelFocusKeyRef.current;
     if (isEditing && !modelPanelDraftKey && !reasoningPanelDraftKey && draftKey) {
@@ -708,6 +695,20 @@ const ModelSettingsPage: React.FC = () => {
     onSurfaceReset: handleDiscoverySurfaceReset,
     t,
   });
+
+  const resetEditorPanels = useCallback(() => {
+    setModelPickerOpen(false);
+    manualModelInputActiveRef.current = false;
+    setIsAddingCustomModel(false);
+    setManualModelInput('');
+    setManagingSubscriptionProvider(null);
+    returnSubscriptionFocusRef.current = false;
+    setModelPanelDraftKey(null);
+    modelPanelInitialRef.current = null;
+    returnModelFocusKeyRef.current = null;
+    setReasoningPanelDraftKey(null);
+    reasoningPanelInitialRef.current = null;
+  }, [setModelPickerOpen]);
 
   useEffect(() => {
     let disposed = false;

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowToolItem, Session } from '../types/flow-chat';
 import type { PeerHostCapabilities } from '@/infrastructure/peer-device/PeerConnectionManager';
 import { BuiltinToolCard } from './BuiltinToolCard';
+// Collect the real lazy card with the suite, outside the DOM render deadline.
+import './ChatInlineSparkPreview';
 import { getToolItemCardConfig } from './toolCardMetadata';
 
 const state = vi.hoisted(() => ({
@@ -23,6 +25,12 @@ vi.mock('../store/FlowChatStore', () => ({ flowChatStore: {
   getState: () => ({ sessions: state.sessions }),
   subscribe: () => () => {},
 } }));
+vi.mock('@/app/scenes/sparks/miniAppNavigationStore', () => ({
+  useMiniAppNavigation: () => ({ pinnedAppIds: [], setPinned: vi.fn() }),
+}));
+vi.mock('@/infrastructure/appearance', () => ({ useAppearance: () => ({ current: { mode: 'dark' } }) }));
+vi.mock('@/features/sparks-runtime/sparkRuntimeApi', () => ({ sparkRuntimeApi: {} }));
+vi.mock('@/infrastructure/api/service-api/SparkAPI', () => ({ sparkAPI: {} }));
 vi.mock('../services/sessionActivation', () => ({ openMainSession: vi.fn() }));
 vi.mock('../services/btwSessionPane', () => ({ openBtwSessionInAuxPane: vi.fn() }));
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: { openExternal: state.openExternal } }));

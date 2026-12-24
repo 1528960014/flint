@@ -193,6 +193,8 @@
           "title": "Built-in browser & element picker",
           "summary": "Preview local dev servers and web pages right beside your chat: click any DOM node with the Element Picker to send its exact selector and HTML into your prompt, or let the agent click, fill forms, scroll, and capture screenshots.",
           "items": {
+            "fingerprint-browser-profiles": "Install the fingerprint browser engine and manage isolated profiles",
+            "native-browser-cdp-control": "Control Chrome or Edge on this device with one click over CDP",
             "open-urls": "Open full URLs, local hostnames, or development-service ports inside Flint",
             "scene-and-panel": "Use the browser as a standalone scene or an auxiliary panel beside a session",
             "element-picker": "Start the element picker to highlight hovered elements and show tag, ID, and class details",
@@ -211,6 +213,7 @@
           "title": "Browser & Desktop Control",
           "summary": "Let agents connect to your everyday Chrome or Edge browser (reusing signed-in web sessions) or, with explicit authorization, share a specific App window or screen to inspect, click, type, and scroll—complete with a live preview card and instant stop.",
           "items": {
+            "browser-handoff": "Set the device and browser control mode and choose the default browser",
             "status": "Check Computer Use availability plus Accessibility and Screen Recording status",
             "request-permissions": "Request required operating-system permissions for desktop control",
             "system-settings": "Jump straight to the matching OS Privacy & Security settings pane",
@@ -292,6 +295,7 @@
           "title": "External import",
           "summary": "Discover existing configurations and histories from Claude Code, Codex, OpenCode, ZCode, and other AI tools—continue Codex or ZCode sessions safely on independent branches, and import supported Skills, MCP servers, and Hooks after conflict review.",
           "items": {
+            "config-backup-import": "Export and import Flint configuration backups",
             "source-discovery": "Discover Claude Code, Codex, OpenCode, ZCode, and other external AI sources and assets",
             "codex-session-import": "Discover, remove, and restore Codex source sessions, then continue in independent Flint branches",
             "zcode-session-import": "Discover, remove, and restore ZCode source sessions, then continue in independent Flint branches",

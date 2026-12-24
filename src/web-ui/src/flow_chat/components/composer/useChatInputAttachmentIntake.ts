@@ -14,7 +14,7 @@ import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { useLocalFileDrop } from '@/infrastructure/files/useLocalFileDrop';
 import { useWindowsFileDropPreview } from '@/infrastructure/files/useWindowsFileDropPreview';
 import { resolveBrowserDroppedFilePaths } from '@/infrastructure/files/resolveBrowserDroppedFilePaths';
-import { isNonLocalDispatchTarget } from '@/features/dispatch/types';
+import { resolveSessionDriverId } from '../../session-drivers/resolve';
 import type { ContextItem } from '@/shared/types/context';
 import type { FileDropPosition, FileDropPreview } from '@/shared/types/fileDropPreview';
 import type { Session } from '../../types/flow-chat';
@@ -203,8 +203,8 @@ export function useChatInputAttachmentIntake({
     desktopRuntime: isDesktopRuntime(),
     remoteWorkspace: !isLocalWorkspaceSession(effectiveTargetSession, contextWorkspace),
     peerDevice: isPeerDeviceModeActive(),
-    detachedDispatch: Boolean(effectiveTargetSession?.config.dispatchJobId)
-      || isNonLocalDispatchTarget(effectiveTargetSession?.config.dispatchTarget),
+    detachedDispatch: !!effectiveTargetSessionId
+      && resolveSessionDriverId(effectiveTargetSessionId, effectiveTargetSession) === 'dispatch',
   });
   const externalFileIntakeTargetKey = JSON.stringify([
     surfaceEpoch,

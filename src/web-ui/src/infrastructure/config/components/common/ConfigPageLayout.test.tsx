@@ -14,7 +14,7 @@ import {
   Select,
   Switch,
 } from '@openbitfun/ui';
-import React, { act } from 'react';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { ConfigPageHeader } from './ConfigPageHeader';
@@ -150,15 +150,21 @@ describe('ConfigPageLayout', () => {
       .toBe('Loading...');
   });
 
-  it('keeps the compact 680px settings geometry from the shared layout contract', () => {
+  it('keeps header and content on the same responsive 780px settings frame', () => {
     const tokens = readStyleFixture('config-page-layout.tokens.scss');
     const layout = readStyleFixture('ConfigPageLayout.scss');
     const header = readStyleFixture('ConfigPageHeader.scss');
 
-    expect(tokens).toContain('$config-page-content-max-width: 680px;');
-    expect(layout).toContain('--config-page-section-gap: 24px;');
-    expect(layout).toContain('--row-grid-cols: minmax(0, 1fr) minmax(0, 150px);');
-    expect(layout).toContain('gap: 40px;');
+    expect(tokens).toContain('$config-page-content-max-width: 780px;');
+    expect(header).toMatch(/\.openbitfun-config-page-header__inner\s*\{[^}]*@include configLayout\.content-frame;/);
+    expect(layout).toMatch(/\.openbitfun-config-page-content__inner\s*\{[^}]*@include configLayout\.content-frame;/);
+    expect(layout).toMatch(/\.openbitfun-config-page-layout\s*\{[^}]*--config-page-section-gap: 18px;/);
+    expect(layout).toMatch(
+      /@container config-panel \(max-width: 900px\)[\s\S]*?\.openbitfun-config-page-content\s*\{\s*--config-page-section-gap: 24px;/,
+    );
+    const rowRule = layout.match(/\.openbitfun-config-page-row\s*\{([^}]*)\}/)?.[1];
+    expect(rowRule).toContain('--row-grid-cols: minmax(0, 1fr) minmax(0, 180px);');
+    expect(rowRule).toContain('gap: 18px;');
     const sectionBodyRule = layout.match(/\.openbitfun-config-page-section__body\s*\{([\s\S]*?)\}/)?.[1];
     expect(sectionBodyRule?.trim()).toBe('min-width: 0;');
     expect(layout).not.toContain('--openbitfun-component-config-page-section-background');

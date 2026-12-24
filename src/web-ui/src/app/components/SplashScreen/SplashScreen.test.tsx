@@ -1,4 +1,4 @@
-import React, { act } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,7 @@ describe('SplashScreen', () => {
     dom.window.close();
   });
 
-  it('uses the locked full-color C4 vector mark without image elements', () => {
+  it('uses the full-color Flint app mark with its dial and spark, without image elements', () => {
     act(() => {
       root.render(
         <SplashScreen
@@ -43,9 +43,11 @@ describe('SplashScreen', () => {
     expect(logo?.tagName.toLowerCase()).toBe('svg');
     expect(logo?.getAttribute('aria-hidden')).toBe('true');
     expect(container.querySelectorAll('img')).toHaveLength(0);
-    expect(logo?.querySelectorAll('linearGradient')).toHaveLength(4);
-    expect(logo?.innerHTML).toContain('#FFFDF9');
-    expect(logo?.innerHTML).toContain('#FB923C');
+    expect(logo?.getAttribute('data-flint-brand-variant')).toBe('app');
+    expect(logo?.querySelectorAll('linearGradient')).toHaveLength(5);
+    expect(logo?.querySelectorAll('radialGradient')).toHaveLength(1);
+    expect(logo?.querySelector('[id^="flint-dial-"] stop')?.getAttribute('stop-color')).toBe('#272A30');
+    expect(logo?.querySelector('[id^="flint-spark-"] stop[offset="42%"]')?.getAttribute('stop-color')).toBe('#FF8A1F');
   });
 
   it('reveals the subtle startup hint only after the delay', () => {

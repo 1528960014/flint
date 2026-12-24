@@ -227,9 +227,7 @@ const AgentSpawnCard: React.FC<ToolCardProps> = ({
     readSnapshot,
     readSnapshot,
   );
-  const activeInspectorSessionId = typeof useActiveInspectorSubagentSessionId === 'function'
-    ? useActiveInspectorSubagentSessionId()
-    : null;
+  const activeInspectorSessionId = useActiveInspectorSubagentSessionId();
 
   const spawnResult = readToolRecord(toolItem.toolResult?.result);
   const bgTaskId = toolString(spawnResult.bg_task_id ?? spawnResult.task_id)

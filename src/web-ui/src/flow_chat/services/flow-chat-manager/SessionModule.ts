@@ -31,7 +31,7 @@ import { WorkspaceKind, type WorkspaceInfo } from '@/shared/types';
 import {
   isLocalWorkspaceUnavailable,
   UnavailableWorkspaceError,
-} from '@/app/components/NavPanel/sections/workspaces/workspaceAvailability';
+} from '@/shared/utils/workspaceAvailability';
 import type {
   FlowChatContext,
   SessionConfig,

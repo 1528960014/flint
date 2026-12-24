@@ -83,3 +83,15 @@ export function isEphemeralMainSessionActivation(
 export function resetMainSessionActivationIntentsForTest(): void {
   pendingIntentsBySurface.clear();
 }
+
+// The shell owns tabs; FlowChat can request promotion without importing its store.
+const promotionListeners = new Set<(sessionId: string) => void>();
+
+export function onSessionTabPromotion(listener: (sessionId: string) => void): () => void {
+  promotionListeners.add(listener);
+  return () => { promotionListeners.delete(listener); };
+}
+
+export function requestSessionTabPromotion(sessionId: string): void {
+  for (const listener of promotionListeners) listener(sessionId);
+}
