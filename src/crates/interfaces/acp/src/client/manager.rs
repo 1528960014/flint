@@ -59,7 +59,7 @@ use super::builtin_clients::{
 };
 use super::config::{
     AcpClientConfig, AcpClientConfigFile, AcpClientInfo, AcpClientPermissionMode,
-    AcpClientRequirementProbe, AcpClientStatus, AcpRequirementProbeItem,
+    AcpClientRequirementProbe, AcpClientStatus, AcpClientUpdateStatus, AcpRequirementProbeItem,
     RemoteAcpClientRequirementSnapshot,
 };
 use super::dsh_profile::{ensure_bundled_profile, ensure_bundled_profile_remote};
@@ -72,8 +72,9 @@ use super::remote_shell::{remote_user_shell_command, render_remote_env_assignmen
 use super::requirements::{
     acp_requirement_spec, apply_command_environment, install_npm_cli_package,
     install_remote_npm_cli_package, predownload_npm_adapter, probe_configured_executable,
-    probe_npm_adapter, probe_remote_executable, probe_remote_npx_adapter,
-    resolve_configured_command,
+    probe_npm_adapter, probe_npm_global_prefix, probe_remote_executable,
+    probe_remote_npx_adapter, resolve_configured_command, update_npm_cli_package_with_timeout,
+    CLI_UPDATE_TIMEOUT,
 };
 use super::session_options::{
     model_config_id, session_options_from_state, AcpAvailableCommand, AcpSessionContextUsage,
@@ -88,6 +89,11 @@ use super::stream::{
 };
 use super::tool::AcpAgentTool;
 use super::transport::{handle_transport_closed, AcpTransport};
+use super::updates::{
+    can_auto_update_installed_cli, check_local_builtin_updates_at_generation,
+    check_single_builtin_update, extract_semver_from_version_output,
+    guard_client_update_eligibility, verify_post_update_version, UpdateCache,
+};
 
 const CONFIG_PATH: &str = "acp_clients";
 const CLIENT_STARTUP_TIMEOUT_SECS: u64 = 60;
@@ -283,6 +289,20 @@ pub struct AcpClientService {
     freehand_sessions_root: PathBuf,
     idle_reap_gate: Mutex<()>,
     idle_reaper_shutdown: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+    update_cache: UpdateCache,
+    cli_lifecycle_locks: DashMap<String, Arc<Mutex<()>>>,
+    updating_clients: DashMap<String, ()>,
+}
+
+struct UpdatingClientGuard<'a> {
+    map: &'a DashMap<String, ()>,
+    key: String,
+}
+
+impl Drop for UpdatingClientGuard<'_> {
+    fn drop(&mut self) {
+        self.map.remove(&self.key);
+    }
 }
 
 impl Drop for AcpClientService {
@@ -702,6 +722,9 @@ impl AcpClientService {
                 .join("sessions"),
             idle_reap_gate: Mutex::new(()),
             idle_reaper_shutdown: std::sync::Mutex::new(None),
+            update_cache: UpdateCache::new(),
+            cli_lifecycle_locks: DashMap::new(),
+            updating_clients: DashMap::new(),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
@@ -1938,6 +1961,34 @@ impl AcpClientService {
         let remote_connection_id = remote_connection_id
             .map(str::trim)
             .filter(|value| !value.is_empty());
+
+        let _updating_guard = if remote_connection_id.is_none() {
+            let key = self.cli_lifecycle_key(client_id);
+            match self.updating_clients.entry(key.clone()) {
+                dashmap::mapref::entry::Entry::Occupied(_) => {
+                    return Err(OpenBitFunError::validation(format!(
+                        "ACP client '{}' update_in_progress: cannot install while an update or install is already running",
+                        client_id
+                    )));
+                }
+                dashmap::mapref::entry::Entry::Vacant(slot) => {
+                    slot.insert(());
+                }
+            }
+            Some(UpdatingClientGuard {
+                map: &self.updating_clients,
+                key,
+            })
+        } else {
+            None
+        };
+
+        let _cli_guard = if remote_connection_id.is_none() {
+            Some(self.cli_lifecycle_lock(client_id).lock_owned().await)
+        } else {
+            None
+        };
+
         let config_file = self.load_config_file().await?;
         let config = resolve_config_for_client(&config_file, client_id, remote_connection_id);
         let spec = acp_requirement_spec(client_id, config.as_ref());
@@ -1948,7 +1999,45 @@ impl AcpClientService {
             ))
         })?;
 
-        if let Some(remote_connection_id) = remote_connection_id {
+        if remote_connection_id.is_none() {
+            // Re-check active sessions / Starting window inside the per-CLI mutex
+            // so `install_client_cli` can never bypass the idle upgrade guard.
+            let active_activity = self.active_session_count_for_client(client_id).await;
+            if active_activity > 0 {
+                return Err(OpenBitFunError::validation(format!(
+                    "ACP client '{}' currently has {} active session(s); wait until idle before installing",
+                    client_id, active_activity
+                )));
+            }
+            if let Some(preset) = builtin_acp_client_preset(client_id) {
+                let probe = probe_configured_executable(
+                    spec.tool_command,
+                    config.as_ref().map(|cfg| &cfg.env),
+                    false,
+                )
+                .await;
+                if probe.installed {
+                    let npm_prefix = probe_npm_global_prefix().await;
+                    let exe_path = probe.path.as_deref().map(Path::new);
+                    if !can_auto_update_installed_cli(
+                        preset,
+                        config.as_ref(),
+                        exe_path,
+                        npm_prefix.as_deref(),
+                    ) {
+                        let hint = preset
+                            .update_command_hint
+                            .unwrap_or("your package manager");
+                        return Err(OpenBitFunError::config(format!(
+                            "ACP client '{}' is already installed outside the global npm prefix; please manage it manually ({})",
+                            client_id, hint
+                        )));
+                    }
+                }
+            }
+        }
+
+        let result = if let Some(remote_connection_id) = remote_connection_id {
             let remote_manager = get_remote_workspace_manager().ok_or_else(|| {
                 OpenBitFunError::service("Remote workspace manager is not initialized".to_string())
             })?;
@@ -1958,7 +2047,244 @@ impl AcpClientService {
             install_remote_npm_cli_package(&ssh_manager, remote_connection_id, package).await
         } else {
             install_npm_cli_package(package).await
+        };
+        if result.is_ok() && remote_connection_id.is_none() {
+            self.update_cache.invalidate().await;
         }
+        result
+    }
+
+    fn cli_lifecycle_key(&self, client_id: &str) -> String {
+        builtin_acp_client_preset(client_id)
+            .map(|preset| preset.id)
+            .unwrap_or(client_id)
+            .to_string()
+    }
+
+    fn cli_lifecycle_lock(&self, client_id: &str) -> Arc<Mutex<()>> {
+        let key = self.cli_lifecycle_key(client_id);
+        self.cli_lifecycle_locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Returns the number of live sessions or in-progress startup connections
+    /// currently attached to local `client_id`.
+    pub async fn active_session_count_for_client(&self, client_id: &str) -> usize {
+        let connections = self
+            .clients
+            .iter()
+            .filter(|entry| {
+                entry.value().client_id == client_id && entry.value().remote_connection_id.is_none()
+            })
+            .map(|entry| entry.value().clone())
+            .collect::<Vec<_>>();
+        let mut count = 0usize;
+        for connection in connections {
+            let sessions = connection.sessions.len();
+            if sessions > 0 {
+                count += sessions;
+            } else if *connection.status.read().await == AcpClientStatus::Starting {
+                // Treat a connection in the Starting window (before first session insert)
+                // as active so upgrades never race an emerging session.
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Checks npm registry for newer versions of locally installed built-in ACP CLIs.
+    /// Results are cached in memory for 12 hours unless `force` is `true`.
+    /// Captures the cache generation BEFORE loading config or probing local binaries
+    /// so an intervening upgrade or config edit cannot be overwritten by stale data.
+    pub async fn check_client_updates(
+        self: &Arc<Self>,
+        force: bool,
+    ) -> OpenBitFunResult<Vec<AcpClientUpdateStatus>> {
+        let generation = if force {
+            self.update_cache.bump_generation()
+        } else {
+            self.update_cache.current_generation()
+        };
+        let configs = self.load_configs().await?;
+        Ok(
+            check_local_builtin_updates_at_generation(&self.update_cache, &configs, generation, force)
+                .await,
+        )
+    }
+
+    fn remaining_update_budget(
+        deadline: tokio::time::Instant,
+        client_id: &str,
+    ) -> OpenBitFunResult<Duration> {
+        deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                OpenBitFunError::Timeout(format!(
+                    "Timed out updating ACP client '{}' after {}s",
+                    client_id,
+                    CLI_UPDATE_TIMEOUT.as_secs()
+                ))
+            })
+    }
+
+    /// Upgrades a whitelisted npm-managed built-in ACP CLI in place under a
+    /// per-CLI exclusive async mutex, failing fast on concurrent duplicate
+    /// updates, enforcing a unified <=180s deadline across all phases, and
+    /// re-probing only the upgraded target CLI.
+    pub async fn update_client_cli(
+        self: &Arc<Self>,
+        client_id: &str,
+    ) -> OpenBitFunResult<AcpClientUpdateStatus> {
+        // Fail fast if another update for the same CLI is already in flight
+        // instead of queuing behind the mutex and exhausting the RPC timeout.
+        let key = self.cli_lifecycle_key(client_id);
+        match self.updating_clients.entry(key.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => {
+                return Err(OpenBitFunError::validation(format!(
+                    "ACP client '{}' update_in_progress: another update is already running",
+                    client_id
+                )));
+            }
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(());
+            }
+        }
+        let _updating_guard = UpdatingClientGuard {
+            map: &self.updating_clients,
+            key,
+        };
+
+        let deadline = tokio::time::Instant::now() + CLI_UPDATE_TIMEOUT;
+
+        let lock_budget = Self::remaining_update_budget(deadline, client_id)?;
+        let _cli_guard = tokio::time::timeout(
+            lock_budget,
+            self.cli_lifecycle_lock(client_id).lock_owned(),
+        )
+        .await
+        .map_err(|_| {
+            OpenBitFunError::Timeout(format!(
+                "Timed out waiting to acquire lifecycle lock for ACP client '{}'",
+                client_id
+            ))
+        })?;
+
+        let active_activity = self.active_session_count_for_client(client_id).await;
+        let preset = guard_client_update_eligibility(client_id, active_activity)?;
+        let package = preset.update_package.ok_or_else(|| {
+            OpenBitFunError::config(format!(
+                "ACP client '{}' does not define an automatic update package",
+                client_id
+            ))
+        })?;
+
+        let pre_cfg_budget = Self::remaining_update_budget(deadline, client_id)?;
+        let configs = tokio::time::timeout(pre_cfg_budget, self.load_configs())
+            .await
+            .map_err(|_| {
+                OpenBitFunError::Timeout(format!(
+                    "Timed out loading ACP configs before updating client '{}'",
+                    client_id
+                ))
+            })??;
+        let client_config = configs.get(client_id);
+        let tool_command = if preset.adapter_package.is_none() {
+            client_config
+                .map(|cfg| cfg.command.as_str())
+                .unwrap_or(preset.tool_command)
+        } else {
+            preset.tool_command
+        };
+
+        let probe_budget = Self::remaining_update_budget(deadline, client_id)?;
+        let (pre_probe, npm_prefix) = tokio::time::timeout(probe_budget, async {
+            tokio::join!(
+                probe_configured_executable(
+                    tool_command,
+                    client_config.map(|cfg| &cfg.env),
+                    false
+                ),
+                probe_npm_global_prefix()
+            )
+        })
+        .await
+        .map_err(|_| {
+            OpenBitFunError::Timeout(format!(
+                "Timed out probing ACP client '{}' before update",
+                client_id
+            ))
+        })?;
+
+        if !pre_probe.installed {
+            return Err(OpenBitFunError::config(format!(
+                "ACP client '{}' CLI '{}' is not installed locally",
+                client_id, tool_command
+            )));
+        }
+        let pre_exe = pre_probe.path.as_deref().map(Path::new);
+        if !can_auto_update_installed_cli(preset, client_config, pre_exe, npm_prefix.as_deref()) {
+            let hint = preset
+                .update_command_hint
+                .unwrap_or("your package manager");
+            return Err(OpenBitFunError::config(format!(
+                "ACP client '{}' executable is not managed by the global npm prefix; please upgrade manually ({})",
+                client_id, hint
+            )));
+        }
+        let previous_version = pre_probe
+            .version
+            .as_deref()
+            .and_then(extract_semver_from_version_output);
+
+        // Stop any idle local connections for this CLI while holding the mutex so
+        // Windows binaries are not locked during npm install and future sessions
+        // start cleanly on the upgraded CLI.
+        let idle_connections = self
+            .clients
+            .iter()
+            .filter(|entry| {
+                entry.value().client_id == client_id && entry.value().remote_connection_id.is_none()
+            })
+            .map(|entry| entry.value().clone())
+            .collect::<Vec<_>>();
+        let stop_budget = Self::remaining_update_budget(deadline, client_id)?;
+        tokio::time::timeout(stop_budget, async {
+            for conn in idle_connections {
+                self.stop_connection_instance(&conn, RetireReason::Shutdown)
+                    .await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            OpenBitFunError::Timeout(format!(
+                "Timed out stopping idle connections for ACP client '{}'",
+                client_id
+            ))
+        })?;
+
+        let install_budget = Self::remaining_update_budget(deadline, client_id)?;
+        update_npm_cli_package_with_timeout(&format!("{package}@latest"), install_budget).await?;
+        self.update_cache.invalidate().await;
+
+        let post_cfg_budget = Self::remaining_update_budget(deadline, client_id)?;
+        let fresh_configs = tokio::time::timeout(post_cfg_budget, self.load_configs())
+            .await
+            .map_err(|_| {
+                OpenBitFunError::Timeout(format!(
+                    "Timed out reloading ACP configs after updating client '{}'",
+                    client_id
+                ))
+            })??;
+        let verify_budget = Self::remaining_update_budget(deadline, client_id)?;
+        let mut status =
+            check_single_builtin_update(&fresh_configs, client_id, verify_budget).await?;
+        let verification =
+            verify_post_update_version(client_id, previous_version.as_deref(), &status)?;
+        status.verification = Some(verification);
+        Ok(status)
     }
 
     pub async fn start_client_for_session(
@@ -2020,6 +2346,11 @@ impl AcpClientService {
     ) -> OpenBitFunResult<()> {
         let started_at = Instant::now();
         let (connection, remote_connection_id, auth_account) = loop {
+            let _cli_claim_guard = if remote_connection_id.is_none() {
+                Some(self.cli_lifecycle_lock(client_id).lock_owned().await)
+            } else {
+                None
+            };
             if let Some(existing) = self.clients.get(connection_id).map(|entry| entry.clone()) {
                 let status = *existing.status.read().await;
                 match status {
@@ -2028,6 +2359,7 @@ impl AcpClientService {
                         return Ok(());
                     }
                     AcpClientStatus::Starting => {
+                        drop(_cli_claim_guard);
                         return wait_for_client_connection(existing, connection_id).await;
                     }
                     AcpClientStatus::Configured
@@ -2065,6 +2397,7 @@ impl AcpClientService {
 
             match claim_client_start(&self.clients, connection_id, candidate) {
                 ClientStartClaim::Owned(connection) => {
+                    // `_cli_claim_guard` drops here after `Starting` is published in `self.clients`.
                     break (connection, remote_connection_id, auth_account);
                 }
                 ClientStartClaim::Existing(existing) => {
@@ -2075,6 +2408,7 @@ impl AcpClientService {
                             return Ok(());
                         }
                         AcpClientStatus::Starting => {
+                            drop(_cli_claim_guard);
                             return wait_for_client_connection(existing, connection_id).await;
                         }
                         AcpClientStatus::Configured
@@ -2397,8 +2731,11 @@ impl AcpClientService {
                 return false;
             }
         };
+        // Mark detached unconditionally on every committed stop (including
+        // RetireReason::Shutdown during CLI upgrades) so concurrent session
+        // admission always rejects a retiring connection and resolves a fresh one.
+        client.detached_after_stop.store(true, Ordering::Release);
         if idle.is_some() {
-            client.detached_after_stop.store(true, Ordering::Release);
             let (model, thought) = snapshot_live_session_model_and_thought(client);
             self.update_session_launch_preferences(session_id.unwrap(), model, thought);
         }
@@ -2721,6 +3058,7 @@ impl AcpClientService {
             .set_config(CONFIG_PATH, canonical_value)
             .await?;
         self.remote_capability_store.clear().await?;
+        self.update_cache.invalidate().await;
         self.initialize_all().await
     }
 
@@ -4072,25 +4410,54 @@ impl AcpClientService {
         remote_connection_id: Option<&str>,
         openbitfun_session_id: &str,
     ) -> OpenBitFunResult<ResolvedClientSession> {
-        let (client, cwd, session_key) = self
-            .resolve_client_session(
-                client_id,
-                workspace_path,
-                remote_connection_id,
-                openbitfun_session_id,
-            )
-            .await?;
-        let session = client
-            .sessions
-            .entry(session_key.clone())
-            .or_insert_with(AcpSessionHandle::new)
-            .clone();
-        Ok(ResolvedClientSession {
-            client,
-            cwd,
-            session_key,
-            session,
-        })
+        for attempt in 0..2 {
+            let (client, cwd, session_key) = self
+                .resolve_client_session(
+                    client_id,
+                    workspace_path.clone(),
+                    remote_connection_id,
+                    openbitfun_session_id,
+                )
+                .await?;
+            let _cli_guard = if remote_connection_id.is_none() {
+                Some(self.cli_lifecycle_lock(client_id).lock_owned().await)
+            } else {
+                None
+            };
+            let detached = client.detached_after_stop.load(Ordering::Acquire);
+            let still_registered = self
+                .clients
+                .get(&client.id)
+                .is_some_and(|entry| Arc::ptr_eq(entry.value(), &client));
+            let is_running = *client.status.read().await == AcpClientStatus::Running;
+            if detached || !still_registered || !is_running {
+                if attempt == 0 {
+                    // An intervening idle CLI upgrade or shutdown retired this
+                    // connection before we registered our session; retry once to
+                    // start cleanly on the upgraded connection.
+                    continue;
+                }
+                return Err(OpenBitFunError::service(format!(
+                    "ACP client '{}' connection was retired during session admission",
+                    client_id
+                )));
+            }
+            let session = client
+                .sessions
+                .entry(session_key.clone())
+                .or_insert_with(AcpSessionHandle::new)
+                .clone();
+            return Ok(ResolvedClientSession {
+                client,
+                cwd,
+                session_key,
+                session,
+            });
+        }
+        Err(OpenBitFunError::service(format!(
+            "ACP client '{}' connection was retired during session admission",
+            client_id
+        )))
     }
 
     // A prompt or metadata request can already be waiting behind the turn
@@ -7818,5 +8185,110 @@ This was the earlier failure."
         );
         result.unwrap();
         assert_eq!(chunks, vec!["stream-delivered-ok".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn cli_lifecycle_mutex_blocks_upgrade_during_starting_window_and_serializes_access() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path_manager = Arc::new(PathManager::with_user_root_for_tests(
+            dir.path().to_path_buf(),
+        ));
+        let config_service = Arc::new(
+            ConfigService::with_settings(
+                openbitfun_core::service::config::ConfigManagerSettings {
+                    path_manager: Some(path_manager.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let service = AcpClientService::new(config_service, path_manager).unwrap();
+
+        // 1. A connection in `Starting` state with zero entries in `sessions` must still count
+        //    as active activity and block `update_client_cli` (closing the Starting-window race).
+        let conn_id = session_client_connection_id("codex", "sess-starting");
+        let starting_conn = Arc::new(AcpClientConnection::new(
+            conn_id.clone(),
+            "codex".to_string(),
+            default_config_for_builtin_client("codex").unwrap(),
+            None,
+        ));
+        *starting_conn.status.write().await = AcpClientStatus::Starting;
+        assert!(starting_conn.sessions.is_empty());
+        service.clients.insert(conn_id.clone(), starting_conn);
+
+        assert_eq!(service.active_session_count_for_client("codex").await, 1);
+        let err = service
+            .update_client_cli("codex")
+            .await
+            .expect_err("upgrade must be rejected while connection is Starting");
+        assert!(err.to_string().contains("active session"));
+
+        // 2. Holding the per-CLI lifecycle lock must serialize concurrent callers on the same CLI
+        //    without blocking an independent CLI.
+        let codex_lock = service.cli_lifecycle_lock("codex");
+        let guard = codex_lock.clone().lock_owned().await;
+        assert!(
+            service.cli_lifecycle_lock("codex").try_lock().is_err(),
+            "same CLI lock must be mutually exclusive"
+        );
+        assert!(
+            service.cli_lifecycle_lock("opencode").try_lock().is_ok(),
+            "independent CLI lock must not be blocked"
+        );
+        drop(guard);
+        assert!(service.cli_lifecycle_lock("codex").try_lock().is_ok());
+
+        // 3. `install_client_cli` must also reject when the CLI is in Starting/active state.
+        let install_err = service
+            .install_client_cli("codex", None)
+            .await
+            .expect_err("install_client_cli must reject while connection is Starting");
+        assert!(install_err.to_string().contains("active session"));
+
+        // 4. Stopping a connection with `RetireReason::Shutdown` (as done during CLI upgrade)
+        //    must unconditionally set `detached_after_stop` and remove it from `clients`.
+        let running_conn_id = session_client_connection_id("codex", "sess-shutdown-detach");
+        let running_conn = Arc::new(AcpClientConnection::new(
+            running_conn_id.clone(),
+            "codex".to_string(),
+            default_config_for_builtin_client("codex").unwrap(),
+            None,
+        ));
+        *running_conn.status.write().await = AcpClientStatus::Running;
+        service
+            .clients
+            .insert(running_conn_id.clone(), Arc::clone(&running_conn));
+        assert!(!running_conn.detached_after_stop.load(Ordering::Acquire));
+        assert!(
+            service
+                .stop_connection_instance(&running_conn, RetireReason::Shutdown)
+                .await
+        );
+        assert!(
+            running_conn.detached_after_stop.load(Ordering::Acquire),
+            "Shutdown stop must mark connection detached even without idle metadata"
+        );
+        assert!(
+            service.clients.get(&running_conn_id).is_none(),
+            "Shutdown stop must unregister connection from registry"
+        );
+
+        // 5. Concurrent duplicate `update_client_cli` AND `install_client_cli` on the
+        //    same CLI must fail fast with `update_in_progress` instead of queuing behind the mutex.
+        let key = service.cli_lifecycle_key("codex");
+        service.updating_clients.insert(key.clone(), ());
+        let dup_err = service
+            .update_client_cli("codex")
+            .await
+            .expect_err("duplicate concurrent update must fail fast");
+        assert!(dup_err.to_string().contains("update_in_progress"));
+        let install_conflict_err = service
+            .install_client_cli("codex", None)
+            .await
+            .expect_err("install_client_cli must fail fast while update is in progress");
+        assert!(install_conflict_err.to_string().contains("update_in_progress"));
+        service.updating_clients.remove(&key);
     }
 }

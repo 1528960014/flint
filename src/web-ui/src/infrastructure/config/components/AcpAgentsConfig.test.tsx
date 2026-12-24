@@ -19,10 +19,13 @@ const probeClientRequirementsMock = vi.hoisted(() => vi.fn());
 const saveJsonConfigMock = vi.hoisted(() => vi.fn());
 const installClientCliMock = vi.hoisted(() => vi.fn());
 const predownloadClientAdapterMock = vi.hoisted(() => vi.fn());
+const checkClientUpdatesMock = vi.hoisted(() => vi.fn());
+const updateClientMock = vi.hoisted(() => vi.fn());
 const listSavedConnectionsMock = vi.hoisted(() => vi.fn());
 const notifyErrorMock = vi.hoisted(() => vi.fn());
 const notifyInfoMock = vi.hoisted(() => vi.fn());
 const notifySuccessMock = vi.hoisted(() => vi.fn());
+const notifyWarningMock = vi.hoisted(() => vi.fn());
 const translate = (_key: string, options?: Record<string, unknown> & { defaultValue?: string }) => (
   options?.defaultValue ?? _key
 );
@@ -197,6 +200,8 @@ vi.mock('../../api/service-api/ACPClientAPI', () => ({
     probeClientRequirements: probeClientRequirementsMock,
     installClientCli: installClientCliMock,
     predownloadClientAdapter: predownloadClientAdapterMock,
+    checkClientUpdates: checkClientUpdatesMock,
+    updateClient: updateClientMock,
     saveJsonConfig: saveJsonConfigMock,
   },
 }));
@@ -218,6 +223,7 @@ vi.mock('@/shared/notification-system', () => ({
     error: notifyErrorMock,
     info: notifyInfoMock,
     success: notifySuccessMock,
+    warning: notifyWarningMock,
   }),
 }));
 
@@ -291,6 +297,8 @@ describe('AcpAgentsConfig', () => {
     });
     installClientCliMock.mockResolvedValue(undefined);
     predownloadClientAdapterMock.mockResolvedValue(undefined);
+    checkClientUpdatesMock.mockReset().mockResolvedValue([]);
+    updateClientMock.mockReset();
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -1049,5 +1057,360 @@ describe('AcpAgentsConfig', () => {
 
     expect(container.textContent).toContain('registry.enabled');
     expect(container.textContent).not.toContain('registry.cliMissing');
+  });
+
+  it('shows update badge, triggers idle auto-update, handles busy refusal, and copies self-managed command', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    loadJsonConfigMock.mockResolvedValue(JSON.stringify({
+      acpClients: {
+        codex: { name: 'Codex', command: 'npx', args: [], enabled: true, permissionMode: 'ask' },
+        omp: { name: 'Oh My Pi', command: 'omp', args: ['acp'], enabled: true, permissionMode: 'ask' },
+      },
+    }));
+    getClientsMock.mockResolvedValue([]);
+    probeClientRequirementsMock.mockResolvedValue([
+      { id: 'codex', tool: { name: 'codex', installed: true, version: '1.0.0' }, runnable: true, notes: [] },
+      { id: 'omp', tool: { name: 'omp', installed: true, version: '0.5.0' }, runnable: true, notes: [] },
+    ]);
+    checkClientUpdatesMock.mockResolvedValue([
+      {
+        id: 'codex',
+        toolCommand: 'codex',
+        installedVersion: '1.0.0',
+        latestVersion: '1.3.0',
+        updateAvailable: true,
+        canAutoUpdate: true,
+        updateCommand: 'npm install -g @openai/codex@latest',
+        checkedAt: 1000,
+      },
+      {
+        id: 'omp',
+        toolCommand: 'omp',
+        installedVersion: '0.5.0',
+        latestVersion: '0.6.0',
+        updateAvailable: true,
+        canAutoUpdate: false,
+        updateCommand: 'bun install -g @oh-my-pi/pi-coding-agent',
+        checkedAt: 1000,
+      },
+    ]);
+
+    await act(async () => {
+      root.render(<AcpAgentsConfig />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(checkClientUpdatesMock).toHaveBeenCalledWith({ force: undefined });
+    expect(container.textContent).toContain('updates.available');
+    expect(container.textContent).toContain('bun install -g @oh-my-pi/pi-coding-agent');
+
+    // Copy self-managed upgrade command.
+    const copyButton = container.querySelector<HTMLButtonElement>('button[aria-label="updates.copyCommand"]');
+    expect(copyButton).not.toBeNull();
+    await act(async () => {
+      copyButton!.click();
+      await Promise.resolve();
+    });
+    expect(writeTextMock).toHaveBeenCalledWith('bun install -g @oh-my-pi/pi-coding-agent');
+    expect(notifySuccessMock).toHaveBeenCalledWith('updates.commandCopied');
+
+    // Busy refusal reports informative notice.
+    updateClientMock.mockRejectedValueOnce(
+      new Error("ACP client 'codex' currently has 1 active session(s); wait until idle before updating"),
+    );
+    const updateButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'updates.action');
+    expect(updateButton).toBeTruthy();
+    await act(async () => {
+      updateButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(updateClientMock).toHaveBeenCalledWith('codex');
+    expect(notifyInfoMock).toHaveBeenCalledWith('updates.busySessions', { title: 'updates.failedTitle' });
+
+    // Successful upgrade updates status and re-probes.
+    updateClientMock.mockResolvedValueOnce({
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.3.0',
+      latestVersion: '1.3.0',
+      updateAvailable: false,
+      canAutoUpdate: true,
+      checkedAt: 2000,
+      verification: 'confirmed_latest',
+    });
+    await act(async () => {
+      updateButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(notifySuccessMock).toHaveBeenCalledWith('updates.successWithVersion');
+
+    // Top refresh button forces update check refresh.
+    const refreshButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('actions.refresh'));
+    expect(refreshButton).toBeTruthy();
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(checkClientUpdatesMock).toHaveBeenCalledWith({ force: true });
+  });
+
+  it('discards stale in-flight update check when upgrade completes and checks updates when switching from ssh to local', async () => {
+    let resolveStaleCheck!: (value: unknown) => void;
+    const staleCheckPromise = new Promise(resolve => { resolveStaleCheck = resolve; });
+
+    loadJsonConfigMock.mockResolvedValue(JSON.stringify({
+      acpClients: {
+        codex: { name: 'Codex', command: 'npx', args: [], enabled: true, permissionMode: 'ask' },
+      },
+    }));
+    getClientsMock.mockResolvedValue([]);
+    probeClientRequirementsMock.mockResolvedValue([
+      { id: 'codex', tool: { name: 'codex', installed: true, version: '1.0.0' }, runnable: true, notes: [] },
+    ]);
+    checkClientUpdatesMock
+      .mockResolvedValueOnce([{
+        id: 'codex',
+        toolCommand: 'codex',
+        installedVersion: '1.0.0',
+        latestVersion: '1.4.0',
+        updateAvailable: true,
+        canAutoUpdate: true,
+        checkedAt: 1000,
+      }])
+      .mockReturnValueOnce(staleCheckPromise);
+    updateClientMock.mockResolvedValueOnce({
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.4.0',
+      latestVersion: '1.4.0',
+      updateAvailable: false,
+      canAutoUpdate: true,
+      checkedAt: 2000,
+      verification: 'confirmed_latest',
+    });
+
+    await act(async () => { root.render(<AcpAgentsConfig />); });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger a refresh whose check stays in flight while user clicks Update.
+    const refreshButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('actions.refresh'))!;
+    await act(async () => { refreshButton.click(); await Promise.resolve(); });
+
+    const updateButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'updates.action')!;
+    await act(async () => {
+      updateButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('updates.available');
+
+    // Now resolve the stale older check: it must NOT bring back the stale badge.
+    await act(async () => {
+      resolveStaleCheck([{
+        id: 'codex',
+        toolCommand: 'codex',
+        installedVersion: '1.0.0',
+        latestVersion: '1.4.0',
+        updateAvailable: true,
+        canAutoUpdate: true,
+        checkedAt: 1500,
+      }]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('updates.available');
+
+    // Starting on SSH view and switching to Local triggers initial update check.
+    checkClientUpdatesMock.mockClear().mockResolvedValueOnce([]);
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    await act(async () => {
+      root.render(<AcpAgentsConfigPage viewId="ssh" navigationRequestId={0} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(checkClientUpdatesMock).not.toHaveBeenCalled();
+    await openView(container, 'views.local');
+    expect(checkClientUpdatesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports error instead of fake success when update returns registry error without version advance', async () => {
+    loadJsonConfigMock.mockResolvedValue(JSON.stringify({
+      acpClients: {
+        codex: { name: 'Codex', command: 'npx', args: [], enabled: true, permissionMode: 'ask' },
+      },
+    }));
+    getClientsMock.mockResolvedValue([]);
+    probeClientRequirementsMock.mockResolvedValue([
+      { id: 'codex', tool: { name: 'codex', installed: true, version: '1.0.0' }, runnable: true, notes: [] },
+    ]);
+    checkClientUpdatesMock.mockResolvedValueOnce([{
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.0.0',
+      latestVersion: '1.5.0',
+      updateAvailable: true,
+      canAutoUpdate: true,
+      checkedAt: 1000,
+    }]);
+    updateClientMock.mockResolvedValueOnce({
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.0.0',
+      latestVersion: undefined,
+      updateAvailable: false,
+      canAutoUpdate: true,
+      checkedAt: 2000,
+      error: 'Registry request failed: timed out',
+    });
+
+    await act(async () => { root.render(<AcpAgentsConfig />); });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const updateButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'updates.action')!;
+    expect(updateButton).toBeTruthy();
+
+    await act(async () => {
+      updateButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(notifyErrorMock).toHaveBeenCalledWith(
+      'Registry request failed: timed out',
+      { title: 'updates.failedTitle' },
+    );
+    expect(notifySuccessMock).not.toHaveBeenCalledWith('updates.successWithVersion');
+    expect(notifySuccessMock).not.toHaveBeenCalledWith('updates.success');
+    expect(notifyWarningMock).not.toHaveBeenCalled();
+  });
+
+  it('surfaces warning toast for advanced_unverified_registry and rejects unverified error even if version string differs', async () => {
+    loadJsonConfigMock.mockResolvedValue(JSON.stringify({
+      acpClients: {
+        codex: { name: 'Codex', command: 'npx', args: [], enabled: true, permissionMode: 'ask' },
+      },
+    }));
+    getClientsMock.mockResolvedValue([]);
+    probeClientRequirementsMock.mockResolvedValue([
+      { id: 'codex', tool: { name: 'codex', installed: true, version: '1.0.0' }, runnable: true, notes: [] },
+    ]);
+    checkClientUpdatesMock.mockResolvedValueOnce([{
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.0.0',
+      latestVersion: '1.5.0',
+      updateAvailable: true,
+      canAutoUpdate: true,
+      checkedAt: 1000,
+    }]);
+    // 1. Host confirms local binary advanced while registry verification failed -> warning toast.
+    updateClientMock.mockResolvedValueOnce({
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.5.0',
+      latestVersion: undefined,
+      updateAvailable: false,
+      canAutoUpdate: true,
+      checkedAt: 2000,
+      error: 'Registry request failed: offline',
+      verification: 'advanced_unverified_registry',
+    });
+
+    await act(async () => { root.render(<AcpAgentsConfig />); });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const updateButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'updates.action')!;
+    expect(updateButton).toBeTruthy();
+
+    await act(async () => {
+      updateButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(notifyWarningMock).toHaveBeenCalledWith(
+      'updates.advancedUnverifiedRegistry',
+      { title: 'updates.warningTitle' },
+    );
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+    expect(notifyErrorMock).not.toHaveBeenCalled();
+
+    // 2. If host returns an error without `verification`, even when installedVersion string
+    //    differs from previousVersion (e.g. downgrade or build metadata difference), frontend
+    //    MUST NOT guess success via `!==` and must surface notifyError.
+    notifyWarningMock.mockClear();
+    checkClientUpdatesMock.mockResolvedValueOnce([{
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.5.0',
+      latestVersion: '1.6.0',
+      updateAvailable: true,
+      canAutoUpdate: true,
+      checkedAt: 2500,
+    }]);
+    const refreshButton = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('actions.refresh'))!;
+    await act(async () => {
+      refreshButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    updateClientMock.mockResolvedValueOnce({
+      id: 'codex',
+      toolCommand: 'codex',
+      installedVersion: '1.5.0+build2',
+      latestVersion: undefined,
+      updateAvailable: false,
+      canAutoUpdate: true,
+      checkedAt: 3000,
+      error: 'Registry unreachable',
+    });
+    const updateButton2 = Array.from(container.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'updates.action')!;
+    await act(async () => {
+      updateButton2.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(notifyErrorMock).toHaveBeenCalledWith(
+      'Registry unreachable',
+      { title: 'updates.failedTitle' },
+    );
+    expect(notifySuccessMock).not.toHaveBeenCalled();
+    expect(notifyWarningMock).not.toHaveBeenCalled();
   });
 });

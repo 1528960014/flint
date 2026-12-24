@@ -62,7 +62,9 @@ const NO_PROGRESS: ProgressByDelegation = {};
 function activeBindings(
   rows: readonly DelegationRecord[] | undefined, previous: readonly ActiveDelegationBinding[],
 ): readonly ActiveDelegationBinding[] {
-  const active = rows?.filter(row => row.status === 'starting' || row.status === 'running');
+  const active = rows?.filter(
+    row => row.status === 'starting' || row.status === 'running' || row.status === 'waiting',
+  );
   if (!active?.length) return NO_ACTIVE_DELEGATIONS;
   // Overview order is by activity. Progress reordering is not a lifecycle change.
   active.sort((a, b) => a.delegationId.localeCompare(b.delegationId));

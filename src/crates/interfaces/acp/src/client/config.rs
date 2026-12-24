@@ -117,6 +117,38 @@ pub struct AcpRequirementProbeItem {
     pub error: Option<String>,
 }
 
+/// Structured post-update verification outcome returned by `update_client_cli`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpUpdateVerification {
+    /// Confirmed against the registry that the installed CLI meets or exceeds latest.
+    ConfirmedLatest,
+    /// Registry check failed after install, but the active local CLI version
+    /// strictly advanced past the pre-update version.
+    AdvancedUnverifiedRegistry,
+}
+
+/// Update availability snapshot for a built-in external ACP CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpClientUpdateStatus {
+    pub id: String,
+    pub tool_command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub can_auto_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
+    pub checked_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<AcpUpdateVerification>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AcpClientStatus {

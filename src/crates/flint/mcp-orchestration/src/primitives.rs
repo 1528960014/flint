@@ -510,6 +510,9 @@ pub trait SuperAgentBackend: Send + Sync {
     fn super_agent_list_sessions(&self, _arguments: Value) -> Result<Value, McpToolError> {
         Err(not_available("super_agent_list_sessions"))
     }
+    fn super_agent_archive_sessions(&self, _arguments: Value) -> Result<Value, McpToolError> {
+        Err(not_available("super_agent_archive_sessions"))
+    }
 }
 
 /// Optional host-managed detached background job adapter (`job_*`).
@@ -1102,6 +1105,9 @@ impl<B: OrchestrationBackend> FlintOrchestrationTools<B> {
             "super_agent_list_sessions" => Ok(McpToolCallResult::read(
                 sa.super_agent_list_sessions(arguments.clone())?,
             )),
+            "super_agent_archive_sessions" => Ok(McpToolCallResult::write(
+                sa.super_agent_archive_sessions(arguments.clone())?,
+            )),
             other => Err(McpToolError::not_found(format!(
                 "Unknown super_agent tool: {other}"
             ))),
@@ -1619,6 +1625,35 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
                     ]),
                     &["assistantId"],
                 ),
+            ));
+            tools.push(McpToolDefinition::new(
+                "super_agent_archive_sessions",
+                "Batch archive or unarchive historical assistant sessions (max 100 per call). \
+                 Specify EITHER non-empty sessionIds (1..=100) OR preset='completed_delegations' (mutually exclusive; \
+                 preset matches flint-delegation-* with optional olderThanHours). Active running sessions and active \
+                 delegations (starting/running/waiting) are always skipped and reported in skippedActive without \
+                 interrupting or deleting history files.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["assistantId"],
+                    "properties": {
+                        "assistantId": schema::non_empty_string(),
+                        "action": { "type": "string", "enum": ["archive", "unarchive"] },
+                        "sessionIds": {
+                            "type": "array",
+                            "items": schema::non_empty_string(),
+                            "minItems": 1,
+                            "maxItems": 100
+                        },
+                        "preset": { "type": "string", "enum": ["completed_delegations"] },
+                        "olderThanHours": schema::integer(0)
+                    },
+                    "oneOf": [
+                        { "required": ["sessionIds"], "not": { "required": ["preset"] } },
+                        { "required": ["preset"], "not": { "required": ["sessionIds"] } }
+                    ]
+                }),
             ));
             tools.push(McpToolDefinition::new(
                 "super_agent_dispatch",
@@ -2150,7 +2185,8 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             | "super_agent_dismiss_alert"
             | "super_agent_cancel_mission"
             | "super_agent_propose_workflow"
-            | "super_agent_list_sessions" => self.call_super_agent(name, arguments),
+            | "super_agent_list_sessions"
+            | "super_agent_archive_sessions" => self.call_super_agent(name, arguments),
             "job_start" | "job_status" | "job_list" | "job_cancel" => {
                 self.call_background_job(name, arguments)
             }

@@ -154,6 +154,19 @@
     "connectionHidden": "已在 ACP 智能体中隐藏「{{name}}」",
     "connectionRestored": "已在 ACP 智能体中显示「{{name}}」"
   },
+  "updates": {
+    "available": "有新版本 v{{version}}",
+    "action": "更新",
+    "copyCommand": "复制升级命令",
+    "commandCopied": "已复制升级命令",
+    "manualCommandTitle": "手动升级命令",
+    "success": "{{name}} 已更新完成",
+    "successWithVersion": "{{name}} 已更新至 v{{version}}",
+    "warningTitle": "ACP CLI 已更新（未完成源站复核）",
+    "advancedUnverifiedRegistry": "{{name}} 已更新至 v{{version}}，但无法连接 npm 源站确认是否为最新版本",
+    "failedTitle": "更新 ACP CLI 失败",
+    "busySessions": "{{name}} 当前有运行中的会话，请等待空闲后再更新"
+  },
   "antigravity": {
     "title": "Antigravity",
     "description": "使用 Google 账户、Gemini API 密钥或 gcloud ADC 登录 Antigravity。Flint 会将账户数据保存在独立主目录中。",

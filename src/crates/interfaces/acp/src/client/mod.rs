@@ -22,13 +22,14 @@ mod tool;
 mod tool_card_bridge;
 mod transcript;
 mod transport;
+mod updates;
 
 pub use agent_client_protocol::schema::{ContentBlock, ImageContent};
 pub use antigravity::AntigravityCapabilities;
 pub use config::{
     AcpClientConfig, AcpClientConfigFile, AcpClientInfo, AcpClientPermissionMode,
-    AcpClientRequirementProbe, AcpClientStatus, AcpClientSubagentConfig, AcpRequirementProbeItem,
-    RemoteAcpClientRequirementSnapshot,
+    AcpClientRequirementProbe, AcpClientStatus, AcpClientSubagentConfig, AcpClientUpdateStatus,
+    AcpRequirementProbeItem, AcpUpdateVerification, RemoteAcpClientRequirementSnapshot,
 };
 pub use execution::{
     AcpEventCursor, AcpEventProjectionSnapshot, AcpExecutionSnapshot, AcpProjectionJournal,

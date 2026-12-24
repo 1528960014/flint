@@ -1078,7 +1078,19 @@ mod tests {
             ),
             CommandSafety::SafeReadOnly
         );
-        // Mutating flint-mcp calls and shell injections MUST still require approval
+        assert_eq!(
+            classify_command_safety(
+                "flint-mcp call flint-orchestration super_agent_list_sessions '{\"assistantId\":\"ast-1\"}'"
+            ),
+            CommandSafety::SafeReadOnly
+        );
+        // Mutating flint-mcp calls (including session archiving) and shell injections MUST require approval
+        assert_eq!(
+            classify_command_safety(
+                "flint-mcp call flint-orchestration super_agent_archive_sessions '{\"assistantId\":\"ast-1\",\"preset\":\"completed_delegations\"}'"
+            ),
+            CommandSafety::RequiresApproval
+        );
         assert_eq!(
             classify_command_safety(
                 "flint-mcp call flint-orchestration worker_start '{\"prompt\":\"edit\"}'"

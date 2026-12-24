@@ -21,6 +21,9 @@ const SLIPWING_CONNECT_RPC_TIMEOUT_MS = 130_000;
 // Camoufox/Camoucat archives) routinely exceeds the ordinary 120s IPC deadline.
 // Progress streams via host events while remaining bounded by this ceiling.
 const FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS = 30 * 60_000;
+// External npm CLI upgrades run with a 180s managed timeout in Rust; give the
+// stdio bridge a matching 200s budget so the daemon always reports its own error first.
+const ACP_CLI_UPDATE_RPC_TIMEOUT_MS = 200_000;
 const RESTART_STABLE_MS = 30_000;
 const LAGGED_EVENT = 'flint://event-stream-lagged';
 
@@ -722,7 +725,9 @@ export class FlintDaemonClient {
       ? SLIPWING_CONNECT_RPC_TIMEOUT_MS
       : command === 'fingerprint_browser_install'
         ? FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS
-        : this.timeoutMs,
+        : command === 'update_acp_client'
+          ? ACP_CLI_UPDATE_RPC_TIMEOUT_MS
+          : this.timeoutMs,
   ): Promise<T> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fffffff) {
       throw new RangeError('Invalid daemon request timeout (expected 0–2147483647 ms)');

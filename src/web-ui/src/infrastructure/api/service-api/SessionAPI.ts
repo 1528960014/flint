@@ -572,6 +572,45 @@ export class SessionAPI {
     }
   }
 
+  /**
+   * Atomically delete a root session and its descendant subtree inside the host's
+   * single-workspace I/O lock after validating real-time liveness and confirmed scope.
+   */
+  async deleteSessionSubtree(
+    sessionId: string,
+    workspaceId: string,
+    expectedSessionIds?: string[]
+  ): Promise<{ deletedIds: string[]; missing: boolean }> {
+    try {
+      const result = await invokePrepared<{ deletedIds?: string[]; missing?: boolean } | null>(
+        'delete_persisted_session',
+        async () => ({
+          request: {
+            session_id: sessionId,
+            ...await sessionWorkspaceIdRequest(workspaceId),
+            cascade: true,
+            ...(expectedSessionIds && expectedSessionIds.length > 0
+              ? { expected_session_ids: expectedSessionIds }
+              : {}),
+          },
+        }),
+      );
+      if (!result || !Array.isArray(result.deletedIds)) {
+        throw new Error('Invalid delete_persisted_session response: missing deletedIds array');
+      }
+      return {
+        deletedIds: result.deletedIds.filter((id): id is string => typeof id === 'string'),
+        missing: Boolean(result.missing),
+      };
+    } catch (error) {
+      throw createTauriCommandError('delete_persisted_session', error, {
+        sessionId,
+        workspaceId,
+        cascade: true,
+      });
+    }
+  }
+
   async touchSessionActivity(
     sessionId: string,
     workspaceId: string

@@ -239,4 +239,23 @@ describe('SessionAPI paged metadata reads', () => {
       query: 'cancelled search',
     })).rejects.toBe(abortError);
   });
+
+  it('deleteSessionSubtree returns authoritative host deletedIds and rejects malformed responses without fabricating success', async () => {
+    invokeMock.mockResolvedValueOnce({
+      deletedIds: ['child-1', 'parent-1'],
+      missing: false,
+    });
+    const ok = await sessionAPI.deleteSessionSubtree('parent-1', 'workspace-1', ['parent-1', 'child-1']);
+    expect(ok).toEqual({ deletedIds: ['child-1', 'parent-1'], missing: false });
+
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(
+      sessionAPI.deleteSessionSubtree('parent-1', 'workspace-1', ['parent-1']),
+    ).rejects.toThrow('missing deletedIds array');
+
+    invokeMock.mockResolvedValueOnce({ missing: false });
+    await expect(
+      sessionAPI.deleteSessionSubtree('parent-1', 'workspace-1', ['parent-1']),
+    ).rejects.toThrow('missing deletedIds array');
+  });
 });

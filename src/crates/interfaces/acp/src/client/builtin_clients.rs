@@ -26,6 +26,13 @@ pub(crate) struct BuiltinAcpClientPreset {
     /// before launching it. `None` — every preset but dsh — means the CLI is
     /// self-contained and the command runs as-is.
     pub(crate) bundled_profile: Option<&'static str>,
+    /// npm package queried on `registry.npmjs.org` for newer CLI releases.
+    /// `None` skips update checks (e.g. antigravity, cursor, freehand).
+    pub(crate) update_package: Option<&'static str>,
+    /// Whether Flint may upgrade this CLI in place via `npm install -g <pkg>@latest`.
+    pub(crate) can_auto_update: bool,
+    /// User-facing upgrade command shown for self-managed or npm-managed CLIs.
+    pub(crate) update_command_hint: Option<&'static str>,
 }
 
 /// The profile directory OpenBitFun materializes for DeepSeek Harness. See
@@ -44,6 +51,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
+        update_package: None,
+        can_auto_update: false,
+        update_command_hint: None,
     },
     BuiltinAcpClientPreset {
         id: "opencode",
@@ -54,6 +64,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
+        update_package: Some("opencode-ai"),
+        can_auto_update: true,
+        update_command_hint: Some("npm install -g opencode-ai@latest"),
     },
     BuiltinAcpClientPreset {
         id: super::antigravity::ID,
@@ -64,6 +77,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
+        update_package: None,
+        can_auto_update: false,
+        update_command_hint: None,
     },
     // DeepSeek Harness (dsh) — the harness has no ACP entry point of its own,
     // so OpenBitFun ships one as a dsh PROFILE (packages/dsh-acp) and launches it
@@ -79,6 +95,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: Some(DSH_BUNDLED_PROFILE),
+        update_package: Some("@deepseek-ai/dsh"),
+        can_auto_update: true,
+        update_command_hint: Some("npm install -g @deepseek-ai/dsh@latest"),
     },
     // Oh My Pi (omp) — a terminal coding agent that speaks ACP natively via
     // `omp acp` (no adapter needed, like opencode). User-managed: omp targets
@@ -95,6 +114,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
+        update_package: Some("@oh-my-pi/pi-coding-agent"),
+        can_auto_update: false,
+        update_command_hint: Some("bun install -g @oh-my-pi/pi-coding-agent"),
     },
     BuiltinAcpClientPreset {
         id: "cursor",
@@ -105,6 +127,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
+        update_package: None,
+        can_auto_update: false,
+        update_command_hint: None,
     },
     BuiltinAcpClientPreset {
         id: "claude-code",
@@ -115,6 +140,9 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: Some(CLAUDE_ACP_PACKAGE),
         adapter_bin: Some("claude-agent-acp"),
         bundled_profile: None,
+        update_package: Some("@anthropic-ai/claude-code"),
+        can_auto_update: true,
+        update_command_hint: Some("npm install -g @anthropic-ai/claude-code@latest"),
     },
     BuiltinAcpClientPreset {
         id: "codex",
@@ -125,8 +153,15 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         adapter_package: Some(CODEX_ACP_PACKAGE),
         adapter_bin: Some("codex-acp"),
         bundled_profile: None,
+        update_package: Some("@openai/codex"),
+        can_auto_update: true,
+        update_command_hint: Some("npm install -g @openai/codex@latest"),
     },
 ];
+
+pub(crate) fn builtin_client_presets() -> &'static [BuiltinAcpClientPreset] {
+    BUILTIN_ACP_CLIENT_PRESETS
+}
 
 pub(crate) fn builtin_client_ids() -> impl Iterator<Item = &'static str> {
     BUILTIN_ACP_CLIENT_PRESETS.iter().map(|preset| preset.id)

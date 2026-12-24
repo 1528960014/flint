@@ -2281,6 +2281,354 @@ fn map_worker_template_to_preset(template_id: &str) -> &'static str {
     }
 }
 
+const MAX_ARCHIVE_BATCH_SIZE: usize = 100;
+const DELEGATION_SESSION_PREFIX: &str = "flint-delegation-";
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ArchiveSessionsRequest {
+    pub assistant_id: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub session_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub older_than_hours: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchivedSessionEntry {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveSessionsResponse {
+    pub action: String,
+    pub assistant_id: String,
+    pub archived_count: usize,
+    pub archived_ids: Vec<String>,
+    pub archived_entries: Vec<ArchivedSessionEntry>,
+    pub skipped_active: Vec<String>,
+    pub skipped_missing: Vec<String>,
+    pub has_more: bool,
+}
+
+fn is_session_turn_in_progress(meta: &crate::sessions::SessionMetadata) -> bool {
+    meta.last_turn
+        .as_ref()
+        .is_some_and(|lt| lt.status == crate::sessions::TurnStatus::InProgress)
+}
+
+/// Batch archive or unarchive historical assistant sessions while strictly
+/// protecting in-progress turns, live Kernel/ACP turns, and active/pre-registered
+/// Super-Agent delegations (including `starting`/`running`/`waiting`).
+pub(crate) async fn execute_super_agent_archive_sessions(
+    sessions: &crate::sessions::SessionStore,
+    workspaces: &crate::workspace::WorkspaceStore,
+    sa_store: &SuperAgentStore,
+    live_active_checker: Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>,
+    request: ArchiveSessionsRequest,
+) -> Result<ArchiveSessionsResponse, String> {
+    let assistant_id = request.assistant_id.trim().to_string();
+    if assistant_id.is_empty() {
+        return Err("assistantId must not be empty".to_string());
+    }
+    let is_archive = match request
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None | Some("archive") => true,
+        Some("unarchive") => false,
+        Some(other) => {
+            return Err(format!(
+                "Unsupported action '{other}': expected 'archive' or 'unarchive'"
+            ));
+        }
+    };
+    let action_label = if is_archive { "archive" } else { "unarchive" }.to_string();
+
+    // P2-4: Strict mutual exclusion and raw validation BEFORE any trimming/filtering.
+    let has_session_ids = request.session_ids.is_some();
+    let has_preset = request.preset.is_some();
+    if has_session_ids && has_preset {
+        return Err(
+            "sessionIds and preset are mutually exclusive; specify only one".to_string(),
+        );
+    }
+    if !has_session_ids && !has_preset {
+        return Err(
+            "Either sessionIds or preset='completed_delegations' is required".to_string(),
+        );
+    }
+
+    let validated_explicit_ids: Option<Vec<String>> = if let Some(raw_ids) = &request.session_ids {
+        if raw_ids.is_empty() {
+            return Err("sessionIds must not be empty".to_string());
+        }
+        if raw_ids.len() > MAX_ARCHIVE_BATCH_SIZE {
+            return Err(format!(
+                "sessionIds exceeds maximum batch size of {MAX_ARCHIVE_BATCH_SIZE}"
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut unique_ids = Vec::with_capacity(raw_ids.len());
+        for raw in raw_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("sessionIds must not contain blank entries".to_string());
+            }
+            crate::sessions::validate_session_id(trimmed)?;
+            if seen.insert(trimmed.to_string()) {
+                unique_ids.push(trimmed.to_string());
+            }
+        }
+        Some(unique_ids)
+    } else {
+        None
+    };
+
+    let target_workspaces = if assistant_id.eq_ignore_ascii_case("all") {
+        workspaces.get_assistant_workspaces().await
+    } else {
+        match resolve_assistant_workspace_info(workspaces, &assistant_id).await {
+            Some(ws) => vec![ws],
+            None => {
+                return Err(format!("Assistant workspace not found: '{assistant_id}'"));
+            }
+        }
+    };
+
+    // Build a fail-closed live active checker that re-reads SQLite delegations +
+    // caller's live runtime checker right at persist time under `SessionStore::io_lock`.
+    // Any database/runtime read error is propagated instead of being treated as idle.
+    let sa_store_live = sa_store.clone();
+    let combined_active_checker: Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync> =
+        Arc::new(move |sid| {
+            if live_active_checker(sid)? {
+                return Ok(true);
+            }
+            let rows = sa_store_live
+                .list_delegations()
+                .map_err(|err| format!("Failed to inspect active delegations: {err}"))?;
+            Ok(rows
+                .into_iter()
+                .any(|d| d.status.is_active() && d.session_id.as_deref() == Some(sid)))
+        });
+
+    let mut archived_ids = Vec::new();
+    let mut archived_entries = Vec::new();
+    let mut skipped_active = Vec::new();
+    let mut skipped_missing = Vec::new();
+    let mut has_more = false;
+
+    if let Some(unique_ids) = validated_explicit_ids {
+        // P1-8: Index by `(workspace_id, session_id)` and collect all workspaces matching
+        // each `session_id` so cross-assistant collisions are detected and rejected.
+        let mut matches_by_sid: std::collections::HashMap<
+            String,
+            Vec<(String, crate::sessions::SessionScope, crate::sessions::SessionMetadata)>,
+        > = std::collections::HashMap::new();
+        for ws in &target_workspaces {
+            let scope = crate::sessions::SessionScope {
+                workspace_id: Some(ws.id.clone()),
+                workspace_path: Some(ws.root_path.clone()),
+                ..Default::default()
+            };
+            let metas = sessions.list_sessions_for_scope(scope.clone()).await?;
+            for meta in metas {
+                matches_by_sid
+                    .entry(meta.session_id.clone())
+                    .or_default()
+                    .push((ws.id.clone(), scope.clone(), meta));
+            }
+        }
+
+        // Fail fast before mutating anything if any requested sessionId is ambiguous across workspaces.
+        for sid in &unique_ids {
+            if let Some(hits) = matches_by_sid.get(sid) {
+                if hits.len() > 1 {
+                    let ws_list = hits
+                        .iter()
+                        .map(|(ws_id, _, _)| ws_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "Ambiguous sessionId '{sid}' matched multiple assistant workspaces ([{ws_list}]); specify assistantId explicitly"
+                    ));
+                }
+            }
+        }
+
+        for sid in unique_ids {
+            let Some(hits) = matches_by_sid.get(&sid) else {
+                skipped_missing.push(sid);
+                continue;
+            };
+            let (ws_id, scope, meta) = &hits[0];
+            if is_archive {
+                if is_session_turn_in_progress(meta) || combined_active_checker(&sid)? {
+                    skipped_active.push(sid);
+                    continue;
+                }
+                match sessions
+                    .set_session_archived_if_inactive(
+                        scope.clone(),
+                        &sid,
+                        true,
+                        Arc::clone(&combined_active_checker),
+                    )
+                    .await?
+                {
+                    crate::sessions::ArchiveTransition::Updated => {
+                        archived_entries.push(ArchivedSessionEntry {
+                            workspace_id: ws_id.clone(),
+                            session_id: sid.clone(),
+                        });
+                        archived_ids.push(sid);
+                    }
+                    crate::sessions::ArchiveTransition::SkippedActive => {
+                        skipped_active.push(sid);
+                    }
+                    crate::sessions::ArchiveTransition::Missing => {
+                        skipped_missing.push(sid);
+                    }
+                    crate::sessions::ArchiveTransition::AlreadyInTargetState => {}
+                }
+            } else {
+                match sessions
+                    .set_session_archived_if_inactive(
+                        scope.clone(),
+                        &sid,
+                        false,
+                        Arc::clone(&combined_active_checker),
+                    )
+                    .await?
+                {
+                    crate::sessions::ArchiveTransition::Updated => {
+                        archived_entries.push(ArchivedSessionEntry {
+                            workspace_id: ws_id.clone(),
+                            session_id: sid.clone(),
+                        });
+                        archived_ids.push(sid);
+                    }
+                    crate::sessions::ArchiveTransition::Missing => {
+                        skipped_missing.push(sid);
+                    }
+                    crate::sessions::ArchiveTransition::SkippedActive
+                    | crate::sessions::ArchiveTransition::AlreadyInTargetState => {}
+                }
+            }
+        }
+    } else if request.preset.as_deref().map(str::trim) == Some("completed_delegations") {
+        if !is_archive {
+            return Err(
+                "preset='completed_delegations' is only valid when action='archive'".to_string(),
+            );
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let cutoff = request
+            .older_than_hours
+            .map(|hours| now_ms.saturating_sub(hours.saturating_mul(3_600_000)));
+
+        // Key candidates by `(workspace_id, session_id)` so cross-assistant presets
+        // never collide on identical session IDs.
+        let mut candidates: Vec<(
+            String,
+            crate::sessions::SessionScope,
+            crate::sessions::SessionMetadata,
+        )> = Vec::new();
+        for ws in &target_workspaces {
+            let scope = crate::sessions::SessionScope {
+                workspace_id: Some(ws.id.clone()),
+                workspace_path: Some(ws.root_path.clone()),
+                ..Default::default()
+            };
+            let metas = sessions.list_sessions_for_scope(scope.clone()).await?;
+            for meta in metas {
+                if meta.session_kind != crate::sessions::SessionKind::Standard
+                    || !meta.session_id.starts_with(DELEGATION_SESSION_PREFIX)
+                    || meta.status == crate::sessions::SessionStatus::Archived
+                {
+                    continue;
+                }
+                if cutoff.is_some_and(|limit_ts| meta.last_active_at > limit_ts) {
+                    continue;
+                }
+                if is_session_turn_in_progress(&meta)
+                    || combined_active_checker(&meta.session_id)?
+                {
+                    skipped_active.push(meta.session_id);
+                    continue;
+                }
+                candidates.push((ws.id.clone(), scope.clone(), meta));
+            }
+        }
+
+        // Oldest completed delegations are archived first for deterministic cleanup.
+        candidates.sort_by(|a, b| {
+            a.2.last_active_at
+                .cmp(&b.2.last_active_at)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.2.session_id.cmp(&b.2.session_id))
+        });
+        if candidates.len() > MAX_ARCHIVE_BATCH_SIZE {
+            has_more = true;
+            candidates.truncate(MAX_ARCHIVE_BATCH_SIZE);
+        }
+        for (ws_id, scope, meta) in candidates {
+            let sid = meta.session_id;
+            match sessions
+                .set_session_archived_if_inactive(
+                    scope,
+                    &sid,
+                    true,
+                    Arc::clone(&combined_active_checker),
+                )
+                .await?
+            {
+                crate::sessions::ArchiveTransition::Updated => {
+                    archived_entries.push(ArchivedSessionEntry {
+                        workspace_id: ws_id,
+                        session_id: sid.clone(),
+                    });
+                    archived_ids.push(sid);
+                }
+                crate::sessions::ArchiveTransition::SkippedActive => {
+                    skipped_active.push(sid);
+                }
+                crate::sessions::ArchiveTransition::Missing
+                | crate::sessions::ArchiveTransition::AlreadyInTargetState => {}
+            }
+        }
+    } else {
+        let bad = request.preset.as_deref().unwrap_or("");
+        return Err(format!(
+            "Unsupported preset '{bad}': expected 'completed_delegations'"
+        ));
+    }
+
+    Ok(ArchiveSessionsResponse {
+        action: action_label,
+        assistant_id,
+        archived_count: archived_ids.len(),
+        archived_ids,
+        archived_entries,
+        skipped_active,
+        skipped_missing,
+        has_more,
+    })
+}
+
 async fn resolve_assistant_workspace_info(
     workspaces: &crate::workspace::WorkspaceStore,
     assistant_id: &str,
@@ -4350,6 +4698,23 @@ impl FlintNativeStore {
             acp_bridge.attach_token_usage_store(Arc::clone(store));
         }
         self.attach_workspace_store(Arc::clone(&workspaces));
+        // Wire fail-closed live Super-Agent delegation guard into SessionStore so
+        // `delete_session`, `delete_session_subtree`, and `archive_session` see
+        // pre-registered and active (`starting`/`running`/`waiting`) delegations
+        // atomically and refuse to proceed if the delegation DB cannot be read.
+        let tracked_for_guard = Arc::clone(&self.tracked_delegation_sessions);
+        let sa_for_guard = self.super_agent_store.clone();
+        sessions.attach_active_session_guard(Arc::new(move |sid: &str| {
+            if tracked_for_guard.iter().any(|entry| entry.value() == sid) {
+                return Ok(true);
+            }
+            let rows = sa_for_guard
+                .list_delegations()
+                .map_err(|err| format!("Failed to inspect active delegations: {err}"))?;
+            Ok(rows
+                .into_iter()
+                .any(|d| d.status.is_active() && d.session_id.as_deref() == Some(sid)))
+        }));
         *guard = Some(NativeRuntimeHandles {
             delivery_router: std::sync::Weak::new(),
             kernel,
@@ -4358,6 +4723,37 @@ impl FlintNativeStore {
             acp_bridge,
             events,
         });
+    }
+
+    /// Returns a fail-closed checker that returns `Ok(true)` if `session_id` is
+    /// currently tracked as an active or pre-registered delegation
+    /// (`starting`/`running`/`waiting`), or running on the live Kernel / ACP runtime.
+    pub(crate) fn live_session_active_checker(
+        &self,
+    ) -> Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync> {
+        let tracked = Arc::clone(&self.tracked_delegation_sessions);
+        let runtime = Arc::clone(&self.runtime);
+        let sa_store = self.super_agent_store.clone();
+        Arc::new(move |sid: &str| {
+            if tracked.iter().any(|entry| entry.value() == sid) {
+                return Ok(true);
+            }
+            if let Some(rt) = runtime
+                .lock()
+                .map_err(|_| "Runtime lock poisoned while checking active session".to_string())?
+                .clone()
+            {
+                if rt.kernel.active_turn_id(sid).is_some() || rt.acp_bridge.is_session_running(sid) {
+                    return Ok(true);
+                }
+            }
+            let rows = sa_store
+                .list_delegations()
+                .map_err(|err| format!("Failed to inspect active delegations: {err}"))?;
+            Ok(rows
+                .into_iter()
+                .any(|d| d.status.is_active() && d.session_id.as_deref() == Some(sid)))
+        })
     }
 
     fn get_runtime(&self) -> Option<NativeRuntimeHandles> {
@@ -7838,7 +8234,14 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                     .filter(|q| !q.is_empty())
                     .map(str::to_lowercase);
                 let limit = request.limit.unwrap_or(50).clamp(1, 200);
-                metas.sort_by(|a, b| b.last_active_at.cmp(&a.last_active_at));
+                // Keep unarchived sessions ahead of archived ones; newest first within each group.
+                metas.sort_by(|a, b| {
+                    let a_archived = a.status == crate::sessions::SessionStatus::Archived;
+                    let b_archived = b.status == crate::sessions::SessionStatus::Archived;
+                    a_archived
+                        .cmp(&b_archived)
+                        .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+                });
                 let sessions: Vec<AssistantSessionSummary> = metas
                     .into_iter()
                     .filter(|m| {
@@ -7878,6 +8281,29 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                     workspace_id: assistant_ws.id,
                     sessions,
                 })
+            }
+        });
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register("flint_super_agent_archive_sessions", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let request: ArchiveSessionsRequest = parse_request(&params)?;
+                let Some(rt) = store.get_runtime() else {
+                    return Err("Session runtime is unavailable".to_string());
+                };
+                let live_checker = store.live_session_active_checker();
+                let response = execute_super_agent_archive_sessions(
+                    &rt.sessions,
+                    &rt.workspaces,
+                    store.super_agent_store(),
+                    live_checker,
+                    request,
+                )
+                .await?;
+                to_json_value(response)
             }
         });
     }
@@ -13437,6 +13863,716 @@ mod tests {
         // Second pass with no new L1 memories must be idempotent (watermark-gated).
         let resynced = store.sync_super_agent_workspace_profiles().await;
         assert_eq!(resynced, 0);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn archive_sessions_guards_active_enforces_cap_unarchives_and_sorts_open_first() {
+        let base = std::env::temp_dir().join(format!(
+            "flint-archive-sessions-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roots = FlintStorageRoots::from_test_root(base.clone());
+        let cfg = Arc::new(crate::config::ConfigStore::new(
+            base.join("config").join("app.json"),
+        ));
+        let workspaces = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspaces)),
+        ));
+        let acp_bridge = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots.clone()));
+        let kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            base.join("kernel-sessions"),
+            cfg,
+            Arc::clone(&workspaces),
+            Arc::clone(&sessions),
+        ));
+        let store = Arc::new(FlintNativeStore::with_roots(roots));
+        let events = DaemonEventBus::new(32);
+        store.attach_runtime(
+            kernel,
+            Arc::clone(&workspaces),
+            Arc::clone(&sessions),
+            acp_bridge,
+            events.clone(),
+        );
+
+        let assistant_ws = workspaces
+            .create_assistant_workspace(Some("Archiver Assistant"), None, None)
+            .await
+            .expect("create assistant workspace");
+        let assistant_id = assistant_ws
+            .assistant_id
+            .clone()
+            .unwrap_or_else(|| assistant_ws.id.clone());
+
+        let sa_store = store.super_agent_store();
+        let coord = store.coordinator();
+
+        // Create an active delegation record in Running state bound to one session.
+        let dispatch = coord
+            .dispatch_mission(flint_super_agent::DispatchMissionRequest {
+                chief_delivery: None,
+                caller_tier: Some(flint_super_agent::AgentTier::Chief),
+                lead_assistant_id: assistant_id.clone(),
+                title: "Active delegation".to_string(),
+                summary: Some("Keep running".to_string()),
+                kind: Some(flint_super_agent::MissionKind::Solo),
+                workflow_id: None,
+                depends_on_mission_ids: Vec::new(),
+                artifacts: Vec::new(),
+                item_id: None,
+                workspace_path: None,
+                project_workspace_id: None,
+                template_ids: Vec::new(),
+                allowed_paths: Vec::new(),
+                forbidden_paths: Vec::new(),
+                done_means: Some("done".to_string()),
+                model_id: None,
+                reasoning_effort: None,
+                service_tier: None,
+                fast_mode: None,
+                preset_id: None,
+                target_session_id: None,
+                session_policy: None,
+            })
+            .expect("dispatch active delegation");
+        let active_dlg_id = dispatch
+            .delegation
+            .expect("delegation record")
+            .delegation_id;
+        sa_store
+            .bind_delegation(
+                &active_dlg_id,
+                flint_super_agent::DelegationBinding {
+                    target_workspace_id: &assistant_ws.id,
+                    project_workspace_id: None,
+                    session_id: "flint-delegation-active-sa",
+                    turn_id: "turn-1",
+                    engine: "builtin",
+                    reused_session: false,
+                },
+            )
+            .expect("bind active delegation");
+        sa_store
+            .transition_delegation(
+                &active_dlg_id,
+                flint_super_agent::DelegationStatus::Running,
+                None,
+            )
+            .expect("transition active delegation to running");
+
+        let bucket = sessions
+            .resolve_storage_directory(Some(&assistant_ws.id), Some(&assistant_ws.root_path), None)
+            .await
+            .expect("resolve bucket");
+
+        let write_meta = |sid: &str, name: &str, last_active_at: u64, status: &str, last_turn: Option<Value>| {
+            let mut value = json!({
+                "schema_version": 2,
+                "sessionId": sid,
+                "sessionName": name,
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": last_active_at,
+                "lastActiveAt": last_active_at,
+                "status": status,
+                "workspaceId": assistant_ws.id,
+                "workspacePath": assistant_ws.root_path,
+            });
+            if let Some(lt) = last_turn {
+                value["lastTurn"] = lt;
+            }
+            atomic_write_json(&bucket.join(sid).join("metadata.json"), &value).unwrap();
+            let history_path = bucket.join(sid).join("history.jsonl");
+            fs::write(&history_path, "{\"role\":\"user\",\"content\":\"keep\"}\n").unwrap();
+        };
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        // 102 completed delegations to verify 100-item cap and hasMore=true.
+        for i in 0..102usize {
+            let sid = format!("flint-delegation-done-{i:03}");
+            write_meta(&sid, &format!("Done {i}"), now_ms - 10_000 + i as u64, "active", None);
+        }
+        // Persist a real turn (turns/turn-0000.json) on done-000 via SessionStore for P2-5 verification.
+        let assistant_scope = crate::sessions::SessionScope {
+            workspace_id: Some(assistant_ws.id.clone()),
+            workspace_path: Some(assistant_ws.root_path.clone()),
+            ..Default::default()
+        };
+        let real_turn: crate::sessions::DialogTurnData = serde_json::from_value(json!({
+            "turnId": "turn-0000",
+            "turnIndex": 0,
+            "sessionId": "flint-delegation-done-000",
+            "timestamp": now_ms - 10_000,
+            "startTime": now_ms - 10_000,
+            "endTime": now_ms - 9_900,
+            "status": "completed",
+            "userMessage": {
+                "id": "msg-u-0",
+                "content": "Summarize release checklist",
+                "timestamp": now_ms - 10_000
+            },
+            "modelRounds": [{
+                "id": "round-0",
+                "turnId": "turn-0000",
+                "roundIndex": 0,
+                "timestamp": now_ms - 9_950,
+                "textItems": [{
+                    "id": "txt-0",
+                    "content": "Checklist verified cleanly.",
+                    "timestamp": now_ms - 9_950
+                }]
+            }]
+        }))
+        .expect("build real dialog turn");
+        sessions
+            .save_session_turn(assistant_scope.clone(), real_turn, &events)
+            .await
+            .expect("save real turn via SessionStore");
+        assert!(bucket
+            .join("flint-delegation-done-000")
+            .join("turns")
+            .join("turn-0000.json")
+            .is_file());
+
+        // Active delegation via Super-Agent state (Running).
+        write_meta("flint-delegation-active-sa", "Active SA", now_ms, "active", None);
+        // Active delegation in Waiting state (background job wakeup pending) — P1-6/P1-7.
+        let dispatch_waiting = coord
+            .dispatch_mission(flint_super_agent::DispatchMissionRequest {
+                chief_delivery: None,
+                caller_tier: Some(flint_super_agent::AgentTier::Chief),
+                lead_assistant_id: assistant_id.clone(),
+                title: "Waiting delegation".to_string(),
+                summary: Some("Waiting on bg job".to_string()),
+                kind: Some(flint_super_agent::MissionKind::Solo),
+                workflow_id: None,
+                depends_on_mission_ids: Vec::new(),
+                artifacts: Vec::new(),
+                item_id: None,
+                workspace_path: None,
+                project_workspace_id: None,
+                template_ids: Vec::new(),
+                allowed_paths: Vec::new(),
+                forbidden_paths: Vec::new(),
+                done_means: Some("done".to_string()),
+                model_id: None,
+                reasoning_effort: None,
+                service_tier: None,
+                fast_mode: None,
+                preset_id: None,
+                target_session_id: None,
+                session_policy: None,
+            })
+            .expect("dispatch waiting delegation");
+        let waiting_dlg_id = dispatch_waiting
+            .delegation
+            .expect("waiting delegation")
+            .delegation_id;
+        sa_store
+            .bind_delegation(
+                &waiting_dlg_id,
+                flint_super_agent::DelegationBinding {
+                    target_workspace_id: &assistant_ws.id,
+                    project_workspace_id: None,
+                    session_id: "flint-delegation-waiting-sa",
+                    turn_id: "turn-w1",
+                    engine: "builtin",
+                    reused_session: false,
+                },
+            )
+            .expect("bind waiting delegation");
+        sa_store
+            .defer_delegation_to_waiting(&waiting_dlg_id, "Waiting for remote build")
+            .expect("defer delegation to waiting");
+        write_meta("flint-delegation-waiting-sa", "Waiting SA", now_ms, "active", None);
+
+        // Pre-registered tracked delegation session (not yet in SQLite) — P1-7.
+        store.tracked_delegation_sessions.insert(
+            "dlg_prereg".to_string(),
+            "flint-delegation-prereg".to_string(),
+        );
+        write_meta("flint-delegation-prereg", "Pre-registered SA", now_ms, "active", None);
+
+        // Active session via InProgress last_turn.
+        write_meta(
+            "flint-delegation-inprogress",
+            "In Progress",
+            now_ms,
+            "active",
+            Some(json!({ "turnId": "t1", "turnIndex": 0, "status": "inprogress" })),
+        );
+        // Already-archived session with newer timestamp for open-first sort check.
+        write_meta("sess-archived-newest", "Archived Newest", now_ms + 50_000, "archived", None);
+
+        let live_checker = store.live_session_active_checker();
+
+        // 1. Preset archive skips Running/Waiting/Pre-registered/InProgress sessions,
+        //    caps at 100, and reports hasMore=true.
+        let res = execute_super_agent_archive_sessions(
+            &sessions,
+            &workspaces,
+            sa_store,
+            Arc::clone(&live_checker),
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: None,
+                preset: Some("completed_delegations".to_string()),
+                older_than_hours: None,
+            },
+        )
+        .await
+        .expect("preset archive");
+        assert_eq!(res.archived_count, 100);
+        assert_eq!(res.archived_ids.len(), 100);
+        assert_eq!(res.archived_entries.len(), 100);
+        assert!(res.archived_entries.iter().all(|e| e.workspace_id == assistant_ws.id));
+        assert!(res.has_more);
+        assert!(res.skipped_active.contains(&"flint-delegation-active-sa".to_string()));
+        assert!(res.skipped_active.contains(&"flint-delegation-waiting-sa".to_string()));
+        assert!(res.skipped_active.contains(&"flint-delegation-prereg".to_string()));
+        assert!(res.skipped_active.contains(&"flint-delegation-inprogress".to_string()));
+
+        // 2. P2-4 strict validation: invalid ID, >100 IDs, empty [], blank entry, and mutual exclusion.
+        for bad_req in [
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some(vec!["../escape".to_string()]),
+                preset: None,
+                older_than_hours: None,
+            },
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some((0..101).map(|i| format!("sess-{i}")).collect()),
+                preset: None,
+                older_than_hours: None,
+            },
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some(Vec::new()),
+                preset: None,
+                older_than_hours: None,
+            },
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some(vec!["   ".to_string()]),
+                preset: None,
+                older_than_hours: None,
+            },
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some(Vec::new()),
+                preset: Some("completed_delegations".to_string()),
+                older_than_hours: None,
+            },
+        ] {
+            assert!(
+                execute_super_agent_archive_sessions(
+                    &sessions,
+                    &workspaces,
+                    sa_store,
+                    Arc::clone(&live_checker),
+                    bad_req,
+                )
+                .await
+                .is_err()
+            );
+        }
+
+        // 3. P2-5: Archive done-000 explicitly (save_session_turn bumped its lastActiveAt past the
+        //    first 100 oldest items), verify Archived status, then unarchive and verify real turn
+        //    data/metadata/index round-trip intact.
+        let archived_single = execute_super_agent_archive_sessions(
+            &sessions,
+            &workspaces,
+            sa_store,
+            Arc::clone(&live_checker),
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("archive".to_string()),
+                session_ids: Some(vec!["flint-delegation-done-000".to_string()]),
+                preset: None,
+                older_than_hours: None,
+            },
+        )
+        .await
+        .expect("archive done-000");
+        assert_eq!(archived_single.archived_count, 1);
+        assert_eq!(archived_single.archived_ids, vec!["flint-delegation-done-000"]);
+
+        let archived_meta = sessions
+            .load_session_metadata(assistant_scope.clone(), "flint-delegation-done-000")
+            .await
+            .expect("load archived metadata")
+            .expect("archived metadata present");
+        assert_eq!(archived_meta.status, crate::sessions::SessionStatus::Archived);
+
+        let unarchived = execute_super_agent_archive_sessions(
+            &sessions,
+            &workspaces,
+            sa_store,
+            Arc::clone(&live_checker),
+            ArchiveSessionsRequest {
+                assistant_id: assistant_id.clone(),
+                action: Some("unarchive".to_string()),
+                session_ids: Some(vec!["flint-delegation-done-000".to_string()]),
+                preset: None,
+                older_than_hours: None,
+            },
+        )
+        .await
+        .expect("unarchive");
+        assert_eq!(unarchived.archived_count, 1);
+        assert_eq!(unarchived.archived_ids, vec!["flint-delegation-done-000"]);
+        let restored_meta = sessions
+            .load_session_metadata(assistant_scope.clone(), "flint-delegation-done-000")
+            .await
+            .expect("load restored metadata")
+            .expect("restored metadata present");
+        assert_eq!(restored_meta.status, crate::sessions::SessionStatus::Active);
+        assert_eq!(restored_meta.turn_count, 1);
+        let restored_turns = sessions
+            .load_session_turns(assistant_scope.clone(), "flint-delegation-done-000", None)
+            .await
+            .expect("load restored turns");
+        assert_eq!(restored_turns.len(), 1);
+        assert_eq!(
+            restored_turns[0].user_message.content,
+            "Summarize release checklist"
+        );
+        assert_eq!(
+            restored_turns[0].model_rounds[0].text_items[0].content,
+            "Checklist verified cleanly."
+        );
+
+        // 4. P1-8: Cross-assistant `"all"` mode rejects ambiguous bare sessionId collision.
+        let second_ws = workspaces
+            .create_assistant_workspace(Some("Second Assistant"), None, None)
+            .await
+            .expect("create second assistant workspace");
+        let second_bucket = sessions
+            .resolve_storage_directory(Some(&second_ws.id), Some(&second_ws.root_path), None)
+            .await
+            .expect("resolve second bucket");
+        for (ws_ref, bkt) in [(&assistant_ws, &bucket), (&second_ws, &second_bucket)] {
+            let shared_meta = json!({
+                "schema_version": 2,
+                "sessionId": "flint-delegation-shared-id",
+                "sessionName": "Shared Session",
+                "agentType": "Standard",
+                "sessionKind": "standard",
+                "modelName": "gpt-5",
+                "createdAt": now_ms - 5_000,
+                "lastActiveAt": now_ms - 5_000,
+                "status": "active",
+                "workspaceId": ws_ref.id,
+                "workspacePath": ws_ref.root_path,
+            });
+            atomic_write_json(
+                &bkt.join("flint-delegation-shared-id").join("metadata.json"),
+                &shared_meta,
+            )
+            .unwrap();
+        }
+        let ambiguity_err = execute_super_agent_archive_sessions(
+            &sessions,
+            &workspaces,
+            sa_store,
+            Arc::clone(&live_checker),
+            ArchiveSessionsRequest {
+                assistant_id: "all".to_string(),
+                action: Some("archive".to_string()),
+                session_ids: Some(vec!["flint-delegation-shared-id".to_string()]),
+                preset: None,
+                older_than_hours: None,
+            },
+        )
+        .await
+        .expect_err("ambiguous cross-assistant sessionId must be rejected");
+        assert!(ambiguity_err.contains("Ambiguous"));
+
+        // Preset under "all" handles identical session IDs across distinct workspaces safely.
+        let all_preset = execute_super_agent_archive_sessions(
+            &sessions,
+            &workspaces,
+            sa_store,
+            Arc::clone(&live_checker),
+            ArchiveSessionsRequest {
+                assistant_id: "all".to_string(),
+                action: Some("archive".to_string()),
+                session_ids: None,
+                preset: Some("completed_delegations".to_string()),
+                older_than_hours: None,
+            },
+        )
+        .await
+        .expect("preset across all assistants");
+        let shared_hits: Vec<&str> = all_preset
+            .archived_entries
+            .iter()
+            .filter(|e| e.session_id == "flint-delegation-shared-id")
+            .map(|e| e.workspace_id.as_str())
+            .collect();
+        assert_eq!(shared_hits.len(), 2);
+        assert!(shared_hits.contains(&assistant_ws.id.as_str()));
+        assert!(shared_hits.contains(&second_ws.id.as_str()));
+
+        // 5. Verify flint_super_agent_list_sessions sorts unarchived BEFORE archived when includeArchived=true.
+        let mut router = DaemonRouter::new();
+        register_flint_native_commands(&mut router, Arc::clone(&store));
+        let resp = router
+            .dispatch(
+                "flint_super_agent_list_sessions",
+                json!({ "assistantId": assistant_id, "includeArchived": true, "limit": 200 }),
+                events.clone(),
+            )
+            .await;
+        assert!(resp.error.is_none(), "list error: {:?}", resp.error);
+        let rows = resp.result.unwrap()["sessions"].as_array().unwrap().clone();
+        let first_archived_idx = rows
+            .iter()
+            .position(|row| row["status"] == "archived")
+            .expect("expected archived rows");
+        assert!(first_archived_idx > 0, "open sessions must appear before archived rows");
+        assert!(rows[..first_archived_idx].iter().all(|row| row["status"] != "archived"));
+        assert!(rows[first_archived_idx..].iter().all(|row| row["status"] == "archived"));
+        assert_eq!(rows[first_archived_idx]["sessionId"], "sess-archived-newest");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn super_agent_archive_sessions_enforces_readonly_deny_and_allows_real_archive_when_authorized() {
+        use crate::config::ConfigStore;
+        use crate::kernel::{DaemonPermissionBroker, DaemonPermissionMode, DaemonPermissionPort};
+        use crate::mcp_orchestration::DaemonMcpOrchestrationServer;
+        use flint_harness::McpExtension;
+        use flint_kernel::{
+            invoke_registered_tool, ApprovalDecision, BashPermissionPolicy, HostPorts,
+            KernelConfig, KernelSession, PermissionIntent, PermissionPort, PermissionRequest,
+            ScopeId,
+        };
+        use tokio_util::sync::CancellationToken;
+
+        let base = std::env::temp_dir().join(format!(
+            "flint-archive-perm-two-way-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let roots = FlintStorageRoots::from_user_root(base.join("user"));
+        let config = Arc::new(ConfigStore::new(roots.user_root.join("config.json")));
+        let workspaces = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspaces)),
+        ));
+        let store = Arc::new(FlintNativeStore::with_roots(roots.clone()));
+
+        let assistant_ws = workspaces
+            .create_assistant_workspace(Some("Perm Guard Assistant"), None, None)
+            .await
+            .expect("create assistant workspace");
+        let assistant_id = assistant_ws.id.clone();
+        let bucket = sessions
+            .resolve_storage_directory(Some(&assistant_ws.id), Some(&assistant_ws.root_path), None)
+            .await
+            .expect("resolve bucket");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let sid = "flint-delegation-perm-target";
+        let meta = json!({
+            "schema_version": 2,
+            "sessionId": sid,
+            "sessionName": "Perm Guard Delegation",
+            "agentType": "Standard",
+            "sessionKind": "standard",
+            "modelName": "gpt-5",
+            "createdAt": now_ms - 5_000,
+            "lastActiveAt": now_ms - 5_000,
+            "status": "active",
+            "workspaceId": assistant_ws.id,
+            "workspacePath": assistant_ws.root_path,
+        });
+        atomic_write_json(&bucket.join(sid).join("metadata.json"), &meta).unwrap();
+
+        // Build the real in-process MCP orchestration server and mount its tools
+        // into a real flint-kernel ToolRegistry + ExtensionRuntime wired with
+        // DaemonPermissionPort so assertions exercise the real tool dispatch pipeline.
+        let mcp_server = Arc::new(DaemonMcpOrchestrationServer::new(
+            roots,
+            Arc::clone(&store),
+            Arc::clone(&workspaces),
+            Arc::clone(&sessions),
+            config,
+        ));
+        let invoker = mcp_server
+            .build_in_process_orchestration_tools(Some(PathBuf::from(&assistant_ws.root_path)));
+
+        let broker = DaemonPermissionBroker::new();
+        let publisher: crate::kernel::RawEventPublisher = Arc::new(|_, _| {});
+        let caller_session = "sess-perm-caller";
+        let perm_port = Arc::new(DaemonPermissionPort::new(
+            caller_session,
+            broker.clone(),
+            publisher,
+        ));
+
+        let mut ports = HostPorts::local_default(Path::new(&assistant_ws.root_path));
+        ports.permissions = Arc::clone(&perm_port) as Arc<dyn PermissionPort>;
+
+        let kernel_session = KernelSession::open(
+            base.join("kernel-session"),
+            "standard",
+            "",
+            KernelConfig {
+                workdir: PathBuf::from(&assistant_ws.root_path),
+                permission_policy: BashPermissionPolicy::AlwaysAsk,
+                ..KernelConfig::default()
+            },
+            ports,
+        )
+        .expect("open kernel session");
+
+        kernel_session
+            .extensions()
+            .mount(
+                ScopeId::new(),
+                Arc::new(McpExtension::deferred_native(invoker)),
+                kernel_session.tools(),
+                kernel_session.session_id(),
+                &kernel_session.session_dir().to_path_buf(),
+                kernel_session.config(),
+                kernel_session.ports(),
+            )
+            .await
+            .expect("mount orchestration MCP extension");
+
+        let qualified_tool = "mcp_flint-orchestration_super_agent_archive_sessions";
+        assert!(
+            kernel_session.tools().get(qualified_tool).is_some(),
+            "expected {qualified_tool} to be registered in ToolRegistry"
+        );
+
+        let tool_args = json!({
+            "assistantId": assistant_id,
+            "action": "archive",
+            "sessionIds": [sid],
+        });
+        let shell_req = || PermissionRequest {
+            call_id: "call-shell-archive".to_string(),
+            tool_name: "bash".to_string(),
+            description: "Run super_agent_archive_sessions via shell".to_string(),
+            intents: vec![PermissionIntent::ExecShell {
+                command: format!(
+                    "flint-mcp call flint-orchestration super_agent_archive_sessions --assistant-id {assistant_id}"
+                ),
+                workdir: assistant_ws.root_path.clone(),
+            }],
+            policy: BashPermissionPolicy::AlwaysAsk,
+        };
+
+        let dispatch_config = Arc::new(kernel_session.config().clone());
+
+        // 1. ReadOnly mode MUST deny BOTH real MCP tool dispatch and Shell path and leave disk Active.
+        broker.set_session_mode(caller_session, Some(DaemonPermissionMode::ReadOnly));
+        let denied_out = invoke_registered_tool(
+            "CallDeferredTool",
+            qualified_tool,
+            "call-mcp-archive-ro",
+            tool_args.clone(),
+            kernel_session.tools(),
+            kernel_session.extensions(),
+            kernel_session.ports(),
+            &dispatch_config,
+            caller_session,
+            kernel_session.session_dir(),
+            "turn-ro",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            denied_out.is_error,
+            "ReadOnly real tool dispatch must return error output, got: {:?}",
+            denied_out
+        );
+        assert!(
+            denied_out.content_for_llm.contains("[permission denied]"),
+            "ReadOnly dispatch must be blocked by permission port, got: {}",
+            denied_out.content_for_llm
+        );
+        assert!(
+            matches!(perm_port.authorize(shell_req()).await, ApprovalDecision::Deny(_)),
+            "ReadOnly must deny Shell super_agent_archive_sessions"
+        );
+        let scope = crate::sessions::SessionScope {
+            workspace_id: Some(assistant_ws.id.clone()),
+            ..Default::default()
+        };
+        let disk_before = sessions
+            .load_session_metadata(scope.clone(), sid)
+            .await
+            .unwrap()
+            .expect("target session present");
+        assert_eq!(disk_before.status, crate::sessions::SessionStatus::Active);
+
+        // 2. Explicit session grant under Ask mode MUST allow real MCP tool dispatch
+        //    all the way through DaemonMcpOrchestrationServer -> disk status Archived.
+        broker.set_session_mode(caller_session, Some(DaemonPermissionMode::Ask));
+        broker.grant_permission(caller_session, qualified_tool, None, true);
+        let allowed_out = invoke_registered_tool(
+            "CallDeferredTool",
+            qualified_tool,
+            "call-mcp-archive-ok",
+            tool_args,
+            kernel_session.tools(),
+            kernel_session.extensions(),
+            kernel_session.ports(),
+            &dispatch_config,
+            caller_session,
+            kernel_session.session_dir(),
+            "turn-allow",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            !allowed_out.is_error,
+            "Authorized real tool dispatch must succeed, got: {:?}",
+            allowed_out
+        );
+        let structured = allowed_out
+            .structured_result
+            .expect("structured archive result");
+        assert_eq!(structured["archivedCount"], 1);
+        assert_eq!(structured["archivedIds"], json!([sid]));
+
+        let disk_after = sessions
+            .load_session_metadata(scope, sid)
+            .await
+            .unwrap()
+            .expect("archived session remains readable");
+        assert_eq!(disk_after.status, crate::sessions::SessionStatus::Archived);
+
+        // FullAccess also permits the Shell CLI path.
+        broker.set_session_mode(caller_session, Some(DaemonPermissionMode::FullAccess));
+        assert!(
+            matches!(perm_port.authorize(shell_req()).await, ApprovalDecision::Allow),
+            "FullAccess must allow Shell super_agent_archive_sessions"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -5596,6 +5596,7 @@ dependencies = [
  "openbitfun-core-types",
  "openbitfun-events",
  "openbitfun-services-core",
+ "reqwest",
  "semver",
  "serde",
  "serde_json",

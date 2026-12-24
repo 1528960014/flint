@@ -39,6 +39,8 @@ type CoordinatorFactory = Arc<dyn Fn() -> Result<SuperAgentCoordinator, String> 
 pub type AssistantWorkspaceResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 pub type AssistantSessionLister =
     Arc<dyn Fn(ListAssistantSessionsRequest) -> Result<ListAssistantSessionsResponse, String> + Send + Sync>;
+pub type AssistantSessionArchiver =
+    Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>;
 pub type DispatchRequestNormalizer =
     Arc<dyn Fn(DispatchMissionRequest) -> Result<DispatchMissionRequest, String> + Send + Sync>;
 pub type StateChangedHook = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
@@ -55,6 +57,7 @@ pub struct SuperAgentMcpBackend {
     on_workers_stopped: Option<WorkerStopHook>,
     resolve_assistant_workspace: Option<AssistantWorkspaceResolver>,
     list_assistant_sessions: Option<AssistantSessionLister>,
+    archive_assistant_sessions: Option<AssistantSessionArchiver>,
     normalize_dispatch_request: Option<DispatchRequestNormalizer>,
     on_state_changed: Option<StateChangedHook>,
 }
@@ -67,6 +70,7 @@ impl SuperAgentMcpBackend {
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
+            archive_assistant_sessions: None,
             normalize_dispatch_request: None,
             on_state_changed: None,
         }
@@ -79,6 +83,7 @@ impl SuperAgentMcpBackend {
             on_workers_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
+            archive_assistant_sessions: None,
             normalize_dispatch_request: None,
             on_state_changed: None,
         }
@@ -104,6 +109,11 @@ impl SuperAgentMcpBackend {
 
     pub fn with_assistant_session_lister(mut self, lister: AssistantSessionLister) -> Self {
         self.list_assistant_sessions = Some(lister);
+        self
+    }
+
+    pub fn with_assistant_session_archiver(mut self, archiver: AssistantSessionArchiver) -> Self {
+        self.archive_assistant_sessions = Some(archiver);
         self
     }
 
@@ -677,5 +687,76 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
             }
         })?;
         to_json(&response)
+    }
+
+    fn super_agent_archive_sessions(&self, arguments: Value) -> Result<Value, McpToolError> {
+        let assistant_id = arguments
+            .get("assistantId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if assistant_id.is_empty() {
+            return Err(McpToolError::invalid_params(
+                "assistantId must not be empty",
+            ));
+        }
+        let has_session_ids = arguments.get("sessionIds").is_some_and(|v| !v.is_null());
+        let has_preset = arguments.get("preset").is_some_and(|v| !v.is_null());
+        if has_session_ids && has_preset {
+            return Err(McpToolError::invalid_params(
+                "sessionIds and preset are mutually exclusive; specify only one",
+            ));
+        }
+        if !has_session_ids && !has_preset {
+            return Err(McpToolError::invalid_params(
+                "Either sessionIds or preset='completed_delegations' is required",
+            ));
+        }
+        if let Some(raw_ids) = arguments.get("sessionIds").filter(|v| !v.is_null()) {
+            let Some(arr) = raw_ids.as_array() else {
+                return Err(McpToolError::invalid_params("sessionIds must be an array"));
+            };
+            if arr.is_empty() {
+                return Err(McpToolError::invalid_params(
+                    "sessionIds must not be empty",
+                ));
+            }
+            if arr.len() > 100 {
+                return Err(McpToolError::invalid_params(
+                    "sessionIds exceeds maximum batch size of 100",
+                ));
+            }
+            if arr
+                .iter()
+                .any(|item| item.as_str().map(str::trim).is_none_or(str::is_empty))
+            {
+                return Err(McpToolError::invalid_params(
+                    "sessionIds must not contain blank entries",
+                ));
+            }
+        }
+        let archiver = self.archive_assistant_sessions.as_ref().ok_or_else(|| {
+            McpToolError::unavailable(
+                "super_agent_archive_sessions is not wired on this host",
+            )
+        })?;
+        archiver(arguments).map_err(|msg| {
+            if msg.contains("must not be empty")
+                || msg.contains("must not contain")
+                || msg.contains("must be an array")
+                || msg.contains("mutually exclusive")
+                || msg.contains("exceeds maximum")
+                || msg.contains("Ambiguous")
+                || msg.contains("Invalid")
+                || msg.contains("required")
+                || msg.contains("Unsupported")
+            {
+                McpToolError::invalid_params(msg)
+            } else if msg.contains("not found") || msg.contains("unavailable") {
+                McpToolError::not_found(msg)
+            } else {
+                McpToolError::internal(msg)
+            }
+        })
     }
 }

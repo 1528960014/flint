@@ -154,6 +154,19 @@
     "connectionHidden": "{{name}} is hidden from ACP Agents",
     "connectionRestored": "{{name}} is shown in ACP Agents"
   },
+  "updates": {
+    "available": "Update v{{version}}",
+    "action": "Update",
+    "copyCommand": "Copy upgrade command",
+    "commandCopied": "Upgrade command copied",
+    "manualCommandTitle": "Manual upgrade command",
+    "success": "{{name}} updated successfully",
+    "successWithVersion": "{{name}} updated to v{{version}}",
+    "warningTitle": "ACP CLI updated (unverified)",
+    "advancedUnverifiedRegistry": "{{name}} updated to v{{version}}, but the npm registry could not be reached to confirm it is the latest release.",
+    "failedTitle": "Failed to update ACP CLI",
+    "busySessions": "{{name}} has active sessions. Wait until idle before updating."
+  },
   "antigravity": {
     "title": "Antigravity",
     "description": "Sign in to Antigravity with a Google account, Gemini API key, or gcloud ADC. Flint keeps account data in its own isolated home.",
