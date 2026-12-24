@@ -405,6 +405,39 @@ describe('useMiniAppBridge floating Agent routing', () => {
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 2, result: expect.objectContaining({ sessionId: 'saved' }) }), '*');
   });
 
+  it('keeps spark-* topic restoration retryable on failure instead of acknowledging an empty history', async () => {
+    await act(async () => { root.render(<BridgeHarness />); });
+    const iframe = container.querySelector('iframe') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    const sparkTopicId = 'spark-fd6ac95a-1111-4222-8333-444444444444';
+    mocks.agentEnsureSession.mockResolvedValue({
+      sessionId: sparkTopicId,
+      created: false,
+      workspacePath: '/app/decks/q4',
+      workspaceId: 'spark-ws-q4',
+    });
+    mocks.loadSessionHistory
+      .mockRejectedValueOnce(new Error('Failed to load Spark turns'))
+      .mockResolvedValueOnce(undefined);
+
+    await dispatchRpc(iframe, 10, 'agent.ensureSession', { sessionId: sparkTopicId, appDataWorkspace: 'decks/q4' });
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 10, error: expect.anything() }), '*');
+
+    await dispatchRpc(iframe, 11, 'agent.ensureSession', { sessionId: sparkTopicId, appDataWorkspace: 'decks/q4' });
+    expect(mocks.loadSessionHistory).toHaveBeenNthCalledWith(1, sparkTopicId, {
+      includeInternal: true,
+      sparkAppId: app.id,
+    });
+    expect(mocks.loadSessionHistory).toHaveBeenNthCalledWith(2, sparkTopicId, {
+      includeInternal: true,
+      sparkAppId: app.id,
+    });
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 11, result: expect.objectContaining({ sessionId: sparkTopicId }) }),
+      '*',
+    );
+  });
+
   it('restores the exact saved topic only after its hidden history has loaded', async () => {
     await act(async () => { root.render(<BridgeHarness />); });
     const iframe = container.querySelector('iframe') as HTMLIFrameElement;

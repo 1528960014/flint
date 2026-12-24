@@ -38,6 +38,42 @@ function isPeerUnsupportedControlError(error: unknown): boolean {
   return /is local-only and cannot run on peer|is not supported on CLI peer host/i.test(message);
 }
 
+/** 解包 Slipwing 返回的 JSON 错误文本，并对已失效的 Wisp 路由给出可读提示。 */
+export function formatBrowserConnectError(
+  error: unknown,
+  fallback: string,
+  wispRefusedHint?: string,
+): string {
+  const raw = (error instanceof Error ? error.message : String(error ?? '')).trim();
+  if (!raw) return fallback;
+
+  let extracted = raw;
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed: unknown = JSON.parse(raw.slice(jsonStart));
+      if (parsed && typeof parsed === 'object') {
+        const record = parsed as Record<string, unknown>;
+        const candidate = typeof record.error === 'string'
+          ? record.error.trim()
+          : typeof record.message === 'string'
+            ? record.message.trim()
+            : '';
+        if (candidate) {
+          extracted = candidate;
+        }
+      }
+    } catch {
+      // 非 JSON 报错保持原文展示
+    }
+  }
+
+  if (wispRefusedHint && /wisp engine refused the connection/i.test(extracted)) {
+    return `${wispRefusedHint} (${extracted})`;
+  }
+  return extracted;
+}
+
 type SlipwingBrowserConnectionStatus = {
   status: 'connected' | 'stale' | 'disconnected' | string;
   connected: boolean;
@@ -250,10 +286,15 @@ const DeviceControlSettingsPage: React.FC = () => {
       setSlipwingStatus(nextSlipwing);
       notificationService.success(t(edgeTarget ? 'computerUse.slipwing.browserConnectSuccessEdge' : 'computerUse.slipwing.browserConnectSuccess'), { duration: 2500 });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error ?? '');
-      log.error('slipwing_browser_connect failed', error);
-      setBrowserConnectError(message || t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
-      notificationService.error(t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
+      const fallback = t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed');
+      const message = formatBrowserConnectError(
+        error,
+        fallback,
+        t('computerUse.slipwing.browserConnectWispRefused'),
+      );
+      log.warn('slipwing_browser_connect failed', { message, error });
+      setBrowserConnectError(message);
+      notificationService.error(message);
       await refreshComputerUseStatus();
     } finally {
       setBrowserConnectPending(false);

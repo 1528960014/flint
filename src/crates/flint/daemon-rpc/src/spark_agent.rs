@@ -12,8 +12,8 @@ use crate::{
 };
 use flint_kernel::{
     ApprovalDecision, DualInputQueue, HostPorts, KernelSession, KernelTool, LocalWorkspacePort,
-    NoopCheckpointPort, PermissionPort, PermissionRequest, ScopeId, ToolCtx, ToolError, ToolOutput,
-    ToolUpdateSink,
+    NoopCheckpointPort, PermissionPort, PermissionRequest, ScopeId, SessionEntry, SessionEntryKind,
+    SessionTree, ToolCtx, ToolError, ToolOutput, ToolUpdateSink,
 };
 use flint_spark_runtime::{
     agent_bridge::{require_enabled_agent_permissions, MiniAppAgentRateLimiter},
@@ -256,6 +256,7 @@ mod tests;
 pub(super) fn register(router: &mut DaemonRouter, store: &Arc<RemoteSparkVoiceStore>) {
     for verb in [
         "ensure_session",
+        "load_session_history",
         "run",
         "cancel",
         "turn_text",
@@ -276,6 +277,14 @@ pub(super) fn register(router: &mut DaemonRouter, store: &Arc<RemoteSparkVoiceSt
                         Ok(json!({"sessionId":s.id, "workspacePath":s.root,
                             "workspaceId":format!("spark-ws-{}", super::sha256_hex(s.root.to_string_lossy().as_bytes())),
                             "created":s.created}))
+                    }
+                    "load_session_history" => {
+                        let store = store.clone();
+                        let app = app.clone();
+                        let req = req.clone();
+                        tokio::task::spawn_blocking(move || load_session_history(&store, &app, &req))
+                            .await
+                            .map_err(|e| format!("Failed to join Spark session history read: {e}"))?
                     }
                     "run" => run(store, &app, req, grant.rate_limit_per_minute.unwrap_or(0), events).await,
                     "cancel_stale_runs" => {
@@ -356,10 +365,21 @@ async fn run(
     // Publish terminal events only after the authoritative text is readable.
     let terminal = Arc::new(std::sync::Mutex::new(None));
     let capture = terminal.clone();
+    let tool_outcomes: Arc<std::sync::Mutex<Vec<PersistedSparkToolOutcome>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture_tool_outcomes = tool_outcomes.clone();
     let stream = events.clone();
     let bridge = Arc::new(DaemonEventBridge::with_publisher(
         s.id.clone(),
         Arc::new(move |name, payload| {
+            if name == "agentic://tool-event" {
+                if let Some(outcome) = extract_structured_tool_outcome_from_event(&payload) {
+                    capture_tool_outcomes
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(outcome);
+                }
+            }
             if matches!(
                 name,
                 "agentic://dialog-turn-completed"
@@ -373,13 +393,23 @@ async fn run(
             }
         }),
     ));
+    let explicit_display_text = extract_str(req, &["displayText"])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     bridge.set_next_turn_metadata(TurnStartMetadata {
-        user_input: extract_str(req, &["displayText"])
-            .unwrap_or("Spark agent run")
-            .into(),
+        user_input: explicit_display_text
+            .clone()
+            .unwrap_or_else(|| "Spark agent run".into()),
         workspace_path: Some(s.root.to_string_lossy().into_owned()),
         ..Default::default()
     });
+    // 持久化独立 displayText 元数据（按 sha256(turnId) 命名），历史恢复时优先展示给用户而非内部 Prompt JSON。
+    // 若调用方显式传了 displayText，落盘失败必须报错阻止提交，防止重启后退回暴露原始内部 Prompt JSON。
+    if let Some(ref dt) = explicit_display_text {
+        persist_spark_turn_meta(&s.dir, &s.id, &turn, Some(dt.as_str()), &[])
+            .map_err(|e| format!("Failed to persist Spark turn displayText: {e}"))?;
+    }
     let ports = HostPorts {
         workspace: Arc::new(LocalWorkspacePort::new(&s.root)),
         permissions: Arc::new(NoAmbientPermissions),
@@ -431,6 +461,19 @@ async fn run(
         let outcome = kernel
             .submit_turn_with_id_and_cancel_epoch(Some(turn.clone()), prompt, images, epoch)
             .await;
+        // 持久化本轮工具级结构化终态（completed / cancelled / error），供历史恢复优先采用而非猜测正文
+        let recorded_tool_outcomes = std::mem::take(
+            &mut *tool_outcomes.lock().unwrap_or_else(|p| p.into_inner()),
+        );
+        if !recorded_tool_outcomes.is_empty() {
+            let _ = persist_spark_turn_meta(
+                &s.dir,
+                &s.id,
+                &turn,
+                explicit_display_text.as_deref(),
+                &recorded_tool_outcomes,
+            );
+        }
         let mut table = store.spark_agents.runs.lock().await;
         if let Some(run) = table.get_mut(&key) {
             run.status = match outcome {
@@ -451,4 +494,1121 @@ async fn run(
         }
     });
     Ok(receipt)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct PersistedTurnReceipt {
+    session_id: String,
+    turn_id: String,
+    status: String,
+    has_final_response: bool,
+    #[serde(default)]
+    ended_at_ms: u64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct PersistedSparkToolOutcome {
+    call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_name: Option<String>,
+    status: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedSparkTurnMeta {
+    session_id: String,
+    turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tool_outcomes: Vec<PersistedSparkToolOutcome>,
+}
+
+fn persist_spark_turn_meta(
+    session_dir: &Path,
+    session_id: &str,
+    turn_id: &str,
+    display_text: Option<&str>,
+    tool_outcomes: &[PersistedSparkToolOutcome],
+) -> Result<(), String> {
+    let meta_dir = session_dir.join(".state").join("turn-meta");
+    std::fs::create_dir_all(&meta_dir)
+        .map_err(|e| format!("Failed to prepare Spark turn metadata directory: {e}"))?;
+    let meta_path = meta_dir.join(format!("{}.json", super::sha256_hex(turn_id.as_bytes())));
+    let payload = PersistedSparkTurnMeta {
+        session_id: session_id.to_owned(),
+        turn_id: turn_id.to_owned(),
+        display_text: display_text.map(str::to_owned),
+        tool_outcomes: tool_outcomes.to_vec(),
+    };
+    let value = serde_json::to_value(&payload)
+        .map_err(|e| format!("Failed to serialize Spark turn metadata: {e}"))?;
+    crate::config::atomic_write_json(&meta_path, &value)
+        .map_err(|e| format!("Failed to persist Spark turn metadata: {e}"))
+}
+
+fn dir_has_any_entry(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
+/// 检查会话目录是否存在执行痕迹（回执 / turn-meta / Kernel meta.json / traces）。
+/// 一旦存在任何执行痕迹而 session.jsonl 缺失或空洞，绝不可误判为权威空会话。
+fn has_spark_execution_evidence(session_dir: &Path) -> bool {
+    dir_has_any_entry(&session_dir.join(".state").join("turn-receipts"))
+        || dir_has_any_entry(&session_dir.join(".state").join("turn-meta"))
+        || session_dir.join(".state").join("meta.json").is_file()
+        || dir_has_any_entry(&session_dir.join("traces"))
+}
+
+fn load_spark_turn_receipts(
+    session_dir: &Path,
+    expected_session_id: &str,
+) -> std::collections::HashMap<String, PersistedTurnReceipt> {
+    let mut receipts = std::collections::HashMap::new();
+    let dir = session_dir.join(".state").join("turn-receipts");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return receipts;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(receipt) = serde_json::from_slice::<PersistedTurnReceipt>(&raw) else {
+            continue;
+        };
+        if receipt.session_id == expected_session_id && !receipt.turn_id.is_empty() {
+            receipts.insert(receipt.turn_id.clone(), receipt);
+        }
+    }
+    receipts
+}
+
+fn load_spark_turn_metas(
+    session_dir: &Path,
+    expected_session_id: &str,
+) -> std::collections::HashMap<String, PersistedSparkTurnMeta> {
+    let mut out = std::collections::HashMap::new();
+    let dir = session_dir.join(".state").join("turn-meta");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<PersistedSparkTurnMeta>(&raw) else {
+            continue;
+        };
+        if meta.session_id == expected_session_id && !meta.turn_id.is_empty() {
+            out.insert(meta.turn_id.clone(), meta);
+        }
+    }
+    out
+}
+
+fn normalize_receipt_turn_status(receipt: &PersistedTurnReceipt) -> &'static str {
+    match receipt.status.as_str() {
+        "completed" => "completed",
+        "cancelled" => "cancelled",
+        "inprogress" => "inprogress",
+        "stopped_max_turns" | "stopped_max_cost" => {
+            if receipt.has_final_response {
+                "completed"
+            } else {
+                "error"
+            }
+        }
+        _ => "error",
+    }
+}
+
+fn extract_wire_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for part in parts {
+                let text = match part {
+                    Value::String(s) => Some(s.as_str()),
+                    Value::Object(map) => {
+                        if map.get("thought").and_then(Value::as_bool) == Some(true) {
+                            None
+                        } else {
+                            let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
+                            if matches!(kind, "" | "text" | "input_text" | "output_text") {
+                                map.get("text").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(t) = text.filter(|s| !s.is_empty()) {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(t);
+                }
+            }
+            out
+        }
+        _ => String::new(),
+    }
+}
+
+const CANCELLED_TOOL_OUTPUT_SENTINELS: &[&str] = &[
+    "[interrupted by the user before this finished]",
+    "tool execution cancelled",
+    "[blocked by hook] turn cancelled",
+    "[permission denied] turn cancelled",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolOutcomeKind {
+    Completed,
+    Cancelled,
+    Error,
+}
+
+fn is_exact_cancelled_tool_sentinel(output: &str) -> bool {
+    let trimmed = output.trim();
+    CANCELLED_TOOL_OUTPUT_SENTINELS
+        .iter()
+        .any(|sentinel| trimmed == *sentinel)
+}
+
+fn parse_tool_outcome_kind(status: &str) -> Option<ToolOutcomeKind> {
+    match status {
+        "completed" => Some(ToolOutcomeKind::Completed),
+        "cancelled" => Some(ToolOutcomeKind::Cancelled),
+        "error" => Some(ToolOutcomeKind::Error),
+        _ => None,
+    }
+}
+
+/// 从实时 `agentic://tool-event` 载荷提取工具级结构化终态，避免重启后仅靠工具正文猜测成败或取消。
+fn extract_structured_tool_outcome_from_event(
+    payload: &Value,
+) -> Option<PersistedSparkToolOutcome> {
+    let tool_event = payload.get("toolEvent")?.as_object()?;
+    let event_type = tool_event.get("event_type").and_then(Value::as_str)?;
+    let call_id = tool_event
+        .get("tool_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let tool_name = tool_event
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let status = match event_type {
+        "Completed" => {
+            let structured_cancelled = tool_event
+                .get("result")
+                .and_then(|r| r.get("cancelled"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if structured_cancelled {
+                "cancelled"
+            } else {
+                "completed"
+            }
+        }
+        "Cancelled" => "cancelled",
+        "Rejected" => {
+            let reason = tool_event
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_exact_cancelled_tool_sentinel(reason) {
+                "cancelled"
+            } else {
+                "error"
+            }
+        }
+        "Failed" => {
+            let err = tool_event
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_exact_cancelled_tool_sentinel(err) {
+                "cancelled"
+            } else {
+                "error"
+            }
+        }
+        _ => return None,
+    };
+    Some(PersistedSparkToolOutcome {
+        call_id,
+        tool_name,
+        status: status.to_owned(),
+    })
+}
+
+/// 无结构化工具终态时的旧历史兼容兜底：仅对整段 trimmed 精确等于 Kernel 已知取消哨兵判 cancelled，
+/// 严禁对长正文做 `.contains(...)` 子串匹配，防止正常文件内容误判为取消。
+fn classify_tool_outcome(
+    output: &str,
+    explicit_error: bool,
+    explicit_cancelled: bool,
+) -> ToolOutcomeKind {
+    if explicit_cancelled || is_exact_cancelled_tool_sentinel(output) {
+        ToolOutcomeKind::Cancelled
+    } else if explicit_error {
+        ToolOutcomeKind::Error
+    } else {
+        ToolOutcomeKind::Completed
+    }
+}
+
+fn take_structured_tool_outcome(
+    outcomes: &[PersistedSparkToolOutcome],
+    used: &mut [bool],
+    raw_call_id: Option<&str>,
+    tool_name: Option<&str>,
+) -> Option<ToolOutcomeKind> {
+    if let Some(call_id) = raw_call_id.filter(|s| !s.is_empty()) {
+        if let Some((pos, kind)) = outcomes.iter().enumerate().find_map(|(i, o)| {
+            if used[i] || o.call_id != call_id {
+                return None;
+            }
+            parse_tool_outcome_kind(&o.status).map(|k| (i, k))
+        }) {
+            used[pos] = true;
+            return Some(kind);
+        }
+        // Gemini Native 的实时事件 call_id 采用 "{tool_name}::{raw_id}" 编码，
+        // 而 session.jsonl 中落盘的 functionCall/functionResponse id 为原始 raw_id。
+        if let Some((pos, kind)) = outcomes.iter().enumerate().find_map(|(i, o)| {
+            if used[i] {
+                return None;
+            }
+            let (enc_name, enc_id) = o.call_id.split_once("::")?;
+            if enc_id != call_id {
+                return None;
+            }
+            let name_matches = tool_name.is_none_or(|tn| {
+                tn.is_empty() || tn == enc_name || o.tool_name.as_deref() == Some(tn)
+            });
+            if !name_matches {
+                return None;
+            }
+            parse_tool_outcome_kind(&o.status).map(|k| (i, k))
+        }) {
+            used[pos] = true;
+            return Some(kind);
+        }
+    } else if let Some(name) = tool_name.filter(|s| !s.is_empty()) {
+        if let Some((pos, kind)) = outcomes.iter().enumerate().find_map(|(i, o)| {
+            if used[i] || o.tool_name.as_deref() != Some(name) {
+                return None;
+            }
+            parse_tool_outcome_kind(&o.status).map(|k| (i, k))
+        }) {
+            used[pos] = true;
+            return Some(kind);
+        }
+    }
+    None
+}
+
+fn apply_tool_outcome(item: &mut Value, output: String, kind: ToolOutcomeKind, ts: u64) {
+    match kind {
+        ToolOutcomeKind::Completed => {
+            item["toolResult"] = json!({
+                "result": output,
+                "success": true,
+            });
+            item["status"] = json!("completed");
+        }
+        ToolOutcomeKind::Cancelled => {
+            item["toolResult"] = json!({
+                "result": output,
+                "success": false,
+                "error": output,
+            });
+            item["status"] = json!("cancelled");
+        }
+        ToolOutcomeKind::Error => {
+            item["toolResult"] = json!({
+                "result": output,
+                "success": false,
+                "error": output,
+            });
+            item["status"] = json!("error");
+        }
+    }
+    item["endTime"] = json!(ts);
+}
+
+fn extract_gemini_response_parts(response: &Value) -> (String, bool, bool) {
+    if let Some(obj) = response.as_object() {
+        let explicit_cancelled = obj.get("cancelled").and_then(Value::as_bool) == Some(true)
+            || obj.get("status").and_then(Value::as_str) == Some("cancelled");
+        let explicit_error = obj.get("is_error").and_then(Value::as_bool) == Some(true)
+            || obj.get("isError").and_then(Value::as_bool) == Some(true)
+            || obj.get("status").and_then(Value::as_str) == Some("error");
+        if let Some(err) = obj.get("error") {
+            let text = err
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| err.to_string());
+            return (text, true, explicit_cancelled);
+        }
+        if let Some(out) = obj.get("output") {
+            let text = out
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| out.to_string());
+            return (text, explicit_error, explicit_cancelled);
+        }
+        if let Some(res) = obj.get("result") {
+            let text = res
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| res.to_string());
+            return (text, explicit_error, explicit_cancelled);
+        }
+    }
+    let text = response
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| response.to_string());
+    (text, false, false)
+}
+
+fn parse_tool_arguments(raw: &Value) -> Value {
+    match raw {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "raw": s })),
+        Value::Object(_) | Value::Array(_) => raw.clone(),
+        _ => json!({}),
+    }
+}
+
+fn project_spark_session_turns(
+    session_id: &str,
+    entries: &[&SessionEntry],
+    receipts: &std::collections::HashMap<String, PersistedTurnReceipt>,
+    turn_metas: &std::collections::HashMap<String, PersistedSparkTurnMeta>,
+    limit: Option<usize>,
+) -> Vec<Value> {
+    struct TurnAcc {
+        turn_id: String,
+        start_time: u64,
+        end_time: u64,
+        user_content: String,
+        display_text: Option<String>,
+        text_items: Vec<Value>,
+        thinking_items: Vec<Value>,
+        tool_items: Vec<Value>,
+        /// 同一个原始 call_id 在单 Turn 内可能跨多次模型响应重复出现（如 Gemini 合成 gcall_1），
+        /// 按出现顺序记录索引列表，仅用于关联对应的工具返回。
+        tool_indices_by_call_id: std::collections::HashMap<String, Vec<usize>>,
+        /// 本轮实时执行落盘的工具级结构化终态，历史恢复优先使用而非猜测正文。
+        structured_tool_outcomes: Vec<PersistedSparkToolOutcome>,
+        structured_tool_outcomes_used: Vec<bool>,
+        next_order_index: usize,
+        explicit_status: Option<String>,
+    }
+
+    fn resolve_tool_index(
+        tool_items: &[Value],
+        indices_by_call_id: &std::collections::HashMap<String, Vec<usize>>,
+        call_id: &str,
+    ) -> Option<usize> {
+        let indices = indices_by_call_id.get(call_id)?;
+        indices
+            .iter()
+            .copied()
+            .find(|&idx| tool_items.get(idx).and_then(|v| v.get("toolResult")).is_none())
+            .or_else(|| indices.last().copied())
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, TurnAcc> = std::collections::HashMap::new();
+
+    for entry in entries {
+        let Some(turn_id) = entry.turn_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let ts = entry.timestamp_ms;
+        let acc = map.entry(turn_id.to_owned()).or_insert_with(|| {
+            order.push(turn_id.to_owned());
+            let persisted_meta = turn_metas.get(turn_id);
+            let display_text = persisted_meta
+                .and_then(|m| m.display_text.as_deref())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let structured_tool_outcomes = persisted_meta
+                .map(|m| m.tool_outcomes.clone())
+                .unwrap_or_default();
+            let structured_tool_outcomes_used = vec![false; structured_tool_outcomes.len()];
+            TurnAcc {
+                turn_id: turn_id.to_owned(),
+                start_time: ts,
+                end_time: ts,
+                user_content: String::new(),
+                display_text,
+                text_items: Vec::new(),
+                thinking_items: Vec::new(),
+                tool_items: Vec::new(),
+                tool_indices_by_call_id: std::collections::HashMap::new(),
+                structured_tool_outcomes,
+                structured_tool_outcomes_used,
+                next_order_index: 0,
+                explicit_status: None,
+            }
+        });
+        if ts > 0 {
+            if acc.start_time == 0 || ts < acc.start_time {
+                acc.start_time = ts;
+            }
+            if ts > acc.end_time {
+                acc.end_time = ts;
+            }
+        }
+
+        match &entry.kind {
+            SessionEntryKind::ExtensionState {
+                extension_id,
+                payload,
+            } if extension_id == "spark.turn_meta" => {
+                if let Some(dt) = payload.get("displayText").and_then(Value::as_str) {
+                    if !dt.trim().is_empty() {
+                        acc.display_text = Some(dt.to_owned());
+                    }
+                }
+                if let Some(st) = payload.get("status").and_then(Value::as_str) {
+                    if matches!(st, "completed" | "cancelled" | "error" | "inprogress") {
+                        acc.explicit_status = Some(st.to_owned());
+                    }
+                }
+                if let Some(list) = payload.get("toolOutcomes").and_then(Value::as_array) {
+                    for raw in list {
+                        if let Ok(outcome) =
+                            serde_json::from_value::<PersistedSparkToolOutcome>(raw.clone())
+                        {
+                            acc.structured_tool_outcomes.push(outcome);
+                            acc.structured_tool_outcomes_used.push(false);
+                        }
+                    }
+                }
+            }
+            SessionEntryKind::WireItem {
+                wire, display_hint, ..
+            } => {
+                let role = wire.get("role").and_then(Value::as_str).unwrap_or("");
+                let item_type = wire.get("type").and_then(Value::as_str).unwrap_or("");
+
+                if role == "user" || (item_type == "message" && role == "user") {
+                    // Anthropic 的 tool_result 挂在 role == "user" 的 content 数组里，先尝试绑定工具结果
+                    if let Some(parts) = wire.get("content").and_then(Value::as_array) {
+                        for part in parts {
+                            if part.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                if let Some(call_id) =
+                                    part.get("tool_use_id").and_then(Value::as_str)
+                                {
+                                    if let Some(idx) = resolve_tool_index(
+                                        &acc.tool_items,
+                                        &acc.tool_indices_by_call_id,
+                                        call_id,
+                                    ) {
+                                        let is_err = part
+                                            .get("is_error")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        let output = part
+                                            .get("content")
+                                            .map(extract_wire_text)
+                                            .unwrap_or_default();
+                                        let tool_name = acc.tool_items[idx]
+                                            .get("toolName")
+                                            .and_then(Value::as_str);
+                                        let kind = take_structured_tool_outcome(
+                                            &acc.structured_tool_outcomes,
+                                            &mut acc.structured_tool_outcomes_used,
+                                            Some(call_id),
+                                            tool_name,
+                                        )
+                                        .unwrap_or_else(|| {
+                                            classify_tool_outcome(&output, is_err, false)
+                                        });
+                                        apply_tool_outcome(
+                                            &mut acc.tool_items[idx],
+                                            output,
+                                            kind,
+                                            ts,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Gemini Native 的 functionResponse 也挂在 role == "user" 的 parts 数组里
+                    if let Some(parts) = wire.get("parts").and_then(Value::as_array) {
+                        for part in parts {
+                            if let Some(fr) = part.get("functionResponse").and_then(Value::as_object)
+                            {
+                                let fr_id = fr
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty());
+                                let fr_name = fr.get("name").and_then(Value::as_str).unwrap_or("");
+                                let target_idx = fr_id
+                                    .and_then(|id| {
+                                        resolve_tool_index(
+                                            &acc.tool_items,
+                                            &acc.tool_indices_by_call_id,
+                                            id,
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        // 兼容省略 id 的旧 Gemini functionResponse：按先后顺序匹配首个同 toolName 且尚未回填结果的调用
+                                        if fr_name.is_empty() {
+                                            return None;
+                                        }
+                                        acc.tool_items.iter().position(|item| {
+                                            item.get("toolName").and_then(Value::as_str)
+                                                == Some(fr_name)
+                                                && item.get("toolResult").is_none()
+                                        })
+                                    });
+                                if let Some(idx) = target_idx {
+                                    let (output, explicit_err, explicit_cancel) = fr
+                                        .get("response")
+                                        .map(extract_gemini_response_parts)
+                                        .unwrap_or_else(|| (String::new(), false, false));
+                                    let tool_name = (!fr_name.is_empty())
+                                        .then_some(fr_name)
+                                        .or_else(|| {
+                                            acc.tool_items[idx]
+                                                .get("toolName")
+                                                .and_then(Value::as_str)
+                                        });
+                                    let kind = take_structured_tool_outcome(
+                                        &acc.structured_tool_outcomes,
+                                        &mut acc.structured_tool_outcomes_used,
+                                        fr_id,
+                                        tool_name,
+                                    )
+                                    .unwrap_or_else(|| {
+                                        classify_tool_outcome(
+                                            &output,
+                                            explicit_err,
+                                            explicit_cancel,
+                                        )
+                                    });
+                                    apply_tool_outcome(&mut acc.tool_items[idx], output, kind, ts);
+                                }
+                            }
+                        }
+                    }
+                    if acc.user_content.is_empty() {
+                        // 同时支持 OpenAI/Anthropic 的 content 字段与 Gemini Native 的 parts 字段，避免截断成 120 字符 preview
+                        let text = wire
+                            .get("content")
+                            .or_else(|| wire.get("parts"))
+                            .map(extract_wire_text)
+                            .unwrap_or_default();
+                        if !text.is_empty() {
+                            acc.user_content = text;
+                        } else if let Some(preview) =
+                            display_hint.as_ref().and_then(|h| h.preview.as_deref())
+                        {
+                            acc.user_content = preview.to_owned();
+                        }
+                    }
+                } else if role == "model" {
+                    // Gemini Native 写盘格式：{ "role": "model", "parts": [{ "text" | "thought" | "functionCall" }] }
+                    if let Some(parts) = wire.get("parts").and_then(Value::as_array) {
+                        for (part_idx, part) in parts.iter().enumerate() {
+                            let Some(obj) = part.as_object() else {
+                                continue;
+                            };
+                            if obj.get("thought").and_then(Value::as_bool) == Some(true) {
+                                if let Some(t) =
+                                    obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                                {
+                                    let order_idx = acc.next_order_index;
+                                    acc.next_order_index += 1;
+                                    acc.thinking_items.push(json!({
+                                        "id": format!("{}-thinking-{}", entry.id, order_idx),
+                                        "content": t,
+                                        "isStreaming": false,
+                                        "isCollapsed": true,
+                                        "timestamp": ts,
+                                        "orderIndex": order_idx,
+                                        "status": "completed",
+                                    }));
+                                }
+                                continue;
+                            }
+                            if let Some(t) =
+                                obj.get("text").and_then(Value::as_str).filter(|s| !s.is_empty())
+                            {
+                                let order_idx = acc.next_order_index;
+                                acc.next_order_index += 1;
+                                acc.text_items.push(json!({
+                                    "id": format!("{}-text-{}", entry.id, order_idx),
+                                    "content": t,
+                                    "isStreaming": false,
+                                    "isMarkdown": true,
+                                    "timestamp": ts,
+                                    "orderIndex": order_idx,
+                                    "status": "completed",
+                                }));
+                            } else if let Some(fc) =
+                                obj.get("functionCall").and_then(Value::as_object)
+                            {
+                                let call_id = fc
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                let name = fc
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_owned();
+                                let input =
+                                    parse_tool_arguments(fc.get("args").unwrap_or(&Value::Null));
+                                let order_idx = acc.next_order_index;
+                                acc.next_order_index += 1;
+                                // Gemini 无原始 ID 时每轮会复用合成的 gcall_1；前端展示 ID 必须在 Turn 内唯一，
+                                // 原始 call_id 仅用于关联对应的 functionResponse，防止被 healDuplicateToolEntriesAcrossRounds 去重丢记录。
+                                let display_id =
+                                    format!("{}:{}:tool-{}", entry.id, part_idx, order_idx);
+                                let idx = acc.tool_items.len();
+                                acc.tool_items.push(json!({
+                                    "id": display_id,
+                                    "toolName": name,
+                                    "toolCall": { "id": display_id, "input": input },
+                                    "startTime": ts,
+                                    "orderIndex": order_idx,
+                                    "status": "pending",
+                                }));
+                                if !call_id.is_empty() {
+                                    acc.tool_indices_by_call_id
+                                        .entry(call_id)
+                                        .or_default()
+                                        .push(idx);
+                                }
+                            }
+                        }
+                    }
+                } else if role == "assistant" || (item_type == "message" && role == "assistant") {
+                    if let Some(reasoning) = wire
+                        .get("reasoning_content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let order_idx = acc.next_order_index;
+                        acc.next_order_index += 1;
+                        acc.thinking_items.push(json!({
+                            "id": format!("{}-thinking-{}", entry.id, order_idx),
+                            "content": reasoning,
+                            "isStreaming": false,
+                            "isCollapsed": true,
+                            "timestamp": ts,
+                            "orderIndex": order_idx,
+                            "status": "completed",
+                        }));
+                    }
+                    if let Some(parts) = wire.get("content").and_then(Value::as_array) {
+                        for part in parts {
+                            match part.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "thinking" => {
+                                    if let Some(t) = part
+                                        .get("thinking")
+                                        .or_else(|| part.get("text"))
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        let order_idx = acc.next_order_index;
+                                        acc.next_order_index += 1;
+                                        acc.thinking_items.push(json!({
+                                            "id": format!("{}-thinking-{}", entry.id, order_idx),
+                                            "content": t,
+                                            "isStreaming": false,
+                                            "isCollapsed": true,
+                                            "timestamp": ts,
+                                            "orderIndex": order_idx,
+                                            "status": "completed",
+                                        }));
+                                    }
+                                }
+                                "tool_use" => {
+                                    let call_id = part
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    let name = part
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("tool")
+                                        .to_owned();
+                                    let input =
+                                        part.get("input").cloned().unwrap_or_else(|| json!({}));
+                                    let order_idx = acc.next_order_index;
+                                    acc.next_order_index += 1;
+                                    let id = if call_id.is_empty() {
+                                        format!("{}-tool-{}", entry.id, order_idx)
+                                    } else {
+                                        call_id.clone()
+                                    };
+                                    let idx = acc.tool_items.len();
+                                    acc.tool_items.push(json!({
+                                        "id": id,
+                                        "toolName": name,
+                                        "toolCall": { "id": id, "input": input },
+                                        "startTime": ts,
+                                        "orderIndex": order_idx,
+                                        "status": "pending",
+                                    }));
+                                    if !call_id.is_empty() {
+                                        acc.tool_indices_by_call_id
+                                            .entry(call_id)
+                                            .or_default()
+                                            .push(idx);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let text = wire
+                        .get("content")
+                        .map(extract_wire_text)
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        let order_idx = acc.next_order_index;
+                        acc.next_order_index += 1;
+                        acc.text_items.push(json!({
+                            "id": format!("{}-text-{}", entry.id, order_idx),
+                            "content": text,
+                            "isStreaming": false,
+                            "isMarkdown": true,
+                            "timestamp": ts,
+                            "orderIndex": order_idx,
+                            "status": "completed",
+                        }));
+                    }
+                    if let Some(calls) = wire.get("tool_calls").and_then(Value::as_array) {
+                        for tc in calls {
+                            let call_id = tc
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            let func = tc.get("function").unwrap_or(&Value::Null);
+                            let name = func
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_owned();
+                            let input = parse_tool_arguments(
+                                func.get("arguments").unwrap_or(&Value::Null),
+                            );
+                            let order_idx = acc.next_order_index;
+                            acc.next_order_index += 1;
+                            let id = if call_id.is_empty() {
+                                format!("{}-tool-{}", entry.id, order_idx)
+                            } else {
+                                call_id.clone()
+                            };
+                            let idx = acc.tool_items.len();
+                            acc.tool_items.push(json!({
+                                "id": id,
+                                "toolName": name,
+                                "toolCall": { "id": id, "input": input },
+                                "startTime": ts,
+                                "orderIndex": order_idx,
+                                "status": "pending",
+                            }));
+                            if !call_id.is_empty() {
+                                acc.tool_indices_by_call_id
+                                    .entry(call_id)
+                                    .or_default()
+                                    .push(idx);
+                            }
+                        }
+                    }
+                } else if role == "tool" {
+                    if let Some(call_id) = wire.get("tool_call_id").and_then(Value::as_str) {
+                        if let Some(idx) =
+                            resolve_tool_index(&acc.tool_items, &acc.tool_indices_by_call_id, call_id)
+                        {
+                            let output = wire
+                                .get("content")
+                                .map(extract_wire_text)
+                                .unwrap_or_default();
+                            let tool_name = acc.tool_items[idx]
+                                .get("toolName")
+                                .and_then(Value::as_str);
+                            let kind = take_structured_tool_outcome(
+                                &acc.structured_tool_outcomes,
+                                &mut acc.structured_tool_outcomes_used,
+                                Some(call_id),
+                                tool_name,
+                            )
+                            .unwrap_or_else(|| classify_tool_outcome(&output, false, false));
+                            apply_tool_outcome(&mut acc.tool_items[idx], output, kind, ts);
+                        }
+                    }
+                } else if item_type == "function_call" {
+                    let call_id = wire
+                        .get("call_id")
+                        .or_else(|| wire.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let name = wire
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let input =
+                        parse_tool_arguments(wire.get("arguments").unwrap_or(&Value::Null));
+                    let order_idx = acc.next_order_index;
+                    acc.next_order_index += 1;
+                    let id = if call_id.is_empty() {
+                        format!("{}-tool-{}", entry.id, order_idx)
+                    } else {
+                        call_id.clone()
+                    };
+                    let idx = acc.tool_items.len();
+                    acc.tool_items.push(json!({
+                        "id": id,
+                        "toolName": name,
+                        "toolCall": { "id": id, "input": input },
+                        "startTime": ts,
+                        "orderIndex": order_idx,
+                        "status": "pending",
+                    }));
+                    if !call_id.is_empty() {
+                        acc.tool_indices_by_call_id
+                            .entry(call_id)
+                            .or_default()
+                            .push(idx);
+                    }
+                } else if item_type == "function_call_output" {
+                    if let Some(call_id) = wire.get("call_id").and_then(Value::as_str) {
+                        if let Some(idx) =
+                            resolve_tool_index(&acc.tool_items, &acc.tool_indices_by_call_id, call_id)
+                        {
+                            let output = wire
+                                .get("output")
+                                .map(extract_wire_text)
+                                .unwrap_or_default();
+                            let tool_name = acc.tool_items[idx]
+                                .get("toolName")
+                                .and_then(Value::as_str);
+                            let kind = take_structured_tool_outcome(
+                                &acc.structured_tool_outcomes,
+                                &mut acc.structured_tool_outcomes_used,
+                                Some(call_id),
+                                tool_name,
+                            )
+                            .unwrap_or_else(|| classify_tool_outcome(&output, false, false));
+                            apply_tool_outcome(&mut acc.tool_items[idx], output, kind, ts);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut turns: Vec<Value> = order
+        .into_iter()
+        .enumerate()
+        .filter_map(|(turn_index, tid)| {
+            let mut acc = map.remove(&tid)?;
+            let receipt = receipts.get(&acc.turn_id);
+            let user_text = acc.display_text.unwrap_or(acc.user_content);
+            // 严格依据 Kernel 真实 TurnReceipt 决定终态与 hasFinalResponse；无回执的未完成轮次保留 inprogress
+            let (status, has_final, error_msg, end_time) = if let Some(r) = receipt {
+                let st = normalize_receipt_turn_status(r).to_owned();
+                let end = if r.ended_at_ms > 0 {
+                    r.ended_at_ms.max(acc.end_time)
+                } else {
+                    acc.end_time
+                };
+                (st, r.has_final_response, r.error.clone(), end)
+            } else if let Some(st) = acc.explicit_status {
+                let has_final = st == "completed" && !acc.text_items.is_empty();
+                (st, has_final, None, acc.end_time)
+            } else {
+                ("inprogress".to_owned(), false, None, acc.end_time)
+            };
+            // 未回包的工具调用绝不可误标 completed：终态轮次按 error / cancelled 收敛，进行中保留 pending
+            let unsettled_tool_status = match status.as_str() {
+                "error" => Some("error"),
+                "cancelled" | "completed" => Some("cancelled"),
+                _ => None,
+            };
+            if let Some(final_tool_status) = unsettled_tool_status {
+                for item in &mut acc.tool_items {
+                    if item.get("toolResult").is_none()
+                        && item.get("status").and_then(Value::as_str) == Some("pending")
+                    {
+                        item["status"] = json!(final_tool_status);
+                    }
+                }
+            }
+            let has_model_output = !acc.text_items.is_empty()
+                || !acc.tool_items.is_empty()
+                || !acc.thinking_items.is_empty();
+            let model_rounds = if has_model_output {
+                vec![json!({
+                    "id": format!("{}-round-0", acc.turn_id),
+                    "turnId": acc.turn_id,
+                    "roundIndex": 0,
+                    "timestamp": acc.start_time,
+                    "textItems": acc.text_items,
+                    "toolItems": acc.tool_items,
+                    "thinkingItems": acc.thinking_items,
+                    "startTime": acc.start_time,
+                    "endTime": end_time,
+                    "status": status,
+                })]
+            } else {
+                Vec::new()
+            };
+            let mut turn_obj = json!({
+                "turnId": acc.turn_id,
+                "turnIndex": turn_index,
+                "sessionId": session_id,
+                "timestamp": acc.start_time,
+                "kind": "user_dialog",
+                "agentType": "Standard",
+                "userMessage": {
+                    "id": format!("{}-user", acc.turn_id),
+                    "content": user_text,
+                    "timestamp": acc.start_time,
+                },
+                "modelRounds": model_rounds,
+                "startTime": acc.start_time,
+                "endTime": end_time,
+                "durationMs": end_time.saturating_sub(acc.start_time),
+                "status": status,
+                "hasFinalResponse": has_final,
+            });
+            if let Some(err) = error_msg.filter(|s| !s.is_empty()) {
+                turn_obj["error"] = json!(err);
+            }
+            Some(turn_obj)
+        })
+        .collect();
+
+    if let Some(n) = limit.filter(|n| *n > 0) {
+        if turns.len() > n {
+            turns = turns.split_off(turns.len() - n);
+        }
+    }
+    turns
+}
+
+fn load_session_history(
+    store: &RemoteSparkVoiceStore,
+    app: &str,
+    req: &Value,
+) -> Result<Value, String> {
+    let _app_root = snapshot_spark_root(&store.sparks_root_dir(), app)?;
+    let sid = require_str(req, &["sessionId", "session_id"], "sessionId")?;
+    if !(sid.starts_with("spark-") && Uuid::parse_str(&sid[6..]).is_ok()) {
+        return Err("Unknown Spark session".into());
+    }
+    let limit = req
+        .get("limit")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok());
+
+    let private_root = store.base_dir.join("spark-agent-sessions");
+    let dir = private_root.join(app).join(&sid);
+    let manifest = dir.join("workspace.json");
+    if !manifest.is_file() {
+        // 若同一 sessionId 属于其他 Spark 应用，明确拒绝跨应用越权读取
+        if let Ok(entries) = std::fs::read_dir(&private_root) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_str() == Some(app) {
+                    continue;
+                }
+                if entry.path().join(&sid).join("workspace.json").is_file() {
+                    return Err("Unknown session for this Spark".into());
+                }
+            }
+        }
+        return Ok(json!({
+            "found": false,
+            "turns": [],
+            "authoritativeEmpty": false,
+        }));
+    }
+
+    let _saved: Value = serde_json::from_slice(
+        &std::fs::read(&manifest).map_err(|_| "Unknown session for this Spark")?,
+    )
+    .map_err(|_| "Invalid Spark session binding")?;
+
+    let tree_path = dir.join("session.jsonl");
+    if !tree_path
+        .try_exists()
+        .map_err(|e| format!("Failed to inspect Spark session history: {e}"))?
+    {
+        // 若目录中已有执行痕迹（回执 / turn-meta / meta.json / traces），说明 session.jsonl 缺损，禁止误判权威空会话
+        if has_spark_execution_evidence(&dir) {
+            return Ok(json!({
+                "found": false,
+                "turns": [],
+                "authoritativeEmpty": false,
+            }));
+        }
+        return Ok(json!({
+            "found": true,
+            "turns": [],
+            "authoritativeEmpty": true,
+        }));
+    }
+
+    let tree = SessionTree::load(&tree_path)
+        .map_err(|e| format!("Failed to load Spark session history: {e}"))?;
+    let receipts = load_spark_turn_receipts(&dir, &sid);
+    let turn_metas = load_spark_turn_metas(&dir, &sid);
+    let branch = tree.active_branch();
+    let turns = project_spark_session_turns(&sid, &branch, &receipts, &turn_metas, limit);
+    if turns.is_empty() && has_spark_execution_evidence(&dir) {
+        // 只要目录内存在任意执行痕迹（.state/turn-receipts 含损坏回执 / .state/turn-meta / .state/meta.json / traces），
+        // Header-only 或空洞 session.jsonl 均按缺损未找到处理，绝不可误判为权威空历史
+        return Ok(json!({
+            "found": false,
+            "turns": [],
+            "authoritativeEmpty": false,
+        }));
+    }
+    let authoritative_empty = turns.is_empty();
+    Ok(json!({
+        "found": true,
+        "turns": turns,
+        "authoritativeEmpty": authoritative_empty,
+    }))
 }

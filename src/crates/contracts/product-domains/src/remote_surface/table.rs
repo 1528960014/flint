@@ -336,6 +336,7 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("flint_spark_agent_cancel",                                   LocalOnly,   ControllerLocal,  REFUSED),
     op("flint_spark_agent_cancel_stale_runs",                        LocalOnly,   ControllerLocal,  REFUSED),
     op("flint_spark_agent_ensure_session",                           LocalOnly,   ControllerLocal,  REFUSED),
+    op("flint_spark_agent_load_session_history",                     LocalOnly,   ControllerLocal,  REFUSED),
     op("flint_spark_agent_run",                                      LocalOnly,   ControllerLocal,  REFUSED),
     op("flint_spark_agent_turn_text",                                LocalOnly,   ControllerLocal,  REFUSED),
     op("flint_spark_ai",                                             Unsupported, ControllerLocal,  REFUSED),

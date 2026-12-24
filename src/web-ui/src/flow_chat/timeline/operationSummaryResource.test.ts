@@ -5,7 +5,16 @@ import {
 } from './operationSummaryResource';
 
 const api = vi.hoisted(() => ({ getOperationSummary: vi.fn() }));
+const invokeMock = vi.hoisted(() => vi.fn());
+const sessionsMock = vi.hoisted(() => new Map<string, any>());
 vi.mock('../../infrastructure/api', () => ({ snapshotAPI: api }));
+vi.mock('../../infrastructure/api/service-api/ApiClient', () => ({ api: { invoke: invokeMock } }));
+vi.mock('@/flow_chat/store/FlowChatStore', () => ({
+  flowChatStore: { getState: () => ({ sessions: sessionsMock }) },
+}));
+vi.mock('@/infrastructure/peer-device/PeerConnectionManager', () => ({
+  peerConnectionManager: { get: () => ({ getState: () => ({ capabilities: { workspaceIdReferencesV1: true } }) }) },
+}));
 
 it('bounds IO, drops obsolete queued readers, and retains work needed by another pane', async () => {
   const complete = new Map<string, (value: unknown) => void>();
@@ -68,6 +77,54 @@ it('negatively caches Operation not found rejections for a bounded TTL without s
       additions: 2,
       deletions: 0,
     });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('recovers across both resource-layer and real SnapshotAPI negative caches after TTL expires', async () => {
+  api.getOperationSummary.mockReset();
+  invokeMock.mockReset();
+  sessionsMock.clear();
+  vi.useFakeTimers();
+  try {
+    const { SnapshotAPI, MISSING_OPERATION_SUMMARY_CACHE_TTL_MS } = await import(
+      '../../infrastructure/api/service-api/SnapshotAPI'
+    );
+    const { activateSurface } = await import('../../infrastructure/peer-device/deviceSurface');
+    activateSurface('local');
+    expect(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS).toBeLessThanOrEqual(MISSING_OPERATION_SUMMARY_TTL_MS);
+
+    // 直接联动真实 SnapshotAPI 实例与 operationSummaryResource，不自写假缓存
+    const realSnapshotAPI = new SnapshotAPI();
+    sessionsMock.set('s-two-layer', { workspaceId: 'ws-two-layer' });
+    api.getOperationSummary.mockImplementation((session: string, operation: string) =>
+      realSnapshotAPI.getOperationSummary(session, operation),
+    );
+
+    invokeMock.mockRejectedValueOnce(new Error('Operation not found: op-late'));
+    expect(await loadOperationSummary('s-two-layer', 'op-late', 3, () => true)).toBeNull();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // 真实 SnapshotAPI 自身在短 TTL 内拦截重复直调，不触发额外 IPC
+    vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_CACHE_TTL_MS / 2);
+    await expect(realSnapshotAPI.getOperationSummary('s-two-layer', 'op-late'))
+      .rejects.toThrow('Operation not found');
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // 上层 10 分钟 TTL 内仍命中资源层负缓存，不触发额外 IPC
+    vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_TTL_MS / 2);
+    expect(await loadOperationSummary('s-two-layer', 'op-late', 3, () => true)).toBeNull();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // 上层 TTL 到期时，下层 SnapshotAPI 短 TTL 早已过期且未因命中续期，真实链条成功恢复晚到摘要
+    invokeMock.mockResolvedValueOnce({ operationId: 'op-late', sessionId: 's-two-layer', linesAdded: 9, linesRemoved: 4 });
+    vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_TTL_MS / 2 + 1);
+    expect(await loadOperationSummary('s-two-layer', 'op-late', 3, () => true)).toEqual({
+      additions: 9,
+      deletions: 4,
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }

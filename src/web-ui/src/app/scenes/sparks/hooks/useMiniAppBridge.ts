@@ -456,6 +456,7 @@ export function useMiniAppBridge(
                   isTransient: true,
                   agentBackedTransient: true,
                   workspaceId: result.workspaceId,
+                  sparkAppId: appId,
                 },
               );
             }
@@ -463,7 +464,12 @@ export function useMiniAppBridge(
               // A failed restore must be retryable even after the transient UI
               // session was registered. Never acknowledge an empty history as
               // a successful topic restore or overwrite its durable pointer.
-              await flowChatStore.loadSessionHistory(result.sessionId, { includeInternal: true });
+              await flowChatStore.loadSessionHistory(
+                result.sessionId,
+                result.sessionId.startsWith('spark-')
+                  ? { includeInternal: true, sparkAppId: appId }
+                  : { includeInternal: true },
+              );
               if (!delivery.current()) return;
               surfaceScope.assertCurrent('restore Spark session history');
             }

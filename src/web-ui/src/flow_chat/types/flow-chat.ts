@@ -679,6 +679,9 @@ export interface Session {
   /** Transient UI session backed by a real agent session. */
   agentBackedTransient?: boolean;
 
+  /** Owning Spark app id for hidden `spark-*` private agent sessions. */
+  sparkAppId?: string;
+
   /**
    * Created from a remote-driven event before this surface loaded the
    * session. It adopts the host's persisted metadata when that arrives and

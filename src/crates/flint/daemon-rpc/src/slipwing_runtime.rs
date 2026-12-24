@@ -1589,6 +1589,10 @@ impl DaemonSlipwingRuntime {
             if target == ConnectTarget::Edge {
                 args.push("--browser".to_string());
                 args.push(SLIPWING_EDGE_BROWSER.to_string());
+            } else if resolved_cdp_url.is_none() {
+                // 显式声明 chrome 目标，防止 workflow.js 回落到遗留 Wisp BiDi 路由或环境变量
+                args.push("--browser".to_string());
+                args.push("chrome".to_string());
             }
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let cmd = self.prepare_workflow(&arg_refs).await?;
@@ -1902,11 +1906,13 @@ mod tests {
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         let mut code = 0;
         let stdout = match args.as_slice() {
-            ["connect"] | ["connect", "--cdp", _] | ["connect", "--cdp", _, "--browser", _] => {
-                let flags = match args.get(2) {
-                    Some(url) => json!(["--cdp", url, "--pin-tab"]),
-                    None => json!(["--auto-connect"]),
-                };
+            ["connect"] | ["connect", "--browser", "chrome"] => {
+                let route_json = json!({"session": SLIPWING_WEB_SESSION, "flags": ["--auto-connect"]});
+                fs::write(route, route_json.to_string()).unwrap();
+                receipt(json!({"connected": true, "session": SLIPWING_WEB_SESSION, "tabs": 2}))
+            }
+            ["connect", "--cdp", _] | ["connect", "--cdp", _, "--browser", _] => {
+                let flags = json!(["--cdp", args[2], "--pin-tab"]);
                 let mut route_json = json!({"session": SLIPWING_WEB_SESSION, "flags": flags});
                 if args.get(3) == Some(&"--browser") {
                     route_json["browser"] = json!(args[4]);

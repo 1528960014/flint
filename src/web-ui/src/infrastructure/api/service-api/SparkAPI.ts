@@ -150,6 +150,12 @@ export interface AgentCancelStaleRunsResult {
   cancelledRuns: number;
 }
 
+export interface AgentLoadSessionHistoryResult {
+  found: boolean;
+  turns: import('@/shared/types/session-history').DialogTurnData[];
+  authoritativeEmpty: boolean;
+}
+
 export interface SparkRuntimeState {
   source_revision: string;
   content_hash: string;
@@ -884,6 +890,27 @@ export class SparkAPI {
       return await api.invoke('flint_spark_agent_cancel_stale_runs', { request: { appId } });
     } catch (error) {
       throw createTauriCommandError('flint_spark_agent_cancel_stale_runs', error, { appId });
+    }
+  }
+
+  async agentLoadSessionHistory(
+    appId: string,
+    sessionId: string,
+    options?: { limit?: number },
+  ): Promise<AgentLoadSessionHistoryResult> {
+    try {
+      return await api.invoke('flint_spark_agent_load_session_history', {
+        request: {
+          appId,
+          sessionId,
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        },
+      });
+    } catch (error) {
+      throw createTauriCommandError('flint_spark_agent_load_session_history', error, {
+        appId,
+        sessionId,
+      });
     }
   }
 

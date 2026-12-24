@@ -239,6 +239,7 @@
       "browserDebugUrlCopied": "已複製 chrome://inspect/#remote-debugging，請貼到 Chrome 網址列開啟並勾選遠端偵錯",
       "browserConnectSuccess": "已連線本機 Chrome",
       "browserConnectFailed": "連線本機 Chrome 失敗",
+      "browserConnectWispRefused": "偵測到殘留的 Wisp 引擎連線路由且引擎未執行，請先啟動對應瀏覽器設定檔或中斷舊連線後重試",
       "browserDisconnectSuccess": "已中斷本機 Chrome 連線（你的瀏覽器分頁不受影響）",
       "browserDisconnectFailed": "中斷瀏覽器連線失敗",
       "defaultBrowser": "預設網頁瀏覽器",

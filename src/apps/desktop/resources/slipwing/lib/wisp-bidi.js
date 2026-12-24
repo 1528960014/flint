@@ -68,23 +68,40 @@ function wispUrlFromEnv(env = process.env) {
   return url ? parseWispUrl(url, env) : undefined;
 }
 
-/** The Wisp address saved by `connect`, when the saved route is a Wisp route. */
-function savedWispRoute(home = process.env.AGENT_DESKTOP_HOME) {
+/** Reads the persisted web route file, or undefined when absent or malformed. */
+function readSavedWebRoute(home = process.env.AGENT_DESKTOP_HOME) {
   const { readFileSync } = require('node:fs');
-  const { join } = require('node:path');
   const file = (home ?? require('node:os').homedir() + '/.agent-desktop') + '-web-route.json';
   let route;
   try { route = JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
+  return route && typeof route === 'object' ? route : undefined;
+}
+
+/** The Wisp address saved by `connect`, when the saved route is a Wisp route. */
+function savedWispRoute(home = process.env.AGENT_DESKTOP_HOME) {
+  const route = readSavedWebRoute(home);
   if (route?.engine !== 'wisp' || !route.bidi) return undefined;
   try { return parseWispUrl(route.bidi); } catch { return undefined; }
 }
 
-/** The Wisp address the saved route or environment selects, or undefined on the Chrome channel.
- * The dynamically saved route wins over a boot-time FLINT_WISP_BIDI_URL env var so
- * switching profiles or relaunching Camoufox on a new port takes effect immediately
- * without restarting the Slipwing MCP server. */
-function resolveWispUrl(env = process.env) {
-  return savedWispRoute(env?.AGENT_DESKTOP_HOME) ?? wispUrlFromEnv(env);
+/** The Wisp address the saved route or environment selects, or undefined on the Chrome/Edge channel.
+ * - A dynamically saved Wisp route wins over a boot-time FLINT_WISP_BIDI_URL env var so
+ *   switching profiles or relaunching Camoufox on a new port takes effect immediately.
+ * - An explicitly saved Chrome/Edge route (`flags` without `engine: "wisp"`) suppresses the
+ *   ambient FLINT_WISP_BIDI_URL fallback so subsequent web.open/web.read stay on Chrome/Edge.
+ * - Without a saved route (or after disconnect), FLINT_WISP_BIDI_URL still applies. */
+function resolveWispUrl(env = process.env, { ignoreNonWispRoute = false } = {}) {
+  const route = readSavedWebRoute(env?.AGENT_DESKTOP_HOME);
+  if (route?.engine === 'wisp') {
+    if (route.bidi) {
+      try { return parseWispUrl(route.bidi); } catch { /* 损坏的 Wisp 路由回退尝试环境变量 */ }
+    }
+    return wispUrlFromEnv(env);
+  }
+  if (!ignoreNonWispRoute && route && Array.isArray(route.flags)) {
+    return undefined;
+  }
+  return wispUrlFromEnv(env);
 }
 
 /** Turns a BiDi RemoteValue into a plain JavaScript value. Values a page cannot return as data come back as undefined. */
