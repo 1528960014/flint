@@ -271,9 +271,14 @@ describe.skipIf(!browser)(browser ? 'keyboard surface paint' : 'keyboard surface
           </span>)}
         </span></footer>
       </section>
-    </main>, ({ find, color }) => {
+    </main>, ({ find }) => {
       const footer = find('footer').getBoundingClientRect();
-      return { border: color('border-default'), keys: Array.from(document.querySelectorAll<HTMLElement>('footer kbd'), key => {
+      const borderProbe = document.createElement('span');
+      borderProbe.style.borderTop = '1px solid var(--flint-hairline-elevated)';
+      document.body.append(borderProbe);
+      const border = getComputedStyle(borderProbe).borderTopColor;
+      borderProbe.remove();
+      return { border, keys: Array.from(document.querySelectorAll<HTMLElement>('footer kbd'), key => {
         const r = key.getBoundingClientRect(), hint = key.parentElement!.getBoundingClientRect(), s = getComputedStyle(key);
         return { text: key.textContent, visible: key.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
           width: r.width, height: r.height, top: r.top, border: s.borderTopColor, borderWidth: parseFloat(s.borderTopWidth),
