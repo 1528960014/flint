@@ -31,9 +31,16 @@ let styles: string;
 
 // Use the same installed CDP driver as scripts/test-browser-snapshot.mjs.
 // The dump fixture cannot activate a background window or send a trusted Tab.
-function launchBrowser() {
+// Load puppeteer-core via its native ESM entrypoint so transitive yargs@17
+// resolves `./yargs.mjs` instead of the extensionless CJS `./yargs` file that
+// fails under Node 26's stricter `"type": "module"` require rules.
+async function launchBrowser() {
   const e2e = createRequire(resolve('../../tests/e2e/package.json'));
-  const puppeteer = createRequire(e2e.resolve('@wdio/cli'))('puppeteer-core');
+  const wdio = createRequire(e2e.resolve('@wdio/cli'));
+  const pkgPath = wdio.resolve('puppeteer-core/package.json');
+  const esmEntry = join(dirname(pkgPath), 'lib/esm/puppeteer/puppeteer-core.js');
+  const mod = await import(/* @vite-ignore */ pathToFileURL(esmEntry).href);
+  const puppeteer = mod.default ?? mod;
   return puppeteer.launch({ executablePath: browser, headless: 'new', args: browserFixtureFlags(),
     timeout: BROWSER_FIXTURE_LAUNCH_TIMEOUT_MS });
 }
