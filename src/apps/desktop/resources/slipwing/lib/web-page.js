@@ -69,19 +69,42 @@ function call(binary, args, timeout) {
   return reply.data;
 }
 
+/**
+ * Side-effect-free inspection of a named `agent-browser` daemon session via `session info`.
+ * Never spawns a daemon, never launches a local headless Chrome, and never triggers `--auto-connect`.
+ */
+function inspectSession(binary, session, run = call) {
+  try {
+    const data = run(binary, ['--session', session, '--json', 'session', 'info'], ROUTE_PROBE_MS);
+    if (!data || typeof data !== 'object') return { active: false };
+    const runtime = data.runtime && typeof data.runtime === 'object' ? data.runtime : null;
+    return {
+      active: data.active === true,
+      browserLaunched: runtime?.browserLaunched === true,
+      browserConnected: runtime?.browserConnected === true,
+      connectionKind: typeof runtime?.connectionKind === 'string' ? runtime.connectionKind : null,
+      externalConnection: runtime?.externalConnection === true,
+      pageCount: Number.isInteger(runtime?.pageCount) ? runtime.pageCount : 0,
+      runtimeError: data.runtimeError ?? null,
+    };
+  } catch {
+    return { active: false };
+  }
+}
+
+/** True only when the daemon holds a verified live external CDP connection (never an empty shell or local headless Chrome). */
+function isExternalBrowserConnected(info) {
+  return Boolean(
+    info
+    && info.active === true
+    && info.browserConnected === true
+    && (info.connectionKind === 'external-cdp' || info.externalConnection === true),
+  );
+}
+
 /** Checks whether a named agent-browser daemon session is currently alive without triggering Chrome auto-connect. */
 function isSessionLive(binary, session, run = call) {
-  try {
-    const data = run(binary, ['--json', 'session', 'list'], ROUTE_PROBE_MS);
-    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
-    return sessions.some(entry => {
-      if (typeof entry === 'string') return entry === session;
-      if (entry && typeof entry === 'object') return entry.name === session || entry.session === session;
-      return false;
-    });
-  } catch {
-    return false;
-  }
+  return inspectSession(binary, session, run).active;
 }
 
 function sameRoute(left, right) {
@@ -171,15 +194,26 @@ async function connect(binary, { cdp, browser } = {}, run = call) {
   if (!binary) throw new Error('Set AGENT_BROWSER_BIN to the installed agent-browser executable.');
   const route = routeFor({ cdp, browser: kind });
   const existing = savedRoute();
-  // Reuse an already-live daemon for the exact same route so Chrome does not re-prompt for approval.
-  if (sameRoute(existing, route) && isSessionLive(binary, route.session, run)) {
+  const info = inspectSession(binary, route.session, run);
+  // Reuse ONLY an already-live daemon with a verified external CDP connection for the exact
+  // same route. Never call bare `tab list` on an empty daemon (that auto-launches headless Chrome).
+  if (sameRoute(existing, route) && isExternalBrowserConnected(info)) {
     try {
       const { tabs } = run(binary, ['--session', route.session, '--json', 'tab', 'list'], COMMAND_WAIT_MS);
       if (Array.isArray(tabs)) {
         return { connected: true, session: route.session, tabs: tabs.length, reused: true, ...(kind === 'edge' ? { browser: 'edge' } : {}) };
       }
     } catch {
-      // Live session probe failed mid-flight; fall through to a fresh connect below.
+      // Live external session dropped mid-flight; fall through to a fresh connect below.
+    }
+  }
+  // If an accidental local headless browser was launched in the takeover session, close it
+  // cleanly before attaching to the user's real Chrome/Edge.
+  if (info.active && info.browserLaunched && info.connectionKind === 'local') {
+    try {
+      run(binary, ['--session', route.session, '--json', 'close'], ROUTE_PROBE_MS);
+    } catch {
+      // Best-effort cleanup before fresh attach.
     }
   }
   const { tabs } = run(binary, ['--session', route.session, ...route.flags, '--json', 'tab', 'list'], CONNECT_WAIT_MS);
@@ -226,17 +260,18 @@ function withRoute(binary, data, run = call) {
     };
   }
   const browserLabel = route.browser === 'edge' ? 'Microsoft Edge' : 'Chrome';
-  // Never spawn a fresh `--auto-connect` daemon inside a 4s read-only probe, or Chrome will
-  // pop up an orphaned remote-debugging approval dialog that times out before the user clicks Allow.
-  if (!isSessionLive(binary, route.session, run)) {
+  // Never spawn a fresh `--auto-connect` daemon or accidentally auto-launch a local headless
+  // Chrome inside a 4s read-only probe: require a verified live external-cdp session first.
+  const info = inspectSession(binary, route.session, run);
+  if (!isExternalBrowserConnected(info)) {
     return {
       ...data,
       route: 'desktop',
-      route_note: `The saved ${browserLabel} daemon session is not running, so page commands use the real mouse and keyboard. Run connect to restore the background route.`,
+      route_note: `The saved ${browserLabel} daemon session is not connected, so page commands use the real mouse and keyboard. Run connect to restore the background route.`,
     };
   }
   try {
-    // Reuse the verified live session directly without passing `--auto-connect` again.
+    // Reuse the verified live external-cdp session directly without passing `--auto-connect` again.
     const liveRoute = { ...route, flags: [] };
     claim(browser(binary, liveRoute, ROUTE_PROBE_MS, run), data);
     return { ...data, page: encoded({ ...decoded(data.page), route: 'web', title: data.title }), route: 'web' };
@@ -367,5 +402,5 @@ function chromeFlags() {
 
 module.exports = {
   bidiTarget, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl,
-  browserCallEnv, isPersistentBrowserCall, isSessionLive, sameRoute,
+  browserCallEnv, isPersistentBrowserCall, isSessionLive, inspectSession, isExternalBrowserConnected, sameRoute,
 };

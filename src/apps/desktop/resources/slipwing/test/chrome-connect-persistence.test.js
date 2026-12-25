@@ -5,10 +5,12 @@
  * 1. Persistent Chrome/Edge takeover calls (`agent-desktop-web`, `--auto-connect`, `--cdp`)
  *    always disable daemon idle auto-shutdown (`AGENT_BROWSER_IDLE_TIMEOUT_MS=0`) instead of
  *    inheriting Wisp's 3-minute default.
- * 2. Read-only `withRoute()` probes check `session list` first and never spawn a fresh
- *    `--auto-connect` handshake that pops up an orphaned Chrome approval dialog.
- * 3. `connect()` reuses an already-live daemon for the same saved route without triggering
- *    another `--auto-connect` handshake.
+ * 2. Read-only `withRoute()` probes use side-effect-free `session info` and only reuse when
+ *    a verified live `external-cdp` connection exists (never spawning `--auto-connect` or
+ *    accidentally launching a local headless Chrome via bare `tab list`).
+ * 3. `connect()` reuses an already-live external-cdp daemon for the same saved route without
+ *    triggering another `--auto-connect` handshake, refuses to reuse an empty daemon or local
+ *    headless Chrome, and closes any accidental local headless session before attaching.
  * 4. `createWeb({ liveTab: true })` grants the first Chrome command a full 120s attach timeout
  *    so approval handshakes are not killed prematurely at 30s.
  */
@@ -70,30 +72,38 @@ test('browserCallEnv disables idle shutdown for Chrome/Edge takeover sessions an
   );
 });
 
-test('withRoute never triggers --auto-connect when the agent-desktop-web daemon is not running', () => {
-  withTempHome('slipwing-withroute-dead', home => {
-    writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
-    const calls = [];
-    const mockRun = (_bin, args) => {
-      calls.push(args);
-      if (args.includes('session') && args.includes('list')) return { sessions: [] };
-      throw new Error('must not call tab claim when session is dead');
-    };
-    const res = webPage.withRoute('mock-ab', { page: Buffer.from(JSON.stringify({ url: 'https://example.com' })).toString('base64url'), url: 'https://example.com', title: 'Example' }, mockRun);
-    assert.equal(res.route, 'desktop');
-    assert.match(res.route_note, /not running/);
-    assert.equal(calls.length, 1);
-    assert.equal(calls.some(a => a.includes('--auto-connect')), false);
-  });
+test('withRoute never triggers --auto-connect or tab claim when daemon is inactive or unattached', () => {
+  for (const [label, infoReply] of [
+    ['inactive', { active: false, runtime: null }],
+    ['empty-shell', { active: true, runtime: { browserLaunched: false, browserConnected: false, connectionKind: null, externalConnection: false } }],
+    ['accidental-local-headless', { active: true, runtime: { browserLaunched: true, browserConnected: true, connectionKind: 'local', externalConnection: false } }],
+  ]) {
+    withTempHome(`slipwing-withroute-${label}`, home => {
+      writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
+      const calls = [];
+      const mockRun = (_bin, args) => {
+        calls.push(args);
+        if (args.includes('session') && args.includes('info')) return infoReply;
+        throw new Error(`must not call ${args.join(' ')} for ${label}`);
+      };
+      const res = webPage.withRoute('mock-ab', { page: Buffer.from(JSON.stringify({ url: 'https://example.com' })).toString('base64url'), url: 'https://example.com', title: 'Example' }, mockRun);
+      assert.equal(res.route, 'desktop');
+      assert.match(res.route_note, /not connected/);
+      assert.equal(calls.length, 1);
+      assert.equal(calls.some(a => a.includes('--auto-connect')), false);
+    });
+  }
 });
 
-test('withRoute reuses live agent-desktop-web daemon without passing --auto-connect', () => {
+test('withRoute reuses live external-cdp agent-desktop-web daemon without passing --auto-connect', () => {
   withTempHome('slipwing-withroute-live', home => {
     writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
     const calls = [];
     const mockRun = (_bin, args) => {
       calls.push(args);
-      if (args.includes('session') && args.includes('list')) return { sessions: [{ name: 'agent-desktop-web' }] };
+      if (args.includes('session') && args.includes('info')) {
+        return { active: true, runtime: { browserLaunched: true, browserConnected: true, connectionKind: 'external-cdp', externalConnection: true, pageCount: 2 } };
+      }
       if (args.includes('tab') && args.includes('claim')) return { ok: true };
       throw new Error(`unexpected args: ${args.join(' ')}`);
     };
@@ -104,13 +114,15 @@ test('withRoute reuses live agent-desktop-web daemon without passing --auto-conn
   });
 });
 
-test('connect reuses an already-live Chrome daemon without re-sending --auto-connect', async () => {
+test('connect reuses an already-live external-cdp Chrome daemon without re-sending --auto-connect', async () => {
   await withTempHome('slipwing-connect-reuse', async home => {
     writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
     const calls = [];
     const mockRun = (_bin, args) => {
       calls.push(args);
-      if (args.includes('session') && args.includes('list')) return { sessions: ['agent-desktop-web'] };
+      if (args.includes('session') && args.includes('info')) {
+        return { active: true, runtime: { browserLaunched: true, browserConnected: true, connectionKind: 'external-cdp', externalConnection: true, pageCount: 2 } };
+      }
       if (args.includes('tab') && args.includes('list')) return { tabs: [{ id: '1' }, { id: '2' }] };
       throw new Error(`unexpected args: ${args.join(' ')}`);
     };
@@ -122,12 +134,60 @@ test('connect reuses an already-live Chrome daemon without re-sending --auto-con
   });
 });
 
+test('connect does NOT reuse an empty daemon shell (avoids auto-launching headless Chrome)', async () => {
+  await withTempHome('slipwing-connect-empty-shell', async home => {
+    writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
+    const calls = [];
+    const mockRun = (_bin, args) => {
+      calls.push(args);
+      if (args.includes('session') && args.includes('info')) {
+        return { active: true, runtime: { browserLaunched: false, browserConnected: false, connectionKind: null, externalConnection: false, pageCount: 0 } };
+      }
+      if (args.includes('tab') && args.includes('list')) {
+        assert.ok(args.includes('--auto-connect'), 'must pass --auto-connect instead of bare tab list');
+        return { tabs: [{ id: '1' }] };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    };
+    const receipt = await webPage.connect('mock-ab', { browser: 'chrome' }, mockRun);
+    assert.equal(receipt.connected, true);
+    assert.equal(receipt.reused, undefined);
+    assert.equal(receipt.tabs, 1);
+  });
+});
+
+test('connect closes accidental local headless Chrome in agent-desktop-web before running --auto-connect', async () => {
+  await withTempHome('slipwing-connect-cleanup-local', async home => {
+    writeFileSync(`${home}-web-route.json`, JSON.stringify({ session: 'agent-desktop-web', flags: ['--auto-connect'] }));
+    const calls = [];
+    const mockRun = (_bin, args) => {
+      calls.push(args);
+      if (args.includes('session') && args.includes('info')) {
+        return { active: true, runtime: { browserLaunched: true, browserConnected: true, connectionKind: 'local', externalConnection: false, pageCount: 1 } };
+      }
+      if (args.includes('close')) return { closed: true };
+      if (args.includes('tab') && args.includes('list')) {
+        assert.ok(args.includes('--auto-connect'));
+        return { tabs: [{ id: '1' }, { id: '2' }, { id: '3' }] };
+      }
+      throw new Error(`unexpected args: ${args.join(' ')}`);
+    };
+    const receipt = await webPage.connect('mock-ab', { browser: 'chrome' }, mockRun);
+    assert.equal(receipt.connected, true);
+    assert.equal(receipt.reused, undefined);
+    assert.equal(receipt.tabs, 3);
+    assert.equal(calls.length, 3);
+    assert.ok(calls[1].includes('close'), 'must close accidental local browser before reconnecting');
+    assert.ok(calls[2].includes('--auto-connect'));
+  });
+});
+
 test('connect performs fresh --auto-connect handshake when daemon is not live', async () => {
   await withTempHome('slipwing-connect-fresh', async () => {
     const calls = [];
     const mockRun = (_bin, args) => {
       calls.push(args);
-      if (args.includes('session') && args.includes('list')) return { sessions: [] };
+      if (args.includes('session') && args.includes('info')) return { active: false, runtime: null };
       if (args.includes('tab') && args.includes('list')) return { tabs: [{ id: '1' }] };
       throw new Error(`unexpected args: ${args.join(' ')}`);
     };

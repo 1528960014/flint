@@ -620,6 +620,46 @@ fn parse_session_list_contains(stdout: &str, target_session: &str) -> bool {
 }
 
 #[allow(dead_code)]
+fn parse_session_info_connected(stdout: &str, expected_session: &str) -> Option<usize> {
+    let json: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let ok = json
+        .get("success")
+        .or_else(|| json.get("ok"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    let data = json.get("data")?;
+    if data.get("active").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(session) = data.get("session").and_then(Value::as_str) {
+        if session != expected_session {
+            return None;
+        }
+    }
+    let runtime = data.get("runtime")?;
+    if runtime.get("browserConnected").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let is_external = runtime
+        .get("connectionKind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind == "external-cdp")
+        || runtime.get("externalConnection").and_then(Value::as_bool) == Some(true);
+    if !is_external {
+        return None;
+    }
+    let tabs = runtime
+        .get("pageCount")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    Some(tabs)
+}
+
+#[allow(dead_code)]
 fn parse_tab_list_count(stdout: &str) -> Option<usize> {
     let json: Value = serde_json::from_str(stdout.trim()).ok()?;
     let ok = json
@@ -1244,23 +1284,18 @@ impl DaemonSlipwingRuntime {
 
         #[cfg(all(target_os = "windows", not(test)))]
         if let Some(ab) = root.and_then(agent_browser_binary) {
-            let mut list_cmd = process_manager::create_command(&ab);
-            list_cmd.args(["--json", "session", "list"]);
-            if let Ok(out) = run_command_with_timeout(list_cmd, Duration::from_secs(3)).await {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if parse_session_list_contains(&stdout, &route.session) {
-                    let mut tab_cmd = process_manager::create_command(&ab);
-                    tab_cmd.args(["--session", &route.session, "--json", "tab", "list"]);
-                    if let Ok(tab_out) =
-                        run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await
-                    {
-                        let tab_stdout = String::from_utf8_lossy(&tab_out.stdout);
-                        if let Some(count) = parse_tab_list_count(&tab_stdout) {
-                            status.connected = true;
-                            status.status = "connected".to_string();
-                            status.tabs = Some(count);
-                        }
-                    }
+            // Use side-effect-free `session info` instead of `tab list` so probing a running
+            // but unattached daemon never auto-launches a headless Chrome or triggers approval.
+            let mut info_cmd = process_manager::create_command(&ab);
+            info_cmd.args(["--session", &route.session, "--json", "session", "info"]);
+            if let Ok(info_out) =
+                run_command_with_timeout(info_cmd, Duration::from_secs(4)).await
+            {
+                let info_stdout = String::from_utf8_lossy(&info_out.stdout);
+                if let Some(count) = parse_session_info_connected(&info_stdout, &route.session) {
+                    status.connected = true;
+                    status.status = "connected".to_string();
+                    status.tabs = Some(count);
                 }
             }
         }
@@ -2412,6 +2447,38 @@ mod tests {
         assert_eq!(
             parse_tab_list_count(r#"{"success":true,"data":{"tabs":[{"id":"1"},{"id":"2"}]}}"#),
             Some(2)
+        );
+        // Side-effect-free `session info` parser must accept only live external-cdp connections
+        assert_eq!(
+            parse_session_info_connected(
+                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":true,"browserConnected":true,"connectionKind":"external-cdp","externalConnection":true,"pageCount":3}}}"#,
+                SLIPWING_WEB_SESSION
+            ),
+            Some(3)
+        );
+        // Empty daemon (alive after failed attach) must NOT report connected
+        assert_eq!(
+            parse_session_info_connected(
+                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":false,"browserConnected":false,"connectionKind":null,"externalConnection":false,"pageCount":0}}}"#,
+                SLIPWING_WEB_SESSION
+            ),
+            None
+        );
+        // Accidental local headless Chrome must NOT masquerade as connected user Chrome
+        assert_eq!(
+            parse_session_info_connected(
+                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":true,"browserConnected":true,"connectionKind":"local","externalConnection":false,"pageCount":1}}}"#,
+                SLIPWING_WEB_SESSION
+            ),
+            None
+        );
+        // Inactive daemon returns None
+        assert_eq!(
+            parse_session_info_connected(
+                r#"{"success":true,"data":{"session":"agent-desktop-web","active":false,"runtime":null}}"#,
+                SLIPWING_WEB_SESSION
+            ),
+            None
         );
     }
 
