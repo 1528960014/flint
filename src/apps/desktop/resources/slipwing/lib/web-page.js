@@ -32,12 +32,33 @@ function savedRoute() {
   try { return JSON.parse(readFileSync(routeFile(), 'utf8')); } catch { return undefined; }
 }
 
+/**
+ * Returns the child environment for an `agent-browser` call.
+ *
+ * Chrome/Edge takeover sessions (`agent-desktop-web`, `--auto-connect`, `--cdp`)
+ * MUST disable the daemon idle shutdown timer (`AGENT_BROWSER_IDLE_TIMEOUT_MS=0`);
+ * otherwise the daemon exits after 3 minutes of quiet time (Wisp's default) and
+ * Chrome 136+ re-prompts the user for remote-debugging approval on the next turn.
+ */
+function isPersistentBrowserCall(args) {
+  if (!Array.isArray(args)) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--auto-connect' || arg === '--cdp') return true;
+    if (arg === '--session' && args[i + 1] === SESSION) return true;
+  }
+  return false;
+}
+
+function browserCallEnv(args, baseEnv = process.env) {
+  const idle = isPersistentBrowserCall(args) ? '0' : String(idleTimeoutMs(baseEnv));
+  return { ...baseEnv, AGENT_BROWSER_IDLE_TIMEOUT_MS: idle };
+}
+
 function call(binary, args, timeout) {
   let out;
   try {
-    // The idle daemon closes after the configured quiet time (default 3 minutes), so a
-    // long-running background browser does not sit in memory for nothing.
-    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: String(idleTimeoutMs()) };
+    const env = browserCallEnv(args, process.env);
     out = execFileSync(binary, args, { encoding: 'utf8', windowsHide: true, timeout, env, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     if (!err.stdout) throw new Error(NO_ANSWER);
@@ -46,6 +67,31 @@ function call(binary, args, timeout) {
   const reply = JSON.parse(out);
   if (!(reply.success ?? reply.ok)) throw new Error(String(reply.error?.message ?? reply.error ?? 'The browser refused the command.'));
   return reply.data;
+}
+
+/** Checks whether a named agent-browser daemon session is currently alive without triggering Chrome auto-connect. */
+function isSessionLive(binary, session, run = call) {
+  try {
+    const data = run(binary, ['--json', 'session', 'list'], ROUTE_PROBE_MS);
+    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+    return sessions.some(entry => {
+      if (typeof entry === 'string') return entry === session;
+      if (entry && typeof entry === 'object') return entry.name === session || entry.session === session;
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function sameRoute(left, right) {
+  if (!left || !right) return false;
+  if (left.session !== right.session) return false;
+  if ((left.browser ?? null) !== (right.browser ?? null)) return false;
+  if ((left.engine ?? null) !== (right.engine ?? null)) return false;
+  const lf = Array.isArray(left.flags) ? left.flags : [];
+  const rf = Array.isArray(right.flags) ? right.flags : [];
+  return lf.length === rf.length && lf.every((flag, index) => flag === rf[index]);
 }
 
 function browser(binary, route, wait = COMMAND_WAIT_MS, run = call) {
@@ -113,7 +159,7 @@ function routeFor({ cdp, browser } = {}) {
 }
 
 /** Opens the one connection later commands reuse: the Wisp engine, the user's Chrome, or their Edge (which may ask to allow it). */
-async function connect(binary, { cdp, browser } = {}) {
+async function connect(binary, { cdp, browser } = {}, run = call) {
   const kind = connectTarget(browser);
   if (kind === 'edge' && !cdp) cdp = edgeCdpUrl();
   // 显式指定 chrome 时禁止回落到遗留 Wisp BiDi 路由或环境变量，避免误连已退出的 Camoufox 端口
@@ -124,7 +170,19 @@ async function connect(binary, { cdp, browser } = {}) {
   if (bidi) return wispConnect(bidi);
   if (!binary) throw new Error('Set AGENT_BROWSER_BIN to the installed agent-browser executable.');
   const route = routeFor({ cdp, browser: kind });
-  const { tabs } = call(binary, ['--session', route.session, ...route.flags, '--json', 'tab', 'list'], CONNECT_WAIT_MS);
+  const existing = savedRoute();
+  // Reuse an already-live daemon for the exact same route so Chrome does not re-prompt for approval.
+  if (sameRoute(existing, route) && isSessionLive(binary, route.session, run)) {
+    try {
+      const { tabs } = run(binary, ['--session', route.session, '--json', 'tab', 'list'], COMMAND_WAIT_MS);
+      if (Array.isArray(tabs)) {
+        return { connected: true, session: route.session, tabs: tabs.length, reused: true, ...(kind === 'edge' ? { browser: 'edge' } : {}) };
+      }
+    } catch {
+      // Live session probe failed mid-flight; fall through to a fresh connect below.
+    }
+  }
+  const { tabs } = run(binary, ['--session', route.session, ...route.flags, '--json', 'tab', 'list'], CONNECT_WAIT_MS);
   mkdirSync(dirname(routeFile()), { recursive: true });
   writeFileSync(routeFile(), JSON.stringify(route));
   return { connected: true, session: route.session, tabs: tabs.length, ...(kind === 'edge' ? { browser: 'edge' } : {}) };
@@ -167,11 +225,22 @@ function withRoute(binary, data, run = call) {
       route_note: 'The web route is the Wisp engine. Page steps read and act with the engine helpers (web.open/read/text/eval and the network or cookie actions); clicks and fills by name need the Chrome connection.',
     };
   }
+  const browserLabel = route.browser === 'edge' ? 'Microsoft Edge' : 'Chrome';
+  // Never spawn a fresh `--auto-connect` daemon inside a 4s read-only probe, or Chrome will
+  // pop up an orphaned remote-debugging approval dialog that times out before the user clicks Allow.
+  if (!isSessionLive(binary, route.session, run)) {
+    return {
+      ...data,
+      route: 'desktop',
+      route_note: `The saved ${browserLabel} daemon session is not running, so page commands use the real mouse and keyboard. Run connect to restore the background route.`,
+    };
+  }
   try {
-    claim(browser(binary, route, ROUTE_PROBE_MS, run), data);
+    // Reuse the verified live session directly without passing `--auto-connect` again.
+    const liveRoute = { ...route, flags: [] };
+    claim(browser(binary, liveRoute, ROUTE_PROBE_MS, run), data);
     return { ...data, page: encoded({ ...decoded(data.page), route: 'web', title: data.title }), route: 'web' };
   } catch (err) {
-    const browserLabel = route.browser === 'edge' ? 'Microsoft Edge' : 'Chrome';
     return { ...data, route: 'desktop', ...(err.message === NO_ANSWER
       ? { route_note: `The saved ${browserLabel} connection did not answer within ` + ROUTE_PROBE_MS / 1000 + ' s, so page commands use the real mouse and keyboard. Run connect to restore the background route.' }
       : {}) };
@@ -296,4 +365,7 @@ function chromeFlags() {
   return ['--session', route.session, ...route.flags];
 }
 
-module.exports = { bidiTarget, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl };
+module.exports = {
+  bidiTarget, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl,
+  browserCallEnv, isPersistentBrowserCall, isSessionLive, sameRoute,
+};

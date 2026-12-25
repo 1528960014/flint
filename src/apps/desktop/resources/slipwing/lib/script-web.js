@@ -25,6 +25,8 @@ const CHECK_WAIT_MS = 15000;
 const CHECK_POLL_MS = 1000;
 const VIEW_LIMIT = 6000;
 const QUIET_MS = 400;
+const LIVE_ATTACH_TIMEOUT_MS = 120000;
+const APPROVAL_PENDING = /waiting for remote-debugging approval/i;
 const EFFECTS = [
   ['url_changed', 'the page went to another address'],
   ['new_tab', 'a new tab opened'],
@@ -417,7 +419,7 @@ async function wispCommand(wisp, args, options) {
 /** Page helpers for a script: every target is a visible name, a ref or `css:SELECTOR`. */
 function createWeb({ call, step, warn, note = () => {}, flags = [], fetchPage, touch = () => {}, watching = () => false, liveTab = false,
   check = { waitMs: CHECK_WAIT_MS, pollMs: CHECK_POLL_MS } }) {
-  let known, host, modalsSeen;
+  let known, host, modalsSeen, liveAttached = false;
   const liveTabs = new Set();
   const openedWisps = new Set();
   const wispEngine = () => {
@@ -436,7 +438,22 @@ function createWeb({ call, step, warn, note = () => {}, flags = [], fetchPage, t
   };
   const ab = async (args, options) => {
     const wisp = wispEngine();
-    return wisp ? wispCommand(wisp, args, options) : call([...(typeof flags === 'function' ? await flags() : flags), '--json', ...args], options);
+    if (wisp) return wispCommand(wisp, args, options);
+    // Give the first Chrome/Edge command the full approval window (120s) instead of killing the
+    // handshake at 30s and leaving an orphaned approval dialog in Chrome.
+    const effectiveOptions = liveTab && !liveAttached
+      ? { ...options, timeout: Math.max(options?.timeout ?? 0, LIVE_ATTACH_TIMEOUT_MS) }
+      : options;
+    try {
+      const reply = await call([...(typeof flags === 'function' ? await flags() : flags), '--json', ...args], effectiveOptions);
+      if (liveTab) liveAttached = true;
+      return reply;
+    } catch (err) {
+      if (liveTab && err && typeof err === 'object' && APPROVAL_PENDING.test(String(err.message ?? ''))) {
+        err.suggestion ??= 'Approve the remote-debugging prompt in Chrome first, then retry once without calling workflow_connect repeatedly.';
+      }
+      throw err;
+    }
   };
   const controls = async fresh => {
     if (!known || fresh) known = parseControls((await ab(['snapshot', '-i'])).snapshot);

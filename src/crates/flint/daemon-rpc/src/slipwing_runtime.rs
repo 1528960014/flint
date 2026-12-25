@@ -398,6 +398,24 @@ fn agent_browser_binary(root: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// Resolves whether Chrome remote debugging is ready from either the legacy
+/// `DevToolsActivePort` file or an active local debugging port (Chrome 136+
+/// `chrome://inspect/#remote-debugging` may listen on 127.0.0.1:9222 without
+/// writing `DevToolsActivePort` under `%LOCALAPPDATA%`).
+#[allow(dead_code)] // exercised in unit tests on every platform and live on Windows
+fn chrome_remote_debugging_ready(
+    devtools_port_file: Option<&str>,
+    loopback_port_open: bool,
+) -> bool {
+    devtools_port_file.is_some_and(|content| !content.trim().is_empty()) || loopback_port_open
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn is_loopback_port_open(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
 async fn probe_local_chrome_environment() -> (bool, bool, bool) {
     #[cfg(all(target_os = "windows", not(test)))]
     {
@@ -418,7 +436,7 @@ async fn probe_local_chrome_environment() -> (bool, bool, bool) {
             }
             let chrome_installed = install_candidates.iter().any(|p| p.is_file());
 
-            let remote_debugging_ready = std::env::var("LOCALAPPDATA")
+            let devtools_port_content = std::env::var("LOCALAPPDATA")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .map(|local| {
@@ -428,8 +446,14 @@ async fn probe_local_chrome_environment() -> (bool, bool, bool) {
                         .join("User Data")
                         .join("DevToolsActivePort")
                 })
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .is_some_and(|content| !content.trim().is_empty());
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let remote_debugging_ready = chrome_remote_debugging_ready(
+                devtools_port_content.as_deref(),
+                devtools_port_content
+                    .as_deref()
+                    .map_or(true, |c| c.trim().is_empty())
+                    && is_loopback_port_open(9222),
+            );
 
             (chrome_installed, remote_debugging_ready)
         })
@@ -2701,5 +2725,14 @@ mod tests {
             status.bidi_url.as_deref(),
             Some("ws://127.0.0.1:57876/session")
         );
+    }
+
+    #[test]
+    fn chrome_remote_debugging_ready_falls_back_to_loopback_port() {
+        assert!(chrome_remote_debugging_ready(Some("9222\n/devtools/browser/abc\n"), false));
+        assert!(chrome_remote_debugging_ready(None, true));
+        assert!(chrome_remote_debugging_ready(Some("   \n"), true));
+        assert!(!chrome_remote_debugging_ready(None, false));
+        assert!(!chrome_remote_debugging_ready(Some("   "), false));
     }
 }
