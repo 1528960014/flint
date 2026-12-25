@@ -554,7 +554,7 @@
         "sceneId": "assistant"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#updateIdentityField"
+        "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#updateIdentityField"
       ]
     },
     {
@@ -570,7 +570,7 @@
         "sceneId": "assistant"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#PERSONA_DOC_FILES",
+        "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#PersonaDocFile",
         "command:read_file_content",
         "command:write_file_content"
       ]
@@ -589,7 +589,7 @@
       },
       "evidence": [
         "source:src/web-ui/src/app/scenes/profile/views/AssistantQuickInput.tsx#handleSend",
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#SessionsSection"
+        "source:src/web-ui/src/app/components/NavPanel/sections/sessions/SessionsSection.tsx#SessionsSection"
       ]
     },
     {
@@ -605,7 +605,7 @@
         "sceneId": "assistant"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#ScheduledJobsView"
+        "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#ScheduledJobsView"
       ]
     },
     {
@@ -1307,6 +1307,7 @@
       "evidence": [
         "command:flint_spark_ai",
         "command:flint_spark_agent_ensure_session",
+        "command:flint_spark_agent_load_session_history",
         "command:flint_spark_agent_run",
         "command:flint_spark_agent_cancel",
         "command:flint_spark_agent_turn_text",
@@ -2837,7 +2838,9 @@
       },
       "evidence": [
         "command:install_acp_client_cli",
-        "command:predownload_acp_client_adapter"
+        "command:predownload_acp_client_adapter",
+        "command:check_acp_client_updates",
+        "command:update_acp_client"
       ]
     },
     {

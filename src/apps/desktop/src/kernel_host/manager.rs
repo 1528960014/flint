@@ -762,6 +762,137 @@ impl DesktopKernelManager {
         None
     }
 
+    /// Load lightweight projected turns for a persisted `flint-kernel` Spark session.
+    /// Returns `Ok(None)` when the session does not exist on disk or in memory.
+    pub async fn spark_session_history_turns(
+        &self,
+        session_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Option<Vec<serde_json::Value>>, String> {
+        if self.is_collab_session(session_id) {
+            return Ok(None);
+        }
+        let entries: Vec<flint_kernel::SessionEntryKind> =
+            if let Some(sess_entry) = self.sessions.get(session_id) {
+                let sess = Arc::clone(sess_entry.value());
+                let guard = sess.lock().await;
+                guard
+                    .tree()
+                    .active_branch()
+                    .into_iter()
+                    .map(|e| e.kind.clone())
+                    .collect()
+            } else {
+                let tree_path = self.sessions_root.join(session_id).join("session.jsonl");
+                if !tree_path.is_file() {
+                    return Ok(None);
+                }
+                let tree = flint_kernel::SessionTree::load(&tree_path)
+                    .map_err(|e| format!("Failed to load Spark session history: {e}"))?;
+                tree.active_branch()
+                    .into_iter()
+                    .map(|e| e.kind.clone())
+                    .collect()
+            };
+
+        let extract_text = |item: &serde_json::Value| -> String {
+            if let Some(s) = item.get("content").and_then(|v| v.as_str()) {
+                return s.to_string();
+            }
+            if let Some(arr) = item.get("content").and_then(|v| v.as_array()) {
+                let mut buf = String::new();
+                for part in arr {
+                    if let Some(txt) = part.get("text").and_then(|v| v.as_str()) {
+                        buf.push_str(txt);
+                    }
+                }
+                return buf;
+            }
+            String::new()
+        };
+
+        let mut turns: Vec<serde_json::Value> = Vec::new();
+        let mut current_user: Option<String> = None;
+        let mut current_assistant = String::new();
+        let mut turn_idx: usize = 0;
+
+        let flush = |turns: &mut Vec<serde_json::Value>,
+                     turn_idx: &mut usize,
+                     user_opt: &mut Option<String>,
+                     assistant_buf: &mut String| {
+            let Some(user_text) = user_opt.take() else {
+                return;
+            };
+            let idx = *turn_idx;
+            *turn_idx += 1;
+            let assistant_text = std::mem::take(assistant_buf);
+            let mut items = Vec::new();
+            if !assistant_text.trim().is_empty() {
+                items.push(serde_json::json!({
+                    "id": format!("text-{idx}"),
+                    "type": "text",
+                    "content": assistant_text,
+                    "isStreaming": false,
+                    "timestamp": 0,
+                    "status": "completed",
+                }));
+            }
+            turns.push(serde_json::json!({
+                "turnId": format!("{session_id}-turn-{idx}"),
+                "turnIndex": idx,
+                "sessionId": session_id,
+                "userMessage": {
+                    "id": format!("user-{idx}"),
+                    "content": user_text,
+                    "timestamp": 0,
+                },
+                "modelRounds": [{
+                    "id": format!("round-{idx}"),
+                    "index": 0,
+                    "items": items,
+                    "isStreaming": false,
+                    "isComplete": true,
+                    "status": "completed",
+                    "startTime": 0,
+                }],
+                "startTime": 0,
+                "endTime": 0,
+                "durationMs": 0,
+                "status": "completed",
+                "hasFinalResponse": !assistant_text.trim().is_empty(),
+            }));
+        };
+
+        for kind in entries {
+            if let flint_kernel::SessionEntryKind::WireItem { wire: item, .. } = kind {
+                match item.get("role").and_then(|v| v.as_str()) {
+                    Some("user") => {
+                        flush(&mut turns, &mut turn_idx, &mut current_user, &mut current_assistant);
+                        current_user = Some(extract_text(&item));
+                    }
+                    Some("assistant") => {
+                        let txt = extract_text(&item);
+                        if !txt.is_empty() {
+                            if !current_assistant.is_empty() {
+                                current_assistant.push('\n');
+                            }
+                            current_assistant.push_str(&txt);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        flush(&mut turns, &mut turn_idx, &mut current_user, &mut current_assistant);
+
+        if let Some(n) = limit.filter(|n| *n > 0) {
+            if turns.len() > n {
+                turns = turns.split_off(turns.len() - n);
+            }
+        }
+        Ok(Some(turns))
+    }
+
     /// Execute a host-controlled Collab Room L1 ReadOnly turn with hard-enforced
     /// `RoomExecutionContext`, `CollabReadOnlyPreset`, `MemoryAccessPolicy::RoomIsolated`,
     /// and `DenyAllMutationsPermissionPort`.

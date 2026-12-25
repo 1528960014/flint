@@ -4,8 +4,8 @@ use crate::api::app_state::AppState;
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_acp::client::{
     AcpAvailableCommand, AcpClientInfo, AcpClientPermissionResponse, AcpClientRequirementProbe,
-    AcpClientStreamEvent, AcpFlowSessionBinding, AcpSessionLaunchOverrides, AcpSessionOptions,
-    ContentBlock, CreateAcpFlowSessionRecordResponse, ImageContent,
+    AcpClientStreamEvent, AcpClientUpdateStatus, AcpFlowSessionBinding, AcpSessionLaunchOverrides,
+    AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse, ImageContent,
     SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
 };
@@ -150,6 +150,13 @@ async fn resolve_optional_acp_session_scope(
         scope.workspace_path = target.root_path;
     }
     Ok(Some(scope))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckAcpClientUpdatesRequest {
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,6 +427,51 @@ pub async fn install_acp_client_cli(
         .ok_or_else(|| "ACP client service not initialized".to_string())?;
     service
         .install_client_cli(&request.client_id, request.remote_connection_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_acp_client_updates(
+    state: State<'_, AppState>,
+    request: Option<CheckAcpClientUpdatesRequest>,
+) -> Result<Vec<AcpClientUpdateStatus>, String> {
+    let service = state
+        .acp_client_service
+        .as_ref()
+        .ok_or_else(|| "ACP client service not initialized".to_string())?;
+    service
+        .check_client_updates(request.map(|r| r.force).unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_acp_client(
+    state: State<'_, AppState>,
+    request: AcpClientIdRequest,
+) -> Result<AcpClientUpdateStatus, String> {
+    if request
+        .remote_connection_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Err(
+            "update_acp_client only supports local ACP clients; remoteConnectionId is not supported"
+                .to_string(),
+        );
+    }
+    let client_id = request.client_id.trim();
+    if client_id.is_empty() {
+        return Err("clientId must not be empty".to_string());
+    }
+    let service = state
+        .acp_client_service
+        .as_ref()
+        .ok_or_else(|| "ACP client service not initialized".to_string())?;
+    service
+        .update_client_cli(client_id)
         .await
         .map_err(|e| e.to_string())
 }

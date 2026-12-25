@@ -646,6 +646,7 @@
       "flint_kernel_switch_preset"
     ],
     "flintSuperAgent": [
+      "flint_super_agent_archive_sessions",
       "flint_super_agent_cancel_mission",
       "flint_super_agent_chief_search",
       "flint_super_agent_discard_workflow_draft",
@@ -1917,7 +1918,7 @@
             "reasonEn": "“Edit an assistant’s name, role archetype, and conversational vibe, and pick a preset avatar, emoji, or custom glyph” is a visual customization flow on the assistant detail page with live avatar preview."
           },
           "evidence": [
-            "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#updateIdentityField"
+            "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#updateIdentityField"
           ]
         },
         {
@@ -1933,7 +1934,7 @@
             "reasonEn": "“Read and edit autosaved IDENTITY.md, SOUL.md, and USER.md persona documents in plain Markdown” provides an interactive Markdown editor with frontmatter synchronization right inside the assistant configuration page."
           },
           "evidence": [
-            "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#PERSONA_DOC_FILES",
+            "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#PersonaDocFile",
             "command:read_file_content",
             "command:write_file_content"
           ]
@@ -1952,7 +1953,7 @@
           },
           "evidence": [
             "source:src/web-ui/src/app/scenes/profile/views/AssistantQuickInput.tsx#handleSend",
-            "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#SessionsSection"
+            "source:src/web-ui/src/app/components/NavPanel/sections/sessions/SessionsSection.tsx#SessionsSection"
           ]
         },
         {
@@ -1968,7 +1969,7 @@
             "reasonEn": "“Create and manage scheduled sessions and recurring automated jobs scoped to a specific assistant” lets you review, add, pause, or edit scheduled prompts scoped specifically to the selected assistant workspace."
           },
           "evidence": [
-            "source:src/web-ui/src/app/scenes/profile/views/AssistantConfigPage.tsx#ScheduledJobsView"
+            "source:src/web-ui/src/app/scenes/profile/views/AssistantSettingsPanel.tsx#ScheduledJobsView"
           ]
         }
       ],
@@ -4240,6 +4241,7 @@
           "evidence": [
             "command:flint_spark_ai",
             "command:flint_spark_agent_ensure_session",
+            "command:flint_spark_agent_load_session_history",
             "command:flint_spark_agent_run",
             "command:flint_spark_agent_cancel",
             "command:flint_spark_agent_turn_text",
@@ -10709,7 +10711,9 @@
           },
           "evidence": [
             "command:install_acp_client_cli",
-            "command:predownload_acp_client_adapter"
+            "command:predownload_acp_client_adapter",
+            "command:check_acp_client_updates",
+            "command:update_acp_client"
           ]
         },
         {

@@ -318,6 +318,23 @@ pub struct MiniAppAgentCancelStaleRunsResponse {
     pub cancelled_runs: u32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppAgentLoadSessionHistoryRequest {
+    pub app_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppAgentLoadSessionHistoryResponse {
+    pub found: bool,
+    pub turns: Vec<serde_json::Value>,
+    pub authoritative_empty: bool,
+}
+
 // ============== Commands ==============
 
 /// Ensure that one MiniApp topic has a dedicated hidden Agent session before
@@ -658,6 +675,42 @@ pub async fn flint_spark_agent_cancel_stale_runs(
     Ok(MiniAppAgentCancelStaleRunsResponse {
         cancelled_runs: cancelled,
     })
+}
+
+/// Load persisted conversation turns for a Spark MiniApp's hidden agent session.
+#[tauri::command]
+pub async fn flint_spark_agent_load_session_history(
+    state: State<'_, AppState>,
+    kernel_manager: State<'_, Arc<DesktopKernelManager>>,
+    request: MiniAppAgentLoadSessionHistoryRequest,
+) -> Result<MiniAppAgentLoadSessionHistoryResponse, String> {
+    require_agent_permission(&state, &request.app_id).await?;
+    let expected_prefix = format!("spark-{}-", request.app_id);
+    if !request.session_id.starts_with(&expected_prefix)
+        && !(request.session_id.starts_with("spark-")
+            && uuid::Uuid::parse_str(&request.session_id[6..]).is_ok())
+    {
+        return Err(UNKNOWN_AGENT_SESSION_MESSAGE.to_string());
+    }
+
+    match kernel_manager
+        .spark_session_history_turns(&request.session_id, request.limit)
+        .await?
+    {
+        Some(turns) => {
+            let authoritative_empty = turns.is_empty();
+            Ok(MiniAppAgentLoadSessionHistoryResponse {
+                found: true,
+                turns,
+                authoritative_empty,
+            })
+        }
+        None => Ok(MiniAppAgentLoadSessionHistoryResponse {
+            found: false,
+            turns: Vec::new(),
+            authoritative_empty: false,
+        }),
+    }
 }
 
 #[cfg(test)]

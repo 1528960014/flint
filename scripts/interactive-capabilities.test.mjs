@@ -21,13 +21,13 @@ test('historical settings wire targets resolve through the current presentation 
   const permissions = execution.items.find(({ id }) => id === 'permission-mode');
   assert.deepEqual(permissions.destination, { kind: 'settings', pageId: 'tools.execution', viewId: 'common' });
   assert.deepEqual(projectSettingsCatalogDestination(execution.id, permissions.destination, permissions.id), {
-    kind: 'settings', pageId: 'ai.permissions',
+    kind: 'settings', pageId: 'ai.execution', sectionId: 'permissions',
   });
   const automation = runtimeCatalog.capabilities.find(({ id }) => id === 'setting.tools.automation');
   const hooks = automation.items.find(({ id }) => id === 'hooks-enabled');
   assert.deepEqual(hooks.destination, { kind: 'settings', pageId: 'tools.automation', viewId: 'hooks' });
   assert.deepEqual(projectSettingsCatalogDestination(automation.id, hooks.destination, hooks.id), {
-    kind: 'settings', pageId: 'tools.automation', sectionId: 'hooks',
+    kind: 'settings', pageId: 'ai.execution', sectionId: 'hooks',
   });
   const input = runtimeCatalog.capabilities.find(({ id }) => id === 'setting.application.input');
   const btwClose = input.items.find(({ id }) => id === 'btw-close-confirmation');
@@ -40,7 +40,7 @@ test('historical settings wire targets resolve through the current presentation 
   });
   const computerUse = runtimeCatalog.capabilities.find(({ id }) => id === 'feature.computer-use');
   assert.deepEqual(projectSettingsCatalogDestination(computerUse.id, computerUse.destination), {
-    kind: 'settings', pageId: 'tools.desktop-control',
+    kind: 'settings', pageId: 'tools.desktop-control', sectionId: 'desktop-control',
   });
 });
 
@@ -328,7 +328,7 @@ test('docs, runtime, and technical views are generated projections of one semant
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
     sourceFile.endsWith('/FingerprintBrowserSection.tsx')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
-    sourceFile.endsWith('/AssistantConfigPage.tsx')));
+    sourceFile.endsWith('/AssistantSettingsPanel.tsx')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>
     sourceFile.endsWith('/LanguageSettingsSection.tsx')));
   assert.ok(interactionAudit.files.some(({ sourceFile }) =>

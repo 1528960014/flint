@@ -31,7 +31,7 @@ use openbitfun_core::service::worktree::{
 };
 use openbitfun_core_types::{SessionKind, WorkspaceKind, WorktreeSummary};
 use openbitfun_services_core::process_manager::create_tokio_command;
-use openbitfun_services_core::session::SessionStatus;
+use openbitfun_services_core::session::{SessionStatus, TurnStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -1056,6 +1056,40 @@ pub async fn flint_super_agent_overview(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAssistantSessionsRequest {
+    pub assistant_id: String,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub session_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub older_than_hours: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedAssistantSessionEntry {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAssistantSessionsResponse {
+    pub action: String,
+    pub assistant_id: String,
+    pub archived_count: usize,
+    pub archived_ids: Vec<String>,
+    pub archived_entries: Vec<ArchivedAssistantSessionEntry>,
+    pub skipped_active: Vec<String>,
+    pub skipped_missing: Vec<String>,
+    pub has_more: bool,
+}
+
 #[tauri::command]
 pub async fn flint_super_agent_list_sessions(
     app: AppHandle,
@@ -1065,6 +1099,188 @@ pub async fn flint_super_agent_list_sessions(
         return Err("assistantId must not be empty".to_string());
     }
     list_assistant_sessions_for_host(&app, request).await
+}
+
+#[tauri::command]
+pub async fn flint_super_agent_archive_sessions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ArchiveAssistantSessionsRequest,
+) -> Result<ArchiveAssistantSessionsResponse, String> {
+    const MAX_ARCHIVE_BATCH_SIZE: usize = 100;
+    const DELEGATION_SESSION_PREFIX: &str = "flint-delegation-";
+
+    let assistant_id = request.assistant_id.trim().to_string();
+    if assistant_id.is_empty() {
+        return Err("assistantId must not be empty".to_string());
+    }
+    let is_archive = match request
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None | Some("archive") => true,
+        Some("unarchive") => false,
+        Some(other) => {
+            return Err(format!(
+                "Unsupported action '{other}': expected 'archive' or 'unarchive'"
+            ));
+        }
+    };
+    let action_label = if is_archive { "archive" } else { "unarchive" }.to_string();
+
+    if request.session_ids.is_some() && request.preset.is_some() {
+        return Err("sessionIds and preset are mutually exclusive; specify only one".to_string());
+    }
+    if request.session_ids.is_none() && request.preset.is_none() {
+        return Err("Either sessionIds or preset='completed_delegations' is required".to_string());
+    }
+
+    let explicit_ids: Option<Vec<String>> = if let Some(raw_ids) = &request.session_ids {
+        if raw_ids.is_empty() {
+            return Err("sessionIds must not be empty".to_string());
+        }
+        if raw_ids.len() > MAX_ARCHIVE_BATCH_SIZE {
+            return Err(format!(
+                "sessionIds exceeds maximum batch size of {MAX_ARCHIVE_BATCH_SIZE}"
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut unique = Vec::with_capacity(raw_ids.len());
+        for raw in raw_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("sessionIds must not contain blank entries".to_string());
+            }
+            if seen.insert(trimmed.to_string()) {
+                unique.push(trimmed.to_string());
+            }
+        }
+        Some(unique)
+    } else {
+        if request.preset.as_deref().map(str::trim) != Some("completed_delegations") {
+            return Err("Unsupported preset: expected 'completed_delegations'".to_string());
+        }
+        None
+    };
+
+    let coord = open_coordinator(&app, state.inner()).await?;
+    let active_delegation_sessions: std::collections::HashSet<String> = coord
+        .store()
+        .list_delegations()
+        .map_err(|err| format!("Failed to inspect active delegations: {err}"))?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.status,
+                DelegationStatus::Queued
+                    | DelegationStatus::Starting
+                    | DelegationStatus::Running
+                    | DelegationStatus::Waiting
+            )
+        })
+        .filter_map(|row| row.session_id)
+        .collect();
+
+    let target_workspaces = if assistant_id.eq_ignore_ascii_case("all") {
+        state.workspace_service.get_assistant_workspaces().await
+    } else {
+        vec![target_assistant(state.inner(), &assistant_id).await?]
+    };
+
+    let runtime_ctx = app.state::<DesktopRuntimeContext>();
+    let cutoff_ms = request.older_than_hours.map(|hours| {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        now_ms.saturating_sub(hours.saturating_mul(3_600_000))
+    });
+
+    let mut archived_ids = Vec::new();
+    let mut archived_entries = Vec::new();
+    let mut skipped_active = Vec::new();
+    let mut found_explicit = std::collections::HashSet::new();
+    let mut has_more = false;
+
+    for ws in target_workspaces {
+        let ws_root = ws.root_path.to_string_lossy().into_owned();
+        let make_scope = || DesktopSessionScopeRequest {
+            workspace_id: Some(ws.id.clone()),
+            workspace_path: ws_root.clone(),
+            remote_connection_id: None,
+            remote_ssh_host: None,
+        };
+        let rows = runtime_ctx
+            .session_application()
+            .list_persisted_sessions(make_scope())
+            .await
+            .map_err(|err| format!("Failed to list assistant sessions: {err}"))?;
+
+        for meta in rows {
+            if is_child_session_metadata(&meta) {
+                continue;
+            }
+            let selected = if let Some(ids) = &explicit_ids {
+                if ids.iter().any(|id| id == &meta.session_id) {
+                    found_explicit.insert(meta.session_id.clone());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                meta.session_id.starts_with(DELEGATION_SESSION_PREFIX)
+                    && (is_archive && meta.status != SessionStatus::Archived
+                        || !is_archive && meta.status == SessionStatus::Archived)
+                    && cutoff_ms.is_none_or(|cutoff| meta.last_active_at <= cutoff)
+            };
+            if !selected {
+                continue;
+            }
+            if archived_ids.len() >= MAX_ARCHIVE_BATCH_SIZE {
+                has_more = true;
+                break;
+            }
+            let in_progress = meta
+                .last_turn
+                .as_ref()
+                .is_some_and(|lt| lt.status == TurnStatus::InProgress);
+            if is_archive
+                && (in_progress || active_delegation_sessions.contains(&meta.session_id))
+            {
+                skipped_active.push(meta.session_id);
+                continue;
+            }
+            runtime_ctx
+                .session_application()
+                .set_session_archived(make_scope(), meta.session_id.clone(), is_archive)
+                .await
+                .map_err(|err| format!("Failed to update session archive state: {err}"))?;
+            archived_entries.push(ArchivedAssistantSessionEntry {
+                workspace_id: ws.id.clone(),
+                session_id: meta.session_id.clone(),
+            });
+            archived_ids.push(meta.session_id);
+        }
+    }
+
+    let skipped_missing = explicit_ids
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !found_explicit.contains(id))
+        .collect();
+
+    Ok(ArchiveAssistantSessionsResponse {
+        action: action_label,
+        assistant_id,
+        archived_count: archived_ids.len(),
+        archived_ids,
+        archived_entries,
+        skipped_active,
+        skipped_missing,
+        has_more,
+    })
 }
 
 #[tauri::command]

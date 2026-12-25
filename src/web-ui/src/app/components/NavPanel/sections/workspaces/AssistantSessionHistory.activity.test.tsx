@@ -120,11 +120,25 @@ it('shows an unopened dispatch in the history row and avatar, then honors the te
     await act(async () => { await useSuperAgentStore.getState().refresh(); });
     expect(mark()).toBeUndefined();
     // The same acknowledged session can run again without a delegation.
+    activity = {
+      ...activity,
+      execution: 'running',
+      activeTurnId: 'manual',
+      lastTurn: { turnId: 'manual', turnIndex: 1, status: 'inprogress' },
+      unreadCompletion: undefined,
+    };
     await act(async () => {
       sessionActivityStore.observe('local', 'agentic://dialog-turn-started', { sessionId, turnId: 'manual' });
     });
     expect(mark()).toBe('running');
     expect(avatarRunning()).toBe(true);
+    activity = {
+      ...activity,
+      execution: 'error',
+      activeTurnId: undefined,
+      lastTurn: { turnId: 'manual', turnIndex: 1, status: 'error' },
+      unreadCompletion: 'error',
+    };
     await act(async () => {
       sessionActivityStore.observe('local', 'agentic://dialog-turn-failed', { sessionId, turnId: 'manual' });
     });

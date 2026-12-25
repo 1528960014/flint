@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
   "catalogDigest": "9e051044df5594981f46f877fc81a2c1ff11bf22fb04678b7ca13c1a5055c7a1",
-  "commandCount": 686,
+  "commandCount": 690,
   "coverage": {
-    "commandCount": 686,
-    "documentedCommandCount": 515,
-    "implementationCommandCount": 171,
-    "implementationDigest": "fb202d5a1b9c1bd35647339c738df1c72ed276d222b7562c4fb77576c8ce4f77"
+    "commandCount": 690,
+    "documentedCommandCount": 518,
+    "implementationCommandCount": 172,
+    "implementationDigest": "e06a713caa62c502ccccb872b8c16a6679a8dc25db390e4ab3f98e0ebbc457b1"
   },
   "commands": [
     {
@@ -678,6 +678,22 @@
       "sourceFile": "src/apps/desktop/src/api/ssh_api.rs",
       "signature": "fn cancel_transfer( state: State<'_, AppState>, transfer_id: String, ) -> Result<(), String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
+    },
+    {
+      "id": "check_acp_client_updates",
+      "moduleId": "acp_client",
+      "capabilityId": "setting.tools.acp",
+      "capabilityIds": [
+        "setting.tools.acp"
+      ],
+      "documentedItemIds": [
+        "setting.tools.acp:install"
+      ],
+      "visibility": "documented",
+      "rustPath": "check_acp_client_updates",
+      "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
+      "signature": "fn check_acp_client_updates( state: State<'_, AppState>, request: Option<CheckAcpClientUpdatesRequest>, ) -> Result<Vec<AcpClientUpdateStatus>, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "check_command_exists",
@@ -3194,6 +3210,22 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
+      "id": "flint_spark_agent_load_session_history",
+      "moduleId": "flint_spark_agent",
+      "capabilityId": "feature.miniapps",
+      "capabilityIds": [
+        "feature.miniapps"
+      ],
+      "documentedItemIds": [
+        "feature.miniapps:agent-ai"
+      ],
+      "visibility": "documented",
+      "rustPath": "api::flint_spark_agent_api::flint_spark_agent_load_session_history",
+      "sourceFile": "src/apps/desktop/src/api/flint_spark_agent_api.rs",
+      "signature": "fn flint_spark_agent_load_session_history( state: State<'_, AppState>, kernel_manager: State<'_, Arc<DesktopKernelManager>>, request: MiniAppAgentLoadSessionHistoryRequest, ) -> Result<MiniAppAgentLoadSessionHistoryResponse, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
+    },
+    {
       "id": "flint_spark_agent_run",
       "moduleId": "flint_spark_agent",
       "capabilityId": "feature.miniapps",
@@ -3624,6 +3656,20 @@
       "rustPath": "api::flint_spark_api::flint_spark_worker",
       "sourceFile": "src/apps/desktop/src/api/flint_spark_api.rs",
       "signature": "fn flint_spark_worker( state: State<'_, AppState>, startup_trace: State<'_, DesktopStartupTrace>, request: SparkWorkerRequest, ) -> Result<Value, String>",
+      "remoteWorkspacePolicy": "RemoteUnsupported"
+    },
+    {
+      "id": "flint_super_agent_archive_sessions",
+      "moduleId": "flint_super_agent",
+      "capabilityId": "feature.agents",
+      "capabilityIds": [
+        "feature.agents"
+      ],
+      "documentedItemIds": [],
+      "visibility": "implementation",
+      "rustPath": "api::flint_super_agent_api::flint_super_agent_archive_sessions",
+      "sourceFile": "src/apps/desktop/src/api/flint_super_agent_api.rs",
+      "signature": "fn flint_super_agent_archive_sessions( app: AppHandle, state: State<'_, AppState>, request: ArchiveAssistantSessionsRequest, ) -> Result<ArchiveAssistantSessionsResponse, String>",
       "remoteWorkspacePolicy": "RemoteUnsupported"
     },
     {
@@ -10213,6 +10259,22 @@
       "sourceFile": "src/apps/desktop/src/api/session_api.rs",
       "signature": "fn unarchive_session( request: UnarchiveSessionRequest, runtime: State<'_, DesktopRuntimeContext>, ) -> Result<(), String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
+    },
+    {
+      "id": "update_acp_client",
+      "moduleId": "acp_client",
+      "capabilityId": "setting.tools.acp",
+      "capabilityIds": [
+        "setting.tools.acp"
+      ],
+      "documentedItemIds": [
+        "setting.tools.acp:install"
+      ],
+      "visibility": "documented",
+      "rustPath": "update_acp_client",
+      "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
+      "signature": "fn update_acp_client( state: State<'_, AppState>, request: AcpClientIdRequest, ) -> Result<AcpClientUpdateStatus, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "update_active_turn_permission_mode",

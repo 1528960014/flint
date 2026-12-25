@@ -13,7 +13,7 @@
  * sibling finish so its output is not lost).
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -58,20 +58,43 @@ function runPrefixed(prefix, command, args, cwd) {
   });
 }
 
+function hasAppServerProtocolCrate() {
+  const probe = spawnSync(
+    'cargo',
+    ['metadata', '--no-deps', '--format-version', '1'],
+    {
+      cwd: ROOT_DIR,
+      encoding: 'utf8',
+      env: process.env,
+      maxBuffer: 32 * 1024 * 1024,
+    },
+  );
+  if (probe.status !== 0 || typeof probe.stdout !== 'string') {
+    return true;
+  }
+  return probe.stdout.includes('"name":"openbitfun-app-server-protocol"');
+}
+
 // Step 1: regenerate TypeScript bindings from the Rust schema (serial, must
 // finish before the Vite build so the frontend picks up fresh types). This is
 // the only step that requires a working Rust toolchain; local frontend-only
 // iteration can skip it with `pnpm --dir src/web-ui build`.
-const genTypesCode = await runPrefixed(
-  'gen-types',
-  'pnpm',
-  ['--dir', 'src/web-ui', 'run', 'gen:types'],
-  ROOT_DIR,
-);
-if (genTypesCode !== 0) {
-  process.stderr.write('[build-web-parallel] gen:types failed (see output above)\n');
-  process.exitCode = 1;
-  process.exit();
+if (hasAppServerProtocolCrate()) {
+  const genTypesCode = await runPrefixed(
+    'gen-types',
+    'pnpm',
+    ['--dir', 'src/web-ui', 'run', 'gen:types'],
+    ROOT_DIR,
+  );
+  if (genTypesCode !== 0) {
+    process.stderr.write('[build-web-parallel] gen:types failed (see output above)\n');
+    process.exitCode = 1;
+    process.exit();
+  }
+} else {
+  process.stdout.write(
+    '[gen-types] openbitfun-app-server-protocol crate not present in workspace; skipping legacy web API bindings generation\n',
+  );
 }
 
 // Step 2: build the independently published design-system packages once before
