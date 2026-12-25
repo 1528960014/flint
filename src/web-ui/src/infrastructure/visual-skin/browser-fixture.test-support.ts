@@ -41,6 +41,8 @@ export interface BrowserFixtureOptions {
   width?: number;
   height?: number;
   touch?: boolean;
+  pointer?: number;
+  hover?: number;
   hideScrollbars?: boolean;
   screenshot?: boolean;
   /** Time allowed for page scripts and iframe layout after the load event. */
@@ -166,8 +168,14 @@ export async function runBrowserFixture(
   // A reused profile directory makes a new Chrome launch attach to an existing
   // browser and silently ignore the requested debugging port.
   const profile = mkdtempSync(join(tmpdir(), 'openbitfun-browser-fixture-'));
+  const blinkSettings =
+    options.pointer !== undefined && options.hover !== undefined
+      ? [
+          `--blink-settings=primaryPointerType=${options.pointer},availablePointerTypes=${options.pointer},primaryHoverType=${options.hover},availableHoverTypes=${options.hover}`,
+        ]
+      : [];
   const launch = spawn(browser, [
-    ...browserFixtureFlags(), '--headless=new', '--disable-gpu', '--no-first-run',
+    ...browserFixtureFlags(), ...blinkSettings, '--headless=new', '--disable-gpu', '--no-first-run',
     '--disable-background-networking', '--disable-extensions',
     `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, 'about:blank',
   ], { windowsHide: true, stdio: 'ignore' });

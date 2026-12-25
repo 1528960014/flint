@@ -134,7 +134,7 @@ it.skipIf(!browser).each([
       }catch(error){document.getElementById('result').textContent=JSON.stringify({error:String(error),stack:error.stack});}})();
     </script></body></html>`);
     // Explicit input capabilities exercise both media-query branches on every host.
-    const shot = await runBrowserFixture(browser!, file, { touch: pointer === 2, settleMs: 500 });
+    const shot = await runBrowserFixture(browser!, file, { touch: pointer === 2, pointer, hover, settleMs: 500 });
     const encoded = shot.text;
     const results = JSON.parse(encoded);
     expect(Array.isArray(results), JSON.stringify(results)).toBe(true);
