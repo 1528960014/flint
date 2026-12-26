@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "flint-channel-sync"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "flint-collab-protocol"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "flint-collab-room"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "flint-daemon-rpc"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "flint-freehand"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "agent-client-protocol",
  "agent-client-protocol-schema",
@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "flint-harness"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "flint-host-paths"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "flint-items"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "flint-kernel"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "flint-mcp-orchestration"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "flint-memory2"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "flint-mobile-protocol"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "flint-relay-server"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "axum",
  "clap",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "flint-spark-runtime"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "flint-super-agent"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5578,7 +5578,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-acp"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "agent-client-protocol",
  "agent-client-protocol-schema",
@@ -5612,11 +5612,11 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-agent-content"
-version = "1.3.1"
+version = "1.3.2"
 
 [[package]]
 name = "openbitfun-agent-runtime"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "dashmap",
@@ -5642,7 +5642,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-agent-stream"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5662,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-agent-tools"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "indexmap 2.14.0",
@@ -5676,7 +5676,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-ai-adapters"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -5715,7 +5715,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-config-contracts"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "chrono",
  "hex",
@@ -5730,7 +5730,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5802,7 +5802,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-core-types"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -5811,7 +5811,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-desktop"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
@@ -5902,7 +5902,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-events"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5916,7 +5916,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-page-function-runtime"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "rquickjs",
  "serde",
@@ -5926,7 +5926,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-product-capabilities"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "openbitfun-agent-runtime",
@@ -5938,7 +5938,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-product-domains"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "dirs 6.0.0",
  "hex",
@@ -5956,7 +5956,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-runtime-ports"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5973,7 +5973,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-runtime-services"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5988,7 +5988,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-services-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -6032,7 +6032,7 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-services-integrations"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -6104,11 +6104,11 @@ dependencies = [
 
 [[package]]
 name = "openbitfun-tool-packs"
-version = "1.3.1"
+version = "1.3.2"
 
 [[package]]
 name = "openbitfun-transport"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9568,7 +9568,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10015,7 +10015,7 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "tool-runtime"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anydoc",
  "anyhow",
