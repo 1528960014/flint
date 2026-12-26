@@ -229,6 +229,16 @@ impl TestSession {
 
 // In-memory ACP peer, with the real session store. This verifies protocol
 // receipts and prompt admission, not an online provider request.
+fn selection_options_with_fast(model: &str, effort: &str, fast: bool) -> serde_json::Value {
+    let mut options = selection_options(model, effort);
+    options.as_array_mut().unwrap().push(json!({
+        "id": "service_tier", "name": "Service tier", "category": "service_tier",
+        "type": "select", "currentValue": if fast { "on" } else { "off" },
+        "options": [{"value": "on", "name": "Fast"}, {"value": "off", "name": "Standard"}]
+    }));
+    options
+}
+
 fn selection_options(model: &str, effort: &str) -> serde_json::Value {
     json!([
         {"id":"model","name":"Model","category":"model","type":"select","currentValue":model,
@@ -2787,4 +2797,267 @@ fn resolve_compatible_advertised_model_maps_legacy_unsuffixed_id() {
         resolve_compatible_advertised_model(&options, "gemini-4-neon-low", None),
         "gemini-4-neon-low"
     );
+}
+
+#[test]
+fn reused_overrides_differ_resolves_alias_and_preserves_match() {
+    use super::super::session_options::{
+        AcpSessionConfigKind, AcpSessionConfigOption, AcpSessionConfigSelectOption,
+    };
+    let thought = |current: &str| AcpSessionConfigOption {
+        id: "thinking".into(),
+        name: "Reasoning".into(),
+        description: None,
+        category: Some("thought_level".into()),
+        kind: AcpSessionConfigKind::Select {
+            current_value: current.into(),
+            options: vec![
+                AcpSessionConfigSelectOption { value: "low".into(), name: "Low".into(), description: None },
+                AcpSessionConfigSelectOption { value: "Exact".into(), name: "High".into(), description: None },
+            ],
+        },
+    };
+    let current = AcpSessionOptions {
+        current_model_id: Some("gemini-4-neon-high".into()),
+        available_models: vec![
+            crate::client::AcpSessionModelOption {
+                id: "gemini-4-neon-low".into(), name: "Low".into(), provider_name: None,
+                description: None, supported_reasoning_efforts: None, context_window: None,
+            },
+            crate::client::AcpSessionModelOption {
+                id: "gemini-4-neon-high".into(), name: "High".into(), provider_name: None,
+                description: None, supported_reasoning_efforts: None, context_window: None,
+            },
+        ],
+        config_options: vec![thought("Exact")],
+        ..Default::default()
+    };
+    // Unsuffixed alias + the already-active effort resolves to the live model.
+    assert!(!reused_overrides_differ(
+        &current,
+        &AcpSessionLaunchOverrides {
+            model_id: Some("gemini-4-neon".into()),
+            reasoning_preset: Some("Exact".into()),
+            ..Default::default()
+        }
+    ));
+    // Same alias with a different effort must switch.
+    assert!(reused_overrides_differ(
+        &current,
+        &AcpSessionLaunchOverrides {
+            model_id: Some("gemini-4-neon".into()),
+            reasoning_preset: Some("low".into()),
+            ..Default::default()
+        }
+    ));
+    // No explicit selection never counts as a difference.
+    assert!(!reused_overrides_differ(&current, &AcpSessionLaunchOverrides::default()));
+}
+
+#[tokio::test]
+async fn reused_session_explicit_overrides_switch_model_thought_and_persist() -> OpenBitFunResult<()> {
+    let s = TestSession::new().await?;
+    s.save_history(json!({"acpRemoteSessionId": "original"})).await?;
+    let mut peer = s.connect(None).await;
+    let path = s.root.path().to_path_buf();
+
+    // Cold restore: resume reports the old a/low, then the explicit
+    // b/Exact delegation must hot-switch both and persist modelName=b.
+    let (applied, ()) = tokio::join!(
+        s.service.apply_reused_session_overrides(
+            "opencode",
+            Some(path.display().to_string()),
+            None,
+            CHAT,
+            Some(path.clone().into()),
+            AcpSessionLaunchOverrides {
+                model_id: Some("b".into()),
+                reasoning_preset: Some("Exact".into()),
+                fast_mode: None,
+                profile_dir: None,
+            },
+        ),
+        async {
+            peer.reply("session/resume", json!({"result": {"configOptions": selection_options("a", "low")}})).await;
+            let model_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options("b", "low")}})).await;
+            assert_eq!(model_req["configId"], "model");
+            assert_eq!(model_req["value"], "b");
+            let thought_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options("b", "Exact")}})).await;
+            assert_eq!(thought_req["configId"], "thinking");
+            assert_eq!(thought_req["value"], "Exact");
+        }
+    );
+    let applied = applied?;
+    assert_eq!(applied.current_model_id.as_deref(), Some("b"));
+    assert_eq!(confirmed_thought(&applied).as_deref(), Some("Exact"));
+    let saved = s.storage.load_session_metadata(&path, CHAT).await?.expect("persisted session");
+    assert_eq!(saved.model_name, "b");
+    assert_eq!(saved.custom_metadata.as_ref().and_then(|v| v.get("acpSessionOptions")).and_then(|v| v.get("currentModelId")).and_then(|v| v.as_str()), Some("b"));
+
+    // Hot session: switching back only needs the two setters, no resume.
+    let (back, ()) = tokio::join!(
+        s.service.apply_reused_session_overrides(
+            "opencode",
+            Some(path.display().to_string()),
+            None,
+            CHAT,
+            Some(path.clone().into()),
+            AcpSessionLaunchOverrides {
+                model_id: Some("a".into()),
+                reasoning_preset: Some("low".into()),
+                fast_mode: None,
+                profile_dir: None,
+            },
+        ),
+        async {
+            let model_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options("a", "Exact")}})).await;
+            assert_eq!(model_req["configId"], "model");
+            let thought_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options("a", "low")}})).await;
+            assert_eq!(thought_req["configId"], "thinking");
+        }
+    );
+    assert_eq!(back?.current_model_id.as_deref(), Some("a"));
+    assert_eq!(s.storage.load_session_metadata(&path, CHAT).await?.expect("persisted session").model_name, "a");
+
+    // No explicit selection: returns the saved options untouched, no RPC.
+    let kept = s.service.apply_reused_session_overrides(
+        "opencode",
+        Some(path.display().to_string()),
+        None,
+        CHAT,
+        Some(path.into()),
+        AcpSessionLaunchOverrides::default(),
+    ).await?;
+    assert_eq!(kept.current_model_id.as_deref(), Some("a"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn register_launch_overrides_merges_fields_instead_of_replacing() -> OpenBitFunResult<()> {
+    let s = TestSession::new().await?;
+    s.service.register_session_launch_overrides(
+        CHAT,
+        AcpSessionLaunchOverrides {
+            profile_dir: Some("/profiles/ag".into()),
+            model_id: Some("a".into()),
+            reasoning_preset: Some("low".into()),
+            fast_mode: Some(false),
+        },
+    );
+    // A fast-only delegation must not wipe the bound profile/model/reasoning.
+    s.service.register_session_launch_overrides(
+        CHAT,
+        AcpSessionLaunchOverrides {
+            fast_mode: Some(true),
+            ..Default::default()
+        },
+    );
+    let entry = s
+        .service
+        .session_launch_overrides
+        .get(CHAT)
+        .expect("launch entry")
+        .clone();
+    assert_eq!(entry.profile_dir.as_deref(), Some("/profiles/ag"));
+    assert_eq!(entry.model_id.as_deref(), Some("a"));
+    assert_eq!(entry.reasoning_preset.as_deref(), Some("low"));
+    assert_eq!(entry.fast_mode, Some(true));
+    // A model-only update replaces just the model.
+    s.service.register_session_launch_overrides(
+        CHAT,
+        AcpSessionLaunchOverrides {
+            model_id: Some("b".into()),
+            ..Default::default()
+        },
+    );
+    let entry = s.service.session_launch_overrides.get(CHAT).unwrap().clone();
+    assert_eq!(entry.model_id.as_deref(), Some("b"));
+    assert_eq!(entry.profile_dir.as_deref(), Some("/profiles/ag"));
+    assert_eq!(entry.fast_mode, Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn reused_session_fast_only_and_reasoning_only_keep_other_fields() -> OpenBitFunResult<()> {
+    let s = TestSession::new().await?;
+    // Zero-turn bound record: has_prior_turns is false, but the record
+    // exists, so the bridge must take the reused path, not re-create.
+    s.save_history(json!({"acpRemoteSessionId": "original"})).await?;
+    let path = s.root.path().to_path_buf();
+    assert!(!s.service.session_has_prior_turns(&path, CHAT).await);
+    assert!(s.service.session_record_exists(&path, CHAT).await);
+    s.service.register_session_launch_overrides(
+        CHAT,
+        AcpSessionLaunchOverrides {
+            profile_dir: Some("/profiles/ag".into()),
+            model_id: Some("a".into()),
+            reasoning_preset: Some("low".into()),
+            fast_mode: Some(false),
+        },
+    );
+    let mut peer = s.connect(None).await;
+
+    // Fast-only: cold resume reports a/low/off; only service_tier flips.
+    let (applied, ()) = tokio::join!(
+        s.service.apply_reused_session_overrides(
+            "opencode",
+            Some(path.display().to_string()),
+            None,
+            CHAT,
+            Some(path.clone().into()),
+            AcpSessionLaunchOverrides {
+                fast_mode: Some(true),
+                ..Default::default()
+            },
+        ),
+        async {
+            peer.reply("session/resume", json!({"result": {"configOptions": selection_options_with_fast("a", "low", false)}})).await;
+            let fast_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options_with_fast("a", "low", true)}})).await;
+            assert_eq!(fast_req["configId"], "service_tier");
+            assert_eq!(fast_req["value"], "on");
+        }
+    );
+    let applied = applied?;
+    assert_eq!(applied.current_model_id.as_deref(), Some("a"));
+    assert_eq!(confirmed_thought(&applied).as_deref(), Some("low"));
+    assert_eq!(current_fast_mode(&applied), Some(true));
+    let saved = s.storage.load_session_metadata(&path, CHAT).await?.expect("persisted session");
+    assert_eq!(saved.model_name, "a");
+    assert_eq!(
+        saved.custom_metadata.as_ref().and_then(|v| v.get("acpDefaultFastMode")).and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    let entry = s.service.session_launch_overrides.get(CHAT).unwrap().clone();
+    assert_eq!(entry.profile_dir.as_deref(), Some("/profiles/ag"));
+    assert_eq!(entry.model_id.as_deref(), Some("a"));
+    assert_eq!(entry.fast_mode, Some(true));
+
+    // Reasoning-only hot switch: model and fast mode stay untouched.
+    let (back, ()) = tokio::join!(
+        s.service.apply_reused_session_overrides(
+            "opencode",
+            Some(path.display().to_string()),
+            None,
+            CHAT,
+            Some(path.clone().into()),
+            AcpSessionLaunchOverrides {
+                reasoning_preset: Some("Exact".into()),
+                ..Default::default()
+            },
+        ),
+        async {
+            let thought_req = peer.reply("session/set_config_option", json!({"result": {"configOptions": selection_options_with_fast("a", "Exact", true)}})).await;
+            assert_eq!(thought_req["configId"], "thinking");
+            assert_eq!(thought_req["value"], "Exact");
+        }
+    );
+    let back = back?;
+    assert_eq!(back.current_model_id.as_deref(), Some("a"));
+    assert_eq!(confirmed_thought(&back).as_deref(), Some("Exact"));
+    assert_eq!(current_fast_mode(&back), Some(true));
+    assert_eq!(
+        s.storage.load_session_metadata(&path, CHAT).await?.expect("persisted session").model_name,
+        "a"
+    );
+    Ok(())
 }

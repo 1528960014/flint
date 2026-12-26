@@ -36,8 +36,8 @@ pub use execution::{
 };
 pub use prompt::{capture_prompt_usage, AcpPromptUsage};
 pub use manager::{
-    AcpClientPermissionResponse, AcpClientService, AcpExtraHttpMcpServer, AcpExtraStdioMcpServer,
-    AcpSessionConfigValue, WorkspaceHttpMcpResolver,
+    confirmed_thought, current_fast_mode, AcpClientPermissionResponse, AcpClientService,
+    AcpExtraHttpMcpServer, AcpExtraStdioMcpServer, AcpSessionConfigValue, WorkspaceHttpMcpResolver,
     AcpSessionLaunchOverrides, CreateAcpFlowSessionRecordResponse,
     SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,

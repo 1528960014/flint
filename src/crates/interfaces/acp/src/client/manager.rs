@@ -684,6 +684,84 @@ impl AcpRemoteSession {
             OpenBitFunError::NotFound("ACP session does not expose selectable models".to_string())
         }))
     }
+
+    /// Applies a fast-mode / service-tier preference through whichever config
+    /// option the agent advertises. Returns `Ok(false)` when the agent has no
+    /// such option, so callers can warn instead of failing the whole turn.
+    async fn apply_fast_mode(&mut self, fast_enabled: bool) -> OpenBitFunResult<bool> {
+        let fast_target = self.config_options.iter().find_map(|opt| {
+            let id = opt.id.to_string();
+            let is_fast = id.eq_ignore_ascii_case("fast-mode")
+                || id.eq_ignore_ascii_case("fast_mode")
+                || id.eq_ignore_ascii_case("service_tier");
+            if !is_fast {
+                return None;
+            }
+            let val = match &opt.kind {
+                agent_client_protocol::schema::SessionConfigKind::Boolean(_) => {
+                    Some(SessionConfigOptionValue::boolean(fast_enabled))
+                }
+                agent_client_protocol::schema::SessionConfigKind::Select(select) => {
+                    let preferred: &[&str] = if fast_enabled {
+                        &["on", "priority", "fast", "true"]
+                    } else {
+                        &["off", "default", "standard", "false"]
+                    };
+                    let matched = match &select.options {
+                        agent_client_protocol::schema::SessionConfigSelectOptions::Ungrouped(items) => {
+                            preferred.iter().find_map(|cand| {
+                                items
+                                    .iter()
+                                    .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
+                                    .map(|item| item.value.to_string())
+                            })
+                        }
+                        agent_client_protocol::schema::SessionConfigSelectOptions::Grouped(groups) => {
+                            preferred.iter().find_map(|cand| {
+                                groups
+                                    .iter()
+                                    .flat_map(|g| g.options.iter())
+                                    .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
+                                    .map(|item| item.value.to_string())
+                            })
+                        }
+                        _ => None,
+                    };
+                    matched.map(SessionConfigOptionValue::value_id)
+                }
+                _ => None,
+            }?;
+            Some((id, val))
+        });
+        let Some((config_id, value)) = fast_target else {
+            return Ok(false);
+        };
+        let Some(active) = self.active.as_ref() else {
+            return Err(OpenBitFunError::service("ACP session was not initialized"));
+        };
+        let connection = active.connection();
+        let remote_sid = active.session_id().to_string();
+        let response = tokio::time::timeout(
+            SESSION_RPC_TIMEOUT,
+            connection
+                .send_request(SetSessionConfigOptionRequest::new(
+                    remote_sid,
+                    config_id,
+                    value,
+                ))
+                .block_task(),
+        )
+        .await
+        .map_err(|_| {
+            OpenBitFunError::Timeout(format!(
+                "ACP fast-mode timed out after {}s",
+                SESSION_RPC_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(protocol_error)?;
+        self.config_options = response.config_options;
+        Ok(true)
+    }
 }
 
 impl AcpClientService {
@@ -806,6 +884,24 @@ impl AcpClientService {
             .ok()
             .flatten()
             .is_some_and(|meta| meta.turn_count > 0 || meta.message_count > 0)
+    }
+
+    /// Whether a flow session record already exists, even with zero turns.
+    /// A bound-but-idle session must take the reused-session path: creating a
+    /// record again fails create-if-absent and its launch overrides would be
+    /// silently dropped.
+    pub async fn session_record_exists(
+        &self,
+        session_storage_path: &Path,
+        openbitfun_session_id: &str,
+    ) -> bool {
+        self.session_persistence
+            .manager
+            .load_session_metadata(session_storage_path, openbitfun_session_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     pub async fn build_pending_history_seed_context(
@@ -1128,8 +1224,27 @@ impl AcpClientService {
         if normalized.is_empty() {
             return;
         }
+        // Merge, never replace the whole entry: a delegation that only sets
+        // `fast_mode` must not wipe a previously bound `profile_dir`, model
+        // or reasoning preset, or a later `session/new` falls back to the
+        // client default for the cleared fields.
         self.session_launch_overrides
-            .insert(openbitfun_session_id.to_string(), normalized);
+            .entry(openbitfun_session_id.to_string())
+            .and_modify(|existing| {
+                if normalized.profile_dir.is_some() {
+                    existing.profile_dir = normalized.profile_dir.clone();
+                }
+                if normalized.model_id.is_some() {
+                    existing.model_id = normalized.model_id.clone();
+                }
+                if normalized.reasoning_preset.is_some() {
+                    existing.reasoning_preset = normalized.reasoning_preset.clone();
+                }
+                if normalized.fast_mode.is_some() {
+                    existing.fast_mode = normalized.fast_mode;
+                }
+            })
+            .or_insert(normalized);
     }
 
     /// Seeds launch overrides from workspace defaults without overwriting an
@@ -1314,7 +1429,7 @@ impl AcpClientService {
         };
         let custom = record.as_ref().and_then(|meta| meta.custom_metadata.as_ref());
         if let Some(custom) = custom {
-            let (profile_dir, _, _, _) = super::session_persistence::read_launch_overrides(custom);
+            let (profile_dir, _, _, _, _) = super::session_persistence::read_launch_overrides(custom);
             if profile_dir.is_some() {
                 return Ok(false);
             }
@@ -1539,6 +1654,7 @@ impl AcpClientService {
                     .as_ref()
                     .and_then(|value| value.model_id.as_deref()),
                 overrides.as_ref().and_then(|value| value.reasoning_preset.as_deref()),
+                overrides.as_ref().and_then(|value| value.fast_mode),
                 binding,
             )
             .await;
@@ -3267,6 +3383,17 @@ impl AcpClientService {
             self.session_persistence.store_options(path, id, &options, true).await?;
         }
         self.update_session_launch_preferences(id, options.current_model_id.clone(), confirmed_thought(&options));
+        if let Some(fast_mode) = current_fast_mode(&options) {
+            // Keep the confirmed fast mode in the launch entry so a later
+            // `session/new` replays it (merged, so model/profile survive).
+            self.register_session_launch_overrides(
+                id,
+                AcpSessionLaunchOverrides {
+                    fast_mode: Some(fast_mode),
+                    ..Default::default()
+                },
+            );
+        }
         session.thought_ack_pending = false;
         session.metadata.send_replace(Some(options.clone()));
         Ok(options)
@@ -3470,6 +3597,171 @@ impl AcpClientService {
                 .await?;
         }
         Ok(options)
+    }
+
+    /// Applies explicit `model_id` / `reasoning_preset` / `fast_mode`
+    /// overrides to a session that already has history.
+    ///
+    /// `register_session_launch_overrides` alone only affects the next
+    /// `session/new`, so a hot session kept its old model and a restored
+    /// `session/load` / `session/resume` kept the agent's saved model.
+    /// This ensures the remote session first (hot, restored, or fresh),
+    /// then hot-switches whatever differs, and finally commits the
+    /// confirmed options so the persisted `modelName` and
+    /// `acpSessionOptions` match what is actually running. An unsupported
+    /// model or reasoning value is warned about and the live value kept
+    /// (the same fallback a fresh launch uses); a failed RPC for a
+    /// supported value is an error, never silently swallowed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn apply_reused_session_overrides(
+        self: &Arc<Self>,
+        client_id: &str,
+        workspace_path: Option<String>,
+        remote_connection_id: Option<&str>,
+        session_id: &str,
+        session_storage_path: Option<PathBuf>,
+        overrides: AcpSessionLaunchOverrides,
+    ) -> OpenBitFunResult<AcpSessionOptions> {
+        let overrides = overrides.normalized();
+        if overrides.model_id.is_none()
+            && overrides.reasoning_preset.is_none()
+            && overrides.fast_mode.is_none()
+        {
+            return match &session_storage_path {
+                Some(path) => self
+                    .session_persistence
+                    .saved_options(path, session_id)
+                    .await,
+                None => Ok(AcpSessionOptions::before_first_snapshot()),
+            };
+        }
+        self.check_option_owner(
+            session_storage_path.as_deref(),
+            session_id,
+            client_id,
+            session_storage_path.is_some(),
+        )
+        .await?;
+        let _ = self
+            .prepare_antigravity_account_switch_if_needed(
+                client_id,
+                session_id,
+                remote_connection_id,
+                session_storage_path.as_deref(),
+            )
+            .await?;
+        self.hydrate_session_launch_state(
+            client_id,
+            session_id,
+            remote_connection_id,
+            session_storage_path.as_deref(),
+        )
+        .await;
+        // Explicit delegation wins over persisted and workspace defaults.
+        self.register_session_launch_overrides(session_id, overrides.clone());
+        let mut resolved = self
+            .resolve_or_create_client_session(
+                client_id,
+                workspace_path,
+                remote_connection_id,
+                session_id,
+            )
+            .await?;
+        let mut session = self
+            .lock_current_session(&mut resolved, session_id, remote_connection_id)
+            .await?;
+        self.ensure_remote_session(
+            &resolved.client,
+            &resolved.session_key,
+            &resolved.cwd,
+            session_id,
+            session_storage_path.as_deref(),
+            &mut session,
+        )
+        .await?;
+        drain_pending_session_metadata_updates(&mut session, false).await?;
+        if reused_overrides_differ(&session.model_options(), &overrides) {
+            self.begin_selection(
+                &mut session,
+                session_storage_path.as_deref(),
+                session_id,
+            )
+            .await?;
+            if let Some(requested) = overrides.model_id.clone() {
+                let current = session.model_options();
+                let target = resolve_compatible_advertised_model(
+                    &current,
+                    &requested,
+                    overrides.reasoning_preset.as_deref(),
+                );
+                let advertised = current.available_models.is_empty()
+                    || current
+                        .available_models
+                        .iter()
+                        .any(|model| model.id == target);
+                if current.current_model_id.as_deref() != Some(target.as_str()) {
+                    if !advertised {
+                        warn!(
+                            "Delegated ACP model '{requested}' (resolved '{target}') is not advertised for reused session '{session_id}'; keeping current model {:?}",
+                            current.current_model_id
+                        );
+                    } else {
+                        session
+                            .apply_model(&target)
+                            .await
+                            .map_err(|error| {
+                                OpenBitFunError::service(format!(
+                                    "Failed to apply delegated ACP model '{requested}' (resolved '{target}') for reused session '{session_id}': {error}"
+                                ))
+                            })?;
+                        drain_pending_session_metadata_updates(&mut session, false).await?;
+                        session.require_current_model(Some(&target))?;
+                    }
+                }
+            }
+            if let Some(preset) = overrides.reasoning_preset.clone() {
+                let current = session.model_options();
+                if confirmed_thought(&current).as_deref() != Some(preset.as_str()) {
+                    if !advertises_thought_value(&current, &preset) {
+                        warn!(
+                            "Delegated ACP reasoning preset '{preset}' is not advertised for reused session '{session_id}'; keeping current reasoning {:?}",
+                            confirmed_thought(&current)
+                        );
+                    } else {
+                        session
+                            .apply_initial_thought(&preset)
+                            .await
+                            .map_err(|error| {
+                                OpenBitFunError::service(format!(
+                                    "Failed to apply delegated ACP reasoning preset '{preset}' for reused session '{session_id}': {error}"
+                                ))
+                            })?;
+                        drain_pending_session_metadata_updates(&mut session, false).await?;
+                    }
+                }
+            }
+            if let Some(fast_enabled) = overrides.fast_mode {
+                match session.apply_fast_mode(fast_enabled).await {
+                    Ok(true) => {}
+                    Ok(false) => warn!(
+                        "Delegated ACP fast_mode={fast_enabled} for reused session '{session_id}' has no fast-mode/service_tier config option advertised; keeping current fast mode"
+                    ),
+                    Err(error) => {
+                        return Err(OpenBitFunError::service(format!(
+                            "Failed to apply delegated ACP fast_mode={fast_enabled} for reused session '{session_id}': {error}"
+                        )))
+                    }
+                }
+            }
+        }
+        // Persist the confirmed live selection even when it already matched:
+        // the disk record may still show the pre-delegation model.
+        self.commit_selection(
+            &mut session,
+            session_storage_path.as_deref(),
+            session_id,
+        )
+        .await
     }
 
     async fn prepare_prompt_session(
@@ -4281,13 +4573,13 @@ impl AcpClientService {
         let Some(custom) = record.custom_metadata.as_ref() else {
             return;
         };
-        let (profile_dir, model_id, reasoning_preset, _saved_account_id) =
+        let (profile_dir, model_id, reasoning_preset, _saved_account_id, fast_mode) =
             super::session_persistence::read_launch_overrides(custom);
         let overrides = AcpSessionLaunchOverrides {
             profile_dir,
             model_id,
             reasoning_preset,
-            fast_mode: None,
+            fast_mode,
         };
         if !overrides.is_empty() {
             if record.turn_count > 0
@@ -4537,7 +4829,7 @@ impl AcpClientService {
             .session_launch_overrides
             .contains_key(openbitfun_session_id)
         {
-            if let Some((profile_dir, model_id, reasoning_preset, _account_id)) = record
+            if let Some((profile_dir, model_id, reasoning_preset, _account_id, fast_mode)) = record
                 .as_ref()
                 .and_then(|m| m.custom_metadata.as_ref())
                 .map(super::session_persistence::read_launch_overrides)
@@ -4548,7 +4840,7 @@ impl AcpClientService {
                         profile_dir,
                         model_id,
                         reasoning_preset,
-                        fast_mode: None,
+                        fast_mode,
                     },
                 );
             }
@@ -5130,84 +5422,15 @@ impl AcpClientService {
             }
         }
         if strategy == AcpRemoteSessionStrategy::New {
-            let preferred_fast_mode = self.session_launch_overrides
-                .get(openbitfun_session_id).and_then(|entry| entry.fast_mode);
+            let preferred_fast_mode = self
+                .session_launch_overrides
+                .get(openbitfun_session_id)
+                .and_then(|entry| entry.fast_mode);
             if let Some(fast_enabled) = preferred_fast_mode {
-                let fast_target = session.config_options.iter().find_map(|opt| {
-                    let id = opt.id.to_string();
-                    let is_fast = id.eq_ignore_ascii_case("fast-mode")
-                        || id.eq_ignore_ascii_case("fast_mode")
-                        || id.eq_ignore_ascii_case("service_tier");
-                    if !is_fast {
-                        return None;
-                    }
-                    let val = match &opt.kind {
-                        agent_client_protocol::schema::SessionConfigKind::Boolean(_) => {
-                            Some(SessionConfigOptionValue::boolean(fast_enabled))
-                        }
-                        agent_client_protocol::schema::SessionConfigKind::Select(select) => {
-                            let preferred: &[&str] = if fast_enabled {
-                                &["on", "priority", "fast", "true"]
-                            } else {
-                                &["off", "default", "standard", "false"]
-                            };
-                            let matched = match &select.options {
-                                agent_client_protocol::schema::SessionConfigSelectOptions::Ungrouped(items) => {
-                                    preferred.iter().find_map(|cand| {
-                                        items
-                                            .iter()
-                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
-                                            .map(|item| item.value.to_string())
-                                    })
-                                }
-                                agent_client_protocol::schema::SessionConfigSelectOptions::Grouped(groups) => {
-                                    preferred.iter().find_map(|cand| {
-                                        groups
-                                            .iter()
-                                            .flat_map(|g| g.options.iter())
-                                            .find(|item| item.value.to_string().eq_ignore_ascii_case(cand))
-                                            .map(|item| item.value.to_string())
-                                    })
-                                }
-                                _ => None,
-                            };
-                            matched.map(SessionConfigOptionValue::value_id)
-                        }
-                        _ => None,
-                    }?;
-                    Some((id, val))
-                });
-                if let (Some((config_id, value)), Some(active)) =
-                    (fast_target, session.active.as_ref())
-                {
-                    let connection = active.connection();
-                    let remote_sid = active.session_id().to_string();
-                    match tokio::time::timeout(
-                        SESSION_RPC_TIMEOUT,
-                        connection
-                            .send_request(SetSessionConfigOptionRequest::new(
-                                remote_sid,
-                                config_id.clone(),
-                                value,
-                            ))
-                            .block_task(),
-                    )
-                    .await
-                    .map_err(|_| {
-                        OpenBitFunError::Timeout(format!(
-                            "ACP initial fast-mode timed out after {}s",
-                            SESSION_RPC_TIMEOUT.as_secs()
-                        ))
-                    })
-                    .and_then(|res| res.map_err(protocol_error))
-                    {
-                        Ok(response) => {
-                            session.config_options = response.config_options;
-                        }
-                        Err(error) => {
-                            warn!("Failed to apply initial fast-mode ({fast_enabled}) on '{config_id}' for session '{openbitfun_session_id}': {error}");
-                        }
-                    }
+                if let Err(error) = session.apply_fast_mode(fast_enabled).await {
+                    warn!(
+                        "Failed to apply initial fast-mode ({fast_enabled}) for session '{openbitfun_session_id}': {error}"
+                    );
                 }
             }
         }
@@ -6102,7 +6325,7 @@ fn require_thought_ack(options: &AcpSessionOptions, id: &str, value: &str) -> Op
     }
 }
 
-pub(super) fn confirmed_thought(options: &AcpSessionOptions) -> Option<String> {
+pub fn confirmed_thought(options: &AcpSessionOptions) -> Option<String> {
     options.config_options.iter().filter(|opt| is_thought_control(opt)).find_map(|opt| {
         if let super::session_options::AcpSessionConfigKind::Select { current_value, .. } = &opt.kind {
             return advertises_value(opt, current_value).then(|| current_value.clone());
@@ -6164,6 +6387,71 @@ fn resolve_compatible_advertised_model(
         return found.id.clone();
     }
     trimmed.to_string()
+}
+
+pub fn current_fast_mode(options: &AcpSessionOptions) -> Option<bool> {
+    for opt in &options.config_options {
+        if !opt
+            .id
+            .eq_ignore_ascii_case("fast-mode")
+            && !opt.id.eq_ignore_ascii_case("fast_mode")
+            && !opt.id.eq_ignore_ascii_case("service_tier")
+        {
+            continue;
+        }
+        return match &opt.kind {
+            super::session_options::AcpSessionConfigKind::Boolean { current_value } => {
+                Some(*current_value)
+            }
+            super::session_options::AcpSessionConfigKind::Select { current_value, .. } => {
+                match current_value.to_ascii_lowercase().as_str() {
+                    "on" | "priority" | "fast" | "true" => Some(true),
+                    "off" | "default" | "standard" | "false" => Some(false),
+                    _ => None,
+                }
+            }
+        };
+    }
+    None
+}
+
+fn advertises_thought_value(options: &AcpSessionOptions, preset: &str) -> bool {
+    options
+        .config_options
+        .iter()
+        .any(|opt| is_thought_control(opt) && advertises_value(opt, preset))
+}
+
+/// Whether a reused session's live options differ from explicit delegated
+/// overrides. A requested model is first resolved through the same alias /
+/// effort-suffix rules used at launch, so `gemini-4-neon` + `high` compares
+/// against the advertised `gemini-4-neon-high` instead of forcing a spurious
+/// switch, and an override that already matches costs no RPC at all.
+fn reused_overrides_differ(
+    current: &AcpSessionOptions,
+    overrides: &AcpSessionLaunchOverrides,
+) -> bool {
+    if let Some(requested) = overrides.model_id.as_deref() {
+        let desired = resolve_compatible_advertised_model(
+            current,
+            requested,
+            overrides.reasoning_preset.as_deref(),
+        );
+        if current.current_model_id.as_deref() != Some(desired.as_str()) {
+            return true;
+        }
+    }
+    if let Some(preset) = overrides.reasoning_preset.as_deref() {
+        if confirmed_thought(current).as_deref() != Some(preset) {
+            return true;
+        }
+    }
+    if let Some(fast) = overrides.fast_mode {
+        if current_fast_mode(current) != Some(fast) {
+            return true;
+        }
+    }
+    false
 }
 
 fn snapshot_live_session_model_and_thought(

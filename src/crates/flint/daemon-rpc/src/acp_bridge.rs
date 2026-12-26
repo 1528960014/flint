@@ -20,7 +20,7 @@ use openbitfun_acp::client::{
     AcpClientRequirementProbe, AcpClientStreamEvent, AcpClientUpdateStatus, AcpEventCursor,
     AcpEventProjectionSnapshot,
     AcpExtraHttpMcpServer, AcpExtraStdioMcpServer, AcpFlowSessionBinding, AcpProjectionJournal,
-    AcpSessionConfigValue,
+    AcpSessionConfigValue, confirmed_thought, current_fast_mode,
     AcpSessionLaunchOverrides, AcpSessionOptions, ContentBlock, CreateAcpFlowSessionRecordResponse,
     ImageContent, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
@@ -1265,11 +1265,46 @@ impl DaemonAcpBridge {
             (!combined.is_empty()).then_some(combined)
         };
 
+        // Only what this delegation explicitly asked for. Merging in the
+        // workspace/assistant defaults here would overwrite a reused
+        // session's own model with the assistant default, so the merged
+        // value is only for brand-new records below.
+        let explicit_overrides = AcpSessionLaunchOverrides {
+            profile_dir: None,
+            model_id: request.model_id.clone(),
+            reasoning_preset: request.reasoning_preset.clone(),
+            fast_mode: request.fast_mode,
+        }
+        .normalized();
+        let has_explicit_selection = !explicit_overrides.is_empty();
+        let has_prior_turns = match scope.as_ref() {
+            Some(scope) => {
+                service
+                    .session_has_prior_turns(&scope.session_storage_path, &request.session_id)
+                    .await
+            }
+            None => false,
+        };
+        // A bound record with zero turns is still a reused session: creating
+        // it again would fail create-if-absent and drop the explicit
+        // overrides, so branch on record existence, not on turn count.
+        let record_exists = match scope.as_ref() {
+            Some(scope) => {
+                service
+                    .session_record_exists(&scope.session_storage_path, &request.session_id)
+                    .await
+            }
+            None => false,
+        };
+
+        // Hold the config gate from the override application through turn
+        // admission, so a second delegation cannot switch the model between
+        // this apply and this admit.
+        let policy = self.session_policy(&request.session_id);
+        let gate = policy.config_gate.lock().await;
+        let mut applied_selection: Option<AcpSessionOptions> = None;
         if let Some(scope) = scope.as_ref() {
-            if !service
-                .session_has_prior_turns(&scope.session_storage_path, &request.session_id)
-                .await
-            {
+            if !record_exists {
                 let _ = service
                     .create_flow_session_record_with_overrides(
                         &scope.session_storage_path,
@@ -1281,11 +1316,77 @@ impl DaemonAcpBridge {
                         merged_overrides.clone(),
                     )
                     .await;
+            } else if has_explicit_selection {
+                // Hot-switch a live session, or apply after a cold
+                // session/load|resume. This also refreshes the persisted
+                // modelName; registering launch overrides alone only
+                // affected the next session/new.
+                applied_selection = Some(
+                    service
+                        .apply_reused_session_overrides(
+                            &request.client_id,
+                            Some(scope.workspace_path.clone()),
+                            scope.remote_connection_id.as_deref(),
+                            &request.session_id,
+                            Some(scope.session_storage_path.clone()),
+                            explicit_overrides,
+                        )
+                        .await
+                        .map_err(|error| {
+                            format!(
+                                "Failed to apply delegated ACP model overrides for reused session '{}': {error}",
+                                request.session_id
+                            )
+                        })?,
+                );
+            } else if request.profile_dir.is_some() {
+                // No model selection was asked for: keep the session's own
+                // model, only seed a missing profile for a future launch.
+                service.register_session_launch_overrides_default(
+                    &request.session_id,
+                    AcpSessionLaunchOverrides {
+                        profile_dir: request.profile_dir.clone(),
+                        ..Default::default()
+                    },
+                );
             }
-        }
-
-        if let Some(overrides) = merged_overrides {
+        } else if has_explicit_selection {
+            // No scope: a live session still needs the hot switch, not just
+            // a launch entry for the next session/new.
+            applied_selection = Some(
+                service
+                    .apply_reused_session_overrides(
+                        &request.client_id,
+                        None,
+                        None,
+                        &request.session_id,
+                        None,
+                        explicit_overrides,
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Failed to apply delegated ACP model overrides for reused session '{}': {error}",
+                            request.session_id
+                        )
+                    })?,
+            );
+        } else if let Some(overrides) = merged_overrides {
             service.register_session_launch_overrides(&request.session_id, overrides);
+        }
+        if let Some(applied) = &applied_selection {
+            // Report what the agent confirmed, not what was requested: an
+            // unadvertised preset/fast value keeps the live value.
+            events.emit(
+                "agentic://session-history-changed",
+                json!({
+                    "sessionId": request.session_id,
+                    "agentType": format!("acp:{}", request.client_id),
+                    "modelName": applied.current_model_id,
+                    "reasoningPreset": request.reasoning_preset.as_ref().and_then(|_| confirmed_thought(applied)),
+                    "fastMode": request.fast_mode.and_then(|_| current_fast_mode(applied)),
+                }),
+            );
         }
 
         if let Some(scope) = &scope {
@@ -1324,14 +1425,7 @@ impl DaemonAcpBridge {
             .await
             .map_err(|e| e.to_string())?;
 
-        let is_first_turn = match scope.as_ref() {
-            Some(scope) => {
-                !service
-                    .session_has_prior_turns(&scope.session_storage_path, &request.session_id)
-                    .await
-            }
-            None => false,
-        };
+        let is_first_turn = scope.is_some() && !has_prior_turns;
         let pending_history_seed = match scope.as_ref() {
             Some(scope) => service
                 .build_pending_history_seed_context(
@@ -1366,8 +1460,6 @@ impl DaemonAcpBridge {
                 None => (None, None, None, None),
             };
 
-        let policy = self.session_policy(&request.session_id);
-        let gate = policy.config_gate.lock().await;
         let Some(start_payload) = service
             .admit_dialog_turn(
                 &request.session_id,

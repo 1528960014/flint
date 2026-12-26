@@ -41,13 +41,20 @@ pub(super) const CUSTOM_METADATA_LAST_RESUME_ERROR_KEY: &str = "acpLastResumeErr
 pub(super) const CUSTOM_METADATA_PROFILE_DIR_KEY: &str = "acpProfileDir";
 pub(super) const CUSTOM_METADATA_DEFAULT_MODEL_ID_KEY: &str = "acpDefaultModelId";
 pub(super) const CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY: &str = "acpDefaultReasoningPreset";
+pub(super) const CUSTOM_METADATA_DEFAULT_FAST_MODE_KEY: &str = "acpDefaultFastMode";
 pub(super) const CUSTOM_METADATA_ANTIGRAVITY_ACCOUNT_ID_KEY: &str = "acpAntigravityAccountId";
 pub(super) const CUSTOM_METADATA_SEED_HISTORY_CONTEXT_PENDING_KEY: &str =
     "acpSeedHistoryContextPending";
 
 pub(super) fn read_launch_overrides(
     custom: &Value,
-) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+) {
     let read_opt = |key: &str| {
         custom
             .get(key)
@@ -61,6 +68,9 @@ pub(super) fn read_launch_overrides(
         openbitfun_core::service::session::acp_model_id_from_custom_metadata(Some(custom)),
         read_thought_level_from_custom_metadata(custom),
         read_opt(CUSTOM_METADATA_ANTIGRAVITY_ACCOUNT_ID_KEY),
+        custom
+            .get(CUSTOM_METADATA_DEFAULT_FAST_MODE_KEY)
+            .and_then(Value::as_bool),
     )
 }
 
@@ -803,6 +813,7 @@ impl AcpSessionPersistence {
         profile_dir: Option<&str>,
         model_id: Option<&str>,
         reasoning_preset: Option<&str>,
+        fast_mode: Option<bool>,
         binding: AcpFlowSessionBinding,
     ) -> OpenBitFunResult<CreateAcpFlowSessionRecordResponse> {
         let session_id = reserved_session_id.map_or_else(
@@ -853,6 +864,9 @@ impl AcpSessionPersistence {
         }
         if let Some(preset) = reasoning_preset {
             custom.insert(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY.into(), json!(preset));
+        }
+        if let Some(fast_mode) = fast_mode {
+            custom.insert(CUSTOM_METADATA_DEFAULT_FAST_MODE_KEY.into(), json!(fast_mode));
         }
         metadata.custom_metadata = Some(Value::Object(custom));
 
@@ -1226,6 +1240,12 @@ impl AcpSessionPersistence {
             }
             if let Some(model_id) = &options.current_model_id {
                 metadata.model_name.clone_from(model_id);
+            }
+            // Persist the confirmed fast mode so a restart that falls back
+            // to `session/new` replays it instead of losing it.
+            if let Some(fast_mode) = super::manager::current_fast_mode(options) {
+                custom_fields(metadata)
+                    .insert(CUSTOM_METADATA_DEFAULT_FAST_MODE_KEY.into(), json!(fast_mode));
             }
             custom_fields(metadata).insert("acpSessionOptions".into(), snapshot);
             Ok(())
