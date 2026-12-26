@@ -19,8 +19,8 @@ use openbitfun_services_integrations::skillhub::{
     self, portable_path_component, repository_coordinate, skill_page_url as build_safe_skill_page_url,
 };
 pub use openbitfun_services_integrations::skillhub::{
-    unpack_package as unpack_skillhub_package, validate_slug, SkillHubClient, SkillPackage,
-    ORIGIN_FILE as SKILLHUB_ORIGIN_FILE,
+    unpack_package as unpack_skillhub_package, validate_slug, SearchFilter as SkillMarketFilter,
+    SkillHubClient, SkillPackage, ORIGIN_FILE as SKILLHUB_ORIGIN_FILE,
 };
 use openbitfun_core::service::runtime::RuntimeManager;
 use openbitfun_core::util::process_manager;
@@ -33,7 +33,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncRead;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
@@ -58,9 +58,21 @@ const INSTALL_OUTPUT_BYTES: usize = 64 * 1024; // per pipe
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
 const MARKET_DESCRIPTION_CACHE_CAPACITY: usize = 512;
+const MARKET_DETAIL_CACHE_CAPACITY: usize = 256;
+const MARKET_META_CACHE_TTL: Duration = Duration::from_secs(600);
+const MARKET_DETAIL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 static MARKET_DESCRIPTION_CACHE: LazyLock<RwLock<BoundedLruMap<String, String>>> =
     LazyLock::new(|| RwLock::new(BoundedLruMap::new(MARKET_DESCRIPTION_CACHE_CAPACITY)));
+
+static MARKET_CATEGORIES_CACHE: LazyLock<RwLock<BoundedLruMap<String, (Instant, Value)>>> =
+    LazyLock::new(|| RwLock::new(BoundedLruMap::new(16)));
+
+static MARKET_COLLECTIONS_CACHE: LazyLock<RwLock<BoundedLruMap<String, (Instant, Value)>>> =
+    LazyLock::new(|| RwLock::new(BoundedLruMap::new(16)));
+
+static MARKET_DETAIL_CACHE: LazyLock<RwLock<BoundedLruMap<String, (Instant, Value)>>> =
+    LazyLock::new(|| RwLock::new(BoundedLruMap::new(MARKET_DETAIL_CACHE_CAPACITY)));
 
 // ─── Wire Types ──────────────────────────────────────────────────────────────
 
@@ -78,6 +90,45 @@ pub struct SkillMarketItem {
     pub market_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_rank: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct MarketPageMeta {
+    total: Option<u64>,
+    page: Option<u32>,
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +138,12 @@ pub struct SkillMarketResults {
     pub source_errors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<MarketSourceLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -411,12 +468,32 @@ pub async fn fetch_configured_skill_markets_for_source(
     limit: u32,
     source_id: Option<&str>,
 ) -> SkillMarketResults {
+    fetch_configured_skill_markets_filtered(
+        market,
+        query,
+        limit,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn fetch_configured_skill_markets_filtered(
+    market: &SkillMarketConfig,
+    query: Option<&str>,
+    limit: u32,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> SkillMarketResults {
     let sources = match market.selected_sources(source_id) {
         Ok(sources) => sources,
         Err(error) => return SkillMarketResults {
             skills: Vec::new(),
             source_errors: vec![error],
             sources: Vec::new(),
+            total: None,
+            page: None,
+            has_more: None,
         },
     };
     // Expose labels for empty/unavailable sources without serializing config or credentials.
@@ -427,10 +504,11 @@ pub async fn fetch_configured_skill_markets_for_source(
     let mut tasks = JoinSet::new();
     for (index, source) in sources.into_iter().cloned().enumerate() {
         let query = query.map(str::to_owned);
+        let filter = filter.clone();
         tasks.spawn(async move {
             let result = timeout(
                 Duration::from_secs(20),
-                fetch_market_source(&source, query.as_deref(), limit),
+                fetch_market_source(&source, query.as_deref(), limit, &filter),
             )
             .await
             .unwrap_or_else(|_| Err("Marketplace search timed out".into()));
@@ -439,9 +517,21 @@ pub async fn fetch_configured_skill_markets_for_source(
     }
     let mut responses = Vec::new();
     let mut source_errors = Vec::new();
+    let mut total_acc: Option<u64> = None;
+    let mut has_more_acc = false;
+    let mut page_seen: Option<u32> = filter.page;
     while let Some(result) = tasks.join_next().await {
         match result {
-            Ok((index, _, Ok(items))) => {
+            Ok((index, _, Ok((items, meta)))) => {
+                if let Some(t) = meta.total {
+                    total_acc = Some(total_acc.unwrap_or(0).saturating_add(t));
+                }
+                if meta.has_more.unwrap_or(false) {
+                    has_more_acc = true;
+                }
+                if meta.page.is_some() {
+                    page_seen = meta.page;
+                }
                 responses.push((index, items.into_iter()));
             }
             Ok((_, name, Err(error))) => source_errors.push(format!("{name}: {error}")),
@@ -452,6 +542,7 @@ pub async fn fetch_configured_skill_markets_for_source(
     // Interleave sources so the first configured market cannot consume the whole page.
     let mut skills = Vec::new();
     let mut seen = HashSet::new();
+    let has_more_opt = total_acc.map(|_| has_more_acc);
     loop {
         let mut received = false;
         for (_, items) in &mut responses {
@@ -465,6 +556,9 @@ pub async fn fetch_configured_skill_markets_for_source(
                         skills,
                         source_errors,
                         sources: labels,
+                        total: total_acc,
+                        page: page_seen,
+                        has_more: has_more_opt.or(has_more_acc.then_some(true)),
                     };
                 }
             }
@@ -477,6 +571,9 @@ pub async fn fetch_configured_skill_markets_for_source(
         skills,
         source_errors,
         sources: labels,
+        total: total_acc,
+        page: page_seen,
+        has_more: has_more_opt,
     }
 }
 
@@ -484,38 +581,74 @@ async fn fetch_market_source(
     source: &SkillMarketSource,
     query: Option<&str>,
     limit: u32,
-) -> Result<Vec<SkillMarketItem>, String> {
+    filter: &SkillMarketFilter,
+) -> Result<(Vec<SkillMarketItem>, MarketPageMeta), String> {
     let base = source_base_url(source)?;
-    let mut items = match source.provider.as_str() {
+    let (mut items, meta) = match source.provider.as_str() {
         "skills-sh" => {
-            fetch_skills_sh_market(
-                &base,
-                &source.api_token,
-                query.unwrap_or(DEFAULT_MARKET_QUERY),
-                limit,
-            )
-            .await?
+            if filter.page.unwrap_or(0) > 0 {
+                (Vec::new(), MarketPageMeta { page: filter.page, ..Default::default() })
+            } else {
+                let rows = fetch_skills_sh_market(
+                    &base,
+                    &source.api_token,
+                    query.unwrap_or(DEFAULT_MARKET_QUERY),
+                    limit,
+                )
+                .await?;
+                (rows, MarketPageMeta::default())
+            }
         }
         "skillhub" => {
             let client = SkillHubClient::new(&base, &source.api_token)?;
-            client
-                .search(query.unwrap_or(""), limit)
-                .await?
+            let page_res = client
+                .search_filtered(query.unwrap_or(""), limit, filter)
+                .await?;
+            let meta = MarketPageMeta {
+                total: page_res.total,
+                page: page_res.page,
+                has_more: page_res.has_more,
+            };
+            let mapped = page_res
+                .items
                 .into_iter()
                 .map(|item| {
+                    let stars = item.stars.unwrap_or(0);
+                    let desc = item
+                        .one_liner
+                        .clone()
+                        .or_else(|| item.summary.clone())
+                        .unwrap_or_default();
                     Ok(SkillMarketItem {
                         url: client.detail_url(&item.slug)?,
                         install_id: client.installation_id(&item.slug)?,
                         id: item.slug,
                         name: item.display_name,
-                        description: item.summary.unwrap_or_default(),
+                        description: desc,
                         source: base.clone(),
-                        installs: 0,
+                        installs: stars,
                         market_name: None,
                         source_id: None,
+                        one_liner: item.one_liner,
+                        summary_zh: item.summary_zh,
+                        author: item.author,
+                        repo: item.repo,
+                        stars: item.stars,
+                        featured: item.featured,
+                        global_rank: item.global_rank,
+                        category_rank: item.category_rank,
+                        featured_rank: item.featured_rank,
+                        rank_tier: item.rank_tier,
+                        primary_category: item.primary_category,
+                        primary_category_name: item.primary_category_name,
+                        sub_category_name: item.sub_category_name,
+                        use_case_tags: item.use_case_tags,
+                        install_cmd: item.install_cmd,
+                        board_rank: item.board_rank,
                     })
                 })
-                .collect::<Result<Vec<_>, String>>()?
+                .collect::<Result<Vec<_>, String>>()?;
+            (mapped, meta)
         }
         _ => return Err("Unsupported marketplace API format".into()),
     };
@@ -527,7 +660,7 @@ async fn fetch_market_source(
         }
         item.id = format!("{}:{}#{}", source.provider, base, item.id);
     }
-    Ok(items)
+    Ok((items, meta))
 }
 
 async fn fetch_skills_sh_market(
@@ -592,6 +725,22 @@ async fn fetch_skills_sh_market(
             install_id,
             market_name: None,
             source_id: None,
+            one_liner: None,
+            summary_zh: None,
+            author: None,
+            repo: None,
+            stars: None,
+            featured: None,
+            global_rank: None,
+            category_rank: None,
+            featured_rank: None,
+            rank_tier: None,
+            primary_category: None,
+            primary_category_name: None,
+            sub_category_name: None,
+            use_case_tags: None,
+            install_cmd: None,
+            board_rank: None,
         });
     }
 
@@ -806,13 +955,33 @@ pub async fn list_skill_market(
     include_diagnostics: bool,
     source_id: Option<&str>,
 ) -> Result<Value, String> {
+    list_skill_market_filtered(
+        config_store,
+        query,
+        limit,
+        include_diagnostics,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn list_skill_market_filtered(
+    config_store: &ConfigStore,
+    query: Option<&str>,
+    limit: Option<u32>,
+    include_diagnostics: bool,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> Result<Value, String> {
     let market = load_skill_market_config(config_store).await?;
     let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-    fetch_configured_skill_markets_for_source(
+    fetch_configured_skill_markets_filtered(
         &market,
         trimmed,
         normalize_market_limit(limit),
         source_id,
+        filter,
     )
     .await
     .into_response_value(include_diagnostics)
@@ -825,24 +994,148 @@ pub async fn search_skill_market(
     include_diagnostics: bool,
     source_id: Option<&str>,
 ) -> Result<Value, String> {
+    search_skill_market_filtered(
+        config_store,
+        query,
+        limit,
+        include_diagnostics,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn search_skill_market_filtered(
+    config_store: &ConfigStore,
+    query: &str,
+    limit: Option<u32>,
+    include_diagnostics: bool,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> Result<Value, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return SkillMarketResults {
             skills: vec![],
             source_errors: vec![],
             sources: vec![],
+            total: Some(0),
+            page: Some(0),
+            has_more: Some(false),
         }
         .into_response_value(include_diagnostics);
     }
     let market = load_skill_market_config(config_store).await?;
-    fetch_configured_skill_markets_for_source(
+    fetch_configured_skill_markets_filtered(
         &market,
         Some(trimmed),
         normalize_market_limit(limit),
         source_id,
+        filter,
     )
     .await
     .into_response_value(include_diagnostics)
+}
+
+async fn read_ttl_cache(
+    cache: &RwLock<BoundedLruMap<String, (Instant, Value)>>,
+    key: &str,
+    ttl: Duration,
+) -> Option<Value> {
+    let reader = cache.read().await;
+    let (ts, val) = reader.get(key)?;
+    (ts.elapsed() < ttl).then(|| val.clone())
+}
+
+async fn write_ttl_cache(
+    cache: &RwLock<BoundedLruMap<String, (Instant, Value)>>,
+    key: String,
+    val: Value,
+) {
+    let mut writer = cache.write().await;
+    writer.insert(key, (Instant::now(), val));
+}
+
+pub async fn get_skill_market_categories(
+    config_store: &ConfigStore,
+    source_id: Option<&str>,
+) -> Result<Value, String> {
+    let market = load_skill_market_config(config_store).await?;
+    let selected = market.selected_sources(source_id)?;
+    let source = selected
+        .into_iter()
+        .find(|s| s.provider == "skillhub")
+        .ok_or_else(|| "No enabled SkillHub source supports categories".to_string())?;
+    let base = source_base_url(source)?;
+    let cache_key = format!("{}\0{base}", source.id.trim());
+    if let Some(cached) =
+        read_ttl_cache(&MARKET_CATEGORIES_CACHE, &cache_key, MARKET_META_CACHE_TTL).await
+    {
+        return Ok(cached);
+    }
+    let client = SkillHubClient::new(&base, &source.api_token)?;
+    let value = timeout(Duration::from_secs(15), client.fetch_categories())
+        .await
+        .map_err(|_| "Marketplace categories request timed out".to_string())??;
+    write_ttl_cache(&MARKET_CATEGORIES_CACHE, cache_key, value.clone()).await;
+    Ok(value)
+}
+
+pub async fn get_skill_market_collections(
+    config_store: &ConfigStore,
+    source_id: Option<&str>,
+) -> Result<Value, String> {
+    let market = load_skill_market_config(config_store).await?;
+    let selected = market.selected_sources(source_id)?;
+    let source = selected
+        .into_iter()
+        .find(|s| s.provider == "skillhub")
+        .ok_or_else(|| "No enabled SkillHub source supports collections".to_string())?;
+    let base = source_base_url(source)?;
+    let cache_key = format!("{}\0{base}", source.id.trim());
+    if let Some(cached) =
+        read_ttl_cache(&MARKET_COLLECTIONS_CACHE, &cache_key, MARKET_META_CACHE_TTL).await
+    {
+        return Ok(cached);
+    }
+    let client = SkillHubClient::new(&base, &source.api_token)?;
+    let value = match timeout(Duration::from_secs(15), client.fetch_collections()).await {
+        Ok(Ok(v)) => v,
+        _ => serde_json::json!({ "collections": [] }),
+    };
+    if value
+        .get("collections")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        write_ttl_cache(&MARKET_COLLECTIONS_CACHE, cache_key, value.clone()).await;
+    }
+    Ok(value)
+}
+
+pub async fn get_skill_market_detail(
+    config_store: &ConfigStore,
+    install_id: &str,
+) -> Result<Value, String> {
+    let market = load_skill_market_config(config_store).await?;
+    let source = resolve_market_installation(&market, install_id)?;
+    if source.provider != "skillhub" {
+        return Err("Detailed guide is only available for SkillHub marketplace entries".into());
+    }
+    let base = source_base_url(&source)?;
+    let cache_key = format!("{}\0{install_id}", source.id.trim());
+    if let Some(cached) =
+        read_ttl_cache(&MARKET_DETAIL_CACHE, &cache_key, MARKET_DETAIL_CACHE_TTL).await
+    {
+        return Ok(cached);
+    }
+    let client = SkillHubClient::new(&base, &source.api_token)?;
+    let slug = client.slug_from_installation_id(install_id)?;
+    let value = timeout(Duration::from_secs(15), client.fetch_detail(slug))
+        .await
+        .map_err(|_| "Marketplace detail request timed out".to_string())??;
+    write_ttl_cache(&MARKET_DETAIL_CACHE, cache_key, value.clone()).await;
+    Ok(value)
 }
 
 fn summarize_command_output(stdout: &str, stderr: &str) -> String {

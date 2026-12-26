@@ -7045,7 +7045,7 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
         });
     }
 
-    // 12. list_skill_market & search_skill_market (real SkillHub + skills.sh discovery)
+    // 12. list_skill_market, search_skill_market, categories, collections & detail (SkillHub + skills.sh)
     {
         let store = Arc::clone(&store);
         router.register("list_skill_market", move |params, _events| {
@@ -7060,12 +7060,23 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
                 let source_id = market_source_id(req)?;
-                crate::skill_market_bridge::list_skill_market(
+                let filter = crate::skill_market_bridge::SkillMarketFilter {
+                    category: param_str(req, "category", "category").map(str::to_string),
+                    sort: param_str(req, "sort", "sort").map(str::to_string),
+                    tag: param_str(req, "tag", "tag").map(str::to_string),
+                    featured: param_bool(req, "featured", "featured"),
+                    page: req
+                        .get("page")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                };
+                crate::skill_market_bridge::list_skill_market_filtered(
                     &store.config_store,
                     query.as_deref(),
                     limit,
                     include_diagnostics,
                     source_id,
+                    &filter,
                 )
                 .await
             }
@@ -7087,12 +7098,70 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
                 let source_id = market_source_id(req)?;
-                crate::skill_market_bridge::search_skill_market(
+                let filter = crate::skill_market_bridge::SkillMarketFilter {
+                    category: param_str(req, "category", "category").map(str::to_string),
+                    sort: param_str(req, "sort", "sort").map(str::to_string),
+                    tag: param_str(req, "tag", "tag").map(str::to_string),
+                    featured: param_bool(req, "featured", "featured"),
+                    page: req
+                        .get("page")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                };
+                crate::skill_market_bridge::search_skill_market_filtered(
                     &store.config_store,
                     &query,
                     limit,
                     include_diagnostics,
                     source_id,
+                    &filter,
+                )
+                .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(&store);
+        router.register("get_skill_market_categories", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let source_id = market_source_id(req)?;
+                crate::skill_market_bridge::get_skill_market_categories(
+                    &store.config_store,
+                    source_id,
+                )
+                .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(&store);
+        router.register("get_skill_market_collections", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let source_id = market_source_id(req)?;
+                crate::skill_market_bridge::get_skill_market_collections(
+                    &store.config_store,
+                    source_id,
+                )
+                .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(&store);
+        router.register("get_skill_market_detail", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let install_id = param_str(req, "installId", "install_id")
+                    .ok_or_else(|| "Missing installId".to_string())?
+                    .to_string();
+                crate::skill_market_bridge::get_skill_market_detail(
+                    &store.config_store,
+                    &install_id,
                 )
                 .await
             }

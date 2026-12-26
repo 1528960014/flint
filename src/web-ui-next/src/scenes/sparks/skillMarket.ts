@@ -6,11 +6,22 @@ import { marketCopy } from './skillMarketCopy';
 const copy = () => marketCopy[useSettingsConfigStore.getState().locale];
 
 export type InstallLevel = 'user' | 'project';
+export type MarketBoard = 'hot' | 'featured' | 'stars' | 'relevance';
+
 export interface SkillReceipt {
   key: string; level: InstallLevel; name: string; sourceSlot: string; sourceLabel?: string;
   isBuiltin: boolean; installationId?: string; installationSource?: string; importOrigin?: { importId: string };
 }
 export interface Inventory { skills: SkillReceipt[]; safeRemoval: boolean }
+
+export interface MarketGuide {
+  oneLiner?: string;
+  whenToUse?: string[];
+  highlights?: string[];
+  quickStart?: string[];
+  samplePrompt?: string;
+}
+
 export interface MarketItem {
   installId: string;
   name: string;
@@ -19,10 +30,138 @@ export interface MarketItem {
   marketName?: string;
   sourceId?: string;
   url?: string;
+  installs?: number;
+  oneLiner?: string;
+  summaryZh?: string;
+  author?: string;
+  repo?: string;
+  stars?: number;
+  featured?: boolean;
+  globalRank?: number;
+  categoryRank?: number;
+  featuredRank?: number;
+  rankTier?: string;
+  primaryCategory?: string;
+  primaryCategoryName?: string;
+  subCategoryName?: string;
+  useCaseTags?: string[];
+  installCmd?: string;
+  boardRank?: number;
 }
+
+export interface MarketCategory {
+  code: string;
+  name: string;
+  enName?: string;
+  icon?: string;
+  color?: string;
+  desc?: string;
+  count: number;
+  featuredCount?: number;
+  staticCount?: number;
+}
+
+export interface MarketHotTag {
+  tag: string;
+  count: number;
+}
+
+export interface MarketCategoriesResponse {
+  version?: string;
+  stats?: {
+    total?: number;
+    featured?: number;
+    primaryCategories?: number;
+    subCategories?: number;
+    staticPages?: number;
+  };
+  categories: MarketCategory[];
+  hotTags: MarketHotTag[];
+}
+
+export interface MarketSkillDetail {
+  slug: string;
+  displayName: string;
+  author?: string;
+  repo?: string;
+  branch?: string;
+  skillPath?: string;
+  stars?: number;
+  featured?: boolean;
+  globalRank?: number;
+  categoryRank?: number;
+  featuredRank?: number | null;
+  primaryCategory?: string;
+  primaryCategoryName?: string;
+  subCategoryName?: string;
+  useCaseTags?: string[];
+  oneLiner?: string;
+  summaryZh?: string;
+  summaryEn?: string;
+  guide?: MarketGuide;
+  installCmd?: string;
+  detailUrl?: string;
+  githubUrl?: string;
+  relatedSkills?: Array<{
+    slug: string;
+    displayName: string;
+    author?: string;
+    stars?: number;
+    categoryRank?: number;
+    primaryCategoryName?: string;
+    oneLiner?: string;
+  }>;
+}
+
+export interface MarketCollection {
+  id: string;
+  name: string;
+  badge?: string;
+  color?: string;
+  desc?: string;
+  count: number;
+  skills: Array<{
+    slug: string;
+    displayName: string;
+    oneLiner?: string;
+    summaryZh?: string;
+    author?: string;
+    repo?: string;
+    stars?: number;
+    featured?: boolean;
+    globalRank?: number;
+    categoryRank?: number;
+    primaryCategory?: string;
+    primaryCategoryName?: string;
+    useCaseTags?: string[];
+    detailUrl?: string;
+    installCmd?: string;
+  }>;
+}
+
+export interface MarketCollectionsResponse {
+  version?: string;
+  collections: MarketCollection[];
+}
+
 export interface MarketSource { id: string; name: string }
-export interface MarketResults { skills: MarketItem[]; sourceErrors: string[]; sources?: MarketSource[] }
-export interface SearchMarketOptions { signal?: AbortSignal; sourceId?: string }
+export interface MarketResults {
+  skills: MarketItem[];
+  sourceErrors: string[];
+  sources?: MarketSource[];
+  total?: number;
+  page?: number;
+  hasMore?: boolean;
+}
+export interface SearchMarketOptions {
+  signal?: AbortSignal;
+  sourceId?: string;
+  category?: string;
+  sort?: MarketBoard;
+  tag?: string;
+  featured?: boolean;
+  page?: number;
+}
 
 function scopeArgs(scope: WorkspaceScopeInput) {
   return {
@@ -43,12 +182,31 @@ export async function searchMarket(
   options?: AbortSignal | SearchMarketOptions,
 ): Promise<MarketResults> {
   const signal = options instanceof AbortSignal ? options : options?.signal;
-  const sourceId = options instanceof AbortSignal ? undefined : options?.sourceId?.trim();
+  const opts: SearchMarketOptions = options instanceof AbortSignal ? {} : (options ?? {});
+  const sourceId = opts.sourceId?.trim();
   if (sourceId === '') throw new Error(copy().missingSource);
+  const category = opts.category?.trim();
+  const tag = opts.tag?.trim();
+  const sort = opts.sort;
+  const featured = opts.featured;
+  const page = opts.page;
   const trimmed = query.trim();
+
+  const request: Record<string, unknown> = {
+    query: trimmed,
+    limit: 36,
+    includeDiagnostics: true,
+    ...(sourceId ? { sourceId } : {}),
+    ...(category && category !== 'all' ? { category } : {}),
+    ...(tag ? { tag } : {}),
+    ...(sort && sort !== 'hot' ? { sort } : {}),
+    ...(featured ? { featured: true } : {}),
+    ...(typeof page === 'number' && page > 0 ? { page } : {}),
+  };
+
   const results = await daemonSdk.rpc.invoke<MarketResults>(
     trimmed ? 'search_skill_market' : 'list_skill_market',
-    { request: { query: trimmed, limit: 36, includeDiagnostics: true, ...(sourceId ? { sourceId } : {}) } },
+    { request },
     { idempotent: true, timeoutTier: 'heavy', signal },
   );
   if (!Array.isArray(results?.skills) || !results.skills.every(s =>
@@ -58,6 +216,83 @@ export async function searchMarket(
     (results.sources != null && (!Array.isArray(results.sources) || !results.sources.every(s =>
       typeof s?.id === 'string' && typeof s.name === 'string')))) throw new Error(copy().invalid);
   return results;
+}
+
+export async function fetchMarketCategories(sourceId?: string, signal?: AbortSignal): Promise<MarketCategoriesResponse | null> {
+  try {
+    const res = await daemonSdk.rpc.invoke<MarketCategoriesResponse>(
+      'get_skill_market_categories',
+      { request: sourceId ? { sourceId } : {} },
+      { idempotent: true, timeoutTier: 'heavy', signal },
+    );
+    if (!res || !Array.isArray(res.categories)) return null;
+    return {
+      ...res,
+      hotTags: Array.isArray(res.hotTags) ? res.hotTags : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMarketCollections(sourceId?: string, signal?: AbortSignal): Promise<MarketCollectionsResponse | null> {
+  try {
+    const res = await daemonSdk.rpc.invoke<MarketCollectionsResponse>(
+      'get_skill_market_collections',
+      { request: sourceId ? { sourceId } : {} },
+      { idempotent: true, timeoutTier: 'heavy', signal },
+    );
+    if (!res || !Array.isArray(res.collections)) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMarketDetail(installId: string, signal?: AbortSignal): Promise<MarketSkillDetail | null> {
+  if (!installId.startsWith('skillhub:') || !qualifiedId(installId)) return null;
+  try {
+    const res = await daemonSdk.rpc.invoke<MarketSkillDetail>(
+      'get_skill_market_detail',
+      { request: { installId } },
+      { idempotent: true, timeoutTier: 'heavy', signal },
+    );
+    return res && typeof res === 'object' ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+const FAVORITES_STORAGE_KEY = 'flint.skillMarket.favorites.v1';
+
+export function readFavoriteSkillItems(): MarketItem[] {
+  try {
+    const raw = window.localStorage?.getItem(FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is MarketItem =>
+        !!x && typeof x.installId === 'string' && typeof x.name === 'string' &&
+        typeof x.source === 'string' && typeof x.description === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeFavoriteSkillItems(items: MarketItem[]): void {
+  try {
+    window.localStorage?.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(items.slice(0, 120)));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function formatStars(n?: number): string {
+  const num = Number(n ?? 0);
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(num);
 }
 
 function marketBase(id: string): URL | null {
@@ -80,6 +315,18 @@ export function safeMarketUrl(raw?: string, installId?: string): string | null {
     return null;
   }
 }
+
+export function safeGithubUrl(raw?: string): string | null {
+  const safe = safeMarketUrl(raw);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com' ? safe : null;
+  } catch {
+    return null;
+  }
+}
+
 export const qualifiedId = (id: string) => marketBase(id) !== null;
 export function canRemove(row: SkillReceipt | undefined, safeRemoval: boolean): row is SkillReceipt {
   return !!row && safeRemoval && row.isBuiltin === false && row.sourceSlot === 'openbitfun' &&

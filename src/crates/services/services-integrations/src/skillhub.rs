@@ -21,8 +21,38 @@ pub struct SkillHubClient {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
     pub results: Vec<SearchItem>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default, alias = "has_more")]
+    pub has_more: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchFilter {
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub featured: Option<bool>,
+    #[serde(default)]
+    pub page: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+pub struct SearchPage {
+    pub items: Vec<SearchItem>,
+    pub total: Option<u64>,
+    pub page: Option<u32>,
+    pub has_more: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -33,6 +63,38 @@ pub struct SearchItem {
     pub display_name: String,
     #[serde(default, alias = "description")]
     pub summary: Option<String>,
+    #[serde(default)]
+    pub one_liner: Option<String>,
+    #[serde(default)]
+    pub summary_zh: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub stars: Option<u64>,
+    #[serde(default)]
+    pub featured: Option<bool>,
+    #[serde(default)]
+    pub global_rank: Option<u32>,
+    #[serde(default)]
+    pub category_rank: Option<u32>,
+    #[serde(default)]
+    pub featured_rank: Option<u32>,
+    #[serde(default)]
+    pub rank_tier: Option<String>,
+    #[serde(default)]
+    pub primary_category: Option<String>,
+    #[serde(default)]
+    pub primary_category_name: Option<String>,
+    #[serde(default)]
+    pub sub_category_name: Option<String>,
+    #[serde(default)]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub install_cmd: Option<String>,
+    #[serde(default)]
+    pub board_rank: Option<u32>,
 }
 
 /// A validated archive. Its paths cannot be supplied independently to the installer.
@@ -264,6 +326,116 @@ impl SkillHubClient {
             validate_slug(&item.slug)?;
         }
         Ok(payload.results)
+    }
+
+    pub async fn search_filtered(
+        &self,
+        query: &str,
+        limit: u32,
+        filter: &SearchFilter,
+    ) -> Result<SearchPage, String> {
+        let trimmed = query.trim();
+        let cat = filter
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+        let tag = filter
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sort = filter
+            .sort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let featured_only = filter.featured.unwrap_or(false);
+        let page = filter.page.unwrap_or(0);
+
+        let use_rankings = trimmed.is_empty()
+            && (cat.is_some() || tag.is_some() || sort.is_some() || featured_only || page > 0);
+
+        let response = if use_rankings {
+            let board = if featured_only {
+                "featured"
+            } else {
+                match sort {
+                    Some("stars") => "stars",
+                    Some("featured") => "featured",
+                    _ => "hot",
+                }
+            };
+            let mut params: Vec<(&str, String)> = vec![
+                ("board", board.into()),
+                ("limit", limit.min(60).to_string()),
+                ("page", page.to_string()),
+            ];
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            self.get("api/v1/rankings", &params).await?
+        } else {
+            let mut params: Vec<(&str, String)> = vec![
+                ("q", trimmed.into()),
+                ("limit", limit.to_string()),
+                ("page", page.to_string()),
+                ("rich", "1".into()),
+            ];
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            if let Some(s) = sort {
+                params.push(("sort", s.into()));
+            }
+            if featured_only {
+                params.push(("featured", "1".into()));
+            }
+            self.get("api/v1/search", &params).await?
+        };
+        let mut payload: SearchResponse = search_payload(response).await?;
+        payload.results.truncate(limit as usize);
+        for item in &payload.results {
+            validate_slug(&item.slug)?;
+        }
+        Ok(SearchPage {
+            items: payload.results,
+            total: payload.total,
+            page: payload.page.or(Some(page)),
+            has_more: payload.has_more,
+        })
+    }
+
+    pub async fn fetch_categories(&self) -> Result<serde_json::Value, String> {
+        let response = self.get("api/v1/categories", &[]).await?;
+        search_payload(response).await
+    }
+
+    pub async fn fetch_collections(&self) -> Result<serde_json::Value, String> {
+        let response = self.get("api/v1/collections", &[]).await?;
+        search_payload(response).await
+    }
+
+    pub async fn fetch_detail(&self, slug: &str) -> Result<serde_json::Value, String> {
+        validate_slug(slug)?;
+        let (namespace, name) = slug.split_once("--").unwrap_or(("global", slug));
+        let mut url = self
+            .base
+            .join("api/v1/skills/")
+            .map_err(|_| "Invalid SkillHub URL")?;
+        url.path_segments_mut()
+            .map_err(|_| "Invalid SkillHub URL")?
+            .pop_if_empty()
+            .push(namespace)
+            .push(name);
+        let response = self.get(url.as_str(), &[]).await?;
+        search_payload(response).await
     }
 
     pub async fn download(&self, slug: &str) -> Result<Vec<u8>, String> {
@@ -818,5 +990,52 @@ mod tests {
         ] {
             assert!(unpack_package(&package(&entries)).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn filtered_rankings_categories_collections_and_detail_parse_safely() {
+        let rankings_body = br#"{"results":[{"slug":"team--review","displayName":"Code Review","oneLiner":"Fast review","stars":1234,"featured":true,"globalRank":1,"primaryCategory":"dev-debug","primaryCategoryName":"Dev & Debug","useCaseTags":["review"]}],"total":50,"page":1,"hasMore":true}"#;
+        let categories_body = br#"{"stats":{"total":50},"categories":[{"code":"dev-debug","name":"Dev","count":50}],"hotTags":[]}"#;
+        let collections_body = br#"{"collections":[{"id":"starter","name":"Starter","count":1,"skills":[{"slug":"team--review","displayName":"Code Review"}]}]}"#;
+        let detail_body = br#"{"slug":"team--review","displayName":"Code Review","guide":{"oneLiner":"Fast review"}}"#;
+        let (url, requests) = server(vec![
+            (200, vec![("Content-Type", "application/json".into())], rankings_body.to_vec()),
+            (200, vec![("Content-Type", "application/json".into())], categories_body.to_vec()),
+            (200, vec![("Content-Type", "application/json".into())], collections_body.to_vec()),
+            (200, vec![("Content-Type", "application/json".into())], detail_body.to_vec()),
+        ])
+        .await;
+        let client = SkillHubClient::new(&url, "test-token").unwrap();
+        let page = client
+            .search_filtered(
+                "",
+                36,
+                &SearchFilter {
+                    category: Some("dev-debug".into()),
+                    sort: Some("stars".into()),
+                    page: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].stars, Some(1234));
+        assert_eq!(page.items[0].global_rank, Some(1));
+        assert_eq!(page.total, Some(50));
+        assert_eq!(page.has_more, Some(true));
+        let cats = client.fetch_categories().await.unwrap();
+        assert_eq!(cats["stats"]["total"], 50);
+        let cols = client.fetch_collections().await.unwrap();
+        assert_eq!(cols["collections"][0]["id"], "starter");
+        let detail = client.fetch_detail("team--review").await.unwrap();
+        assert_eq!(detail["guide"]["oneLiner"], "Fast review");
+        assert!(client.fetch_detail("team--..").await.is_err());
+
+        let captured = requests.lock().unwrap();
+        assert!(captured[0].starts_with("GET /hub/api/v1/rankings?board=stars&limit=36&page=1&category=dev-debug "));
+        assert!(captured[1].starts_with("GET /hub/api/v1/categories "));
+        assert!(captured[2].starts_with("GET /hub/api/v1/collections "));
+        assert!(captured[3].starts_with("GET /hub/api/v1/skills/team/review "));
     }
 }

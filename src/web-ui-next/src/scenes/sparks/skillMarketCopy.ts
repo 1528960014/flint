@@ -2,7 +2,7 @@ import type { SupportedLocale } from '@/domains/stores/settingsConfigHelpers';
 
 const simplified = {
   title: '技能市场', refresh: '刷新', refreshLabel: '刷新技能市场',
-  keywords: '市场关键词', placeholder: '搜索技能或浏览推荐', location: '安装位置',
+  keywords: '市场关键词', placeholder: '搜索技能名、用途、标签或作者（如：前端、ppt、代码审查）', location: '安装位置',
   user: '用户目录', project: '当前项目', search: '搜索市场', searching: '正在搜索…',
   filter: '按市场来源筛选', all: '全部', empty: '没有匹配的技能。',
   details: '详情', detailLabel: (name: string) => `查看 ${name} 详情`,
@@ -16,13 +16,20 @@ const simplified = {
   invalid: '市场返回了无效的搜索结果', missingSource: '缺少可验证的市场来源，不能安装',
   missingProject: '未选择目标项目', invalidReceipt: '未收到目标技能的安装回执，请刷新清单核实',
   invalidInventory: '安装清单无效', changed: '安装来源已变化，请刷新后重新审阅',
+  boardHot: '综合热榜', boardFeatured: '官方精选', boardStars: '星标人气',
+  favorites: '收藏', onlyFeatured: '仅看精选', allCategories: '全部分类',
+  usageGuide: '使用介绍', loadMore: '加载更多', loadingMore: '正在加载更多…',
+  starterPacks: '场景装机必备包（点开可一键批量安装）',
+  detailLoadFailed: '完整使用指南暂时无法加载，可稍后重试或点击网页详情。',
+  favoriteLabel: (name: string) => `收藏 ${name}`,
+  unfavoriteLabel: (name: string) => `取消收藏 ${name}`,
 };
 
 export const marketCopy = {
   'zh-CN': simplified,
   'zh-TW': {
     title: '技能市集', refresh: '重新整理', refreshLabel: '重新整理技能市集',
-    keywords: '市集關鍵字', placeholder: '搜尋技能或瀏覽推薦', location: '安裝位置',
+    keywords: '市集關鍵字', placeholder: '搜尋技能名稱、用途、標籤或作者', location: '安裝位置',
     user: '使用者目錄', project: '目前專案', search: '搜尋市集', searching: '正在搜尋…',
     filter: '依市集來源篩選', all: '全部', empty: '沒有符合的技能。',
     details: '詳情', detailLabel: (name: string) => `查看 ${name} 詳情`,
@@ -36,10 +43,17 @@ export const marketCopy = {
     invalid: '市集傳回無效的搜尋結果', missingSource: '無法驗證市集來源，不能安裝',
     missingProject: '未選擇目標專案', invalidReceipt: '未收到目標技能的安裝回執，請重新整理清單確認',
     invalidInventory: '安裝清單無效', changed: '安裝來源已變更，請重新整理後審閱',
+    boardHot: '綜合熱榜', boardFeatured: '官方精選', boardStars: '星標人氣',
+    favorites: '收藏', onlyFeatured: '僅看精選', allCategories: '全部分類',
+    usageGuide: '使用介紹', loadMore: '載入更多', loadingMore: '正在載入更多…',
+    starterPacks: '情境必裝合集（點開可一鍵批次安裝）',
+    detailLoadFailed: '完整使用指南暫時無法載入，請稍後再試或查看網頁詳情。',
+    favoriteLabel: (name: string) => `收藏 ${name}`,
+    unfavoriteLabel: (name: string) => `取消收藏 ${name}`,
   },
   'en-US': {
     title: 'Skill marketplace', refresh: 'Refresh', refreshLabel: 'Refresh skill marketplace',
-    keywords: 'Marketplace keywords', placeholder: 'Search skills or browse suggestions', location: 'Install location',
+    keywords: 'Marketplace keywords', placeholder: 'Search skills by name, use case, tag, or author', location: 'Install location',
     user: 'User directory', project: 'Current project', search: 'Search marketplace', searching: 'Searching…',
     filter: 'Filter by marketplace', all: 'All', empty: 'No matching skills.',
     details: 'Details', detailLabel: (name: string) => `View details for ${name}`,
@@ -53,5 +67,12 @@ export const marketCopy = {
     invalid: 'Invalid marketplace search results', missingSource: 'Cannot verify the marketplace source',
     missingProject: 'No target project selected', invalidReceipt: 'Missing installation receipt. Check installed skills.',
     invalidInventory: 'Invalid installed skills list', changed: 'Installation source changed. Refresh and review again.',
+    boardHot: 'Top Ranked', boardFeatured: 'Featured', boardStars: 'Most Starred',
+    favorites: 'Saved', onlyFeatured: 'Featured only', allCategories: 'All categories',
+    usageGuide: 'Guide', loadMore: 'Load more', loadingMore: 'Loading more…',
+    starterPacks: 'Starter Packs (click to review & batch install)',
+    detailLoadFailed: 'Unable to load the full usage guide right now. Try again or open the web page.',
+    favoriteLabel: (name: string) => `Save ${name}`,
+    unfavoriteLabel: (name: string) => `Unsave ${name}`,
   },
 } satisfies Record<SupportedLocale, typeof simplified>;
