@@ -261,8 +261,12 @@ pub struct SkillMarketSource {
     pub id: String,
     pub name: String,
     pub provider: String,
+    // An incomplete private entry may carry a token. Never fill its missing
+    // URL from SkillMarketSource::default() (the public skills.sh endpoint).
+    #[serde(default)]
     pub url: String,
     pub enabled: bool,
+    #[serde(alias = "apiToken")]
     pub api_token: String,
 }
 
@@ -279,10 +283,40 @@ impl Default for SkillMarketSource {
     }
 }
 
+impl SkillMarketConfig {
+    /// A scoped request must never silently fan out, even with duplicate ids.
+    pub fn selected_sources(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<Vec<&SkillMarketSource>, String> {
+        let enabled = self.sources.iter().filter(|source| source.enabled);
+        let Some(id) = requested else {
+            return Ok(enabled.collect());
+        };
+        let id = id.trim();
+        let mut matching = enabled.filter(|source| !id.is_empty() && source.id.trim() == id);
+        let source = matching.next().ok_or("Selected marketplace is unavailable")?;
+        if matching.next().is_some() {
+            return Err("Ambiguous marketplace source id".into());
+        }
+        Ok(vec![source])
+    }
+}
+
 impl Default for SkillMarketConfig {
     fn default() -> Self {
         Self {
-            sources: vec![SkillMarketSource::default()],
+            sources: vec![
+                SkillMarketSource {
+                    id: "kejike-skill".into(),
+                    name: "Kejike Skill Hub".into(),
+                    provider: "skillhub".into(),
+                    url: "https://skill.kejike.top".into(),
+                    enabled: true,
+                    api_token: String::new(),
+                },
+                SkillMarketSource::default(),
+            ],
         }
     }
 }
@@ -294,7 +328,9 @@ impl<'de> Deserialize<'de> for SkillMarketConfig {
         struct Wire {
             sources: Option<Vec<SkillMarketSource>>,
             provider: Option<String>,
+            #[serde(alias = "skillhubUrl")]
             skillhub_url: String,
+            #[serde(alias = "apiToken")]
             api_token: String,
         }
         let wire = Wire::deserialize(deserializer)?;
@@ -303,7 +339,13 @@ impl<'de> Deserialize<'de> for SkillMarketConfig {
         }
         // Read the earlier single-market shape without discarding its credentials.
         match wire.provider.as_deref() {
-            None | Some("skills-sh") => Ok(Self::default()),
+            // Absence is handled by AppConfig's serde default. A present but
+            // incomplete object must not opt a user into public marketplaces.
+            None => Ok(Self { sources: Vec::new() }),
+            // An explicit legacy choice is not permission to send searches to new sources.
+            Some("skills-sh") => Ok(Self {
+                sources: vec![SkillMarketSource::default()],
+            }),
             Some(provider) => Ok(Self {
                 sources: vec![SkillMarketSource {
                     id: "legacy-market".into(),
@@ -324,7 +366,7 @@ impl std::fmt::Debug for SkillMarketSource {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("provider", &self.provider)
-            .field("url", &self.url)
+            .field("url", &"[redacted]")
             .field("enabled", &self.enabled)
             .field("api_token", &"[redacted]")
             .finish()
@@ -3361,13 +3403,56 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_private_sources_never_inherit_public_urls() {
+        let market: super::SkillMarketConfig = serde_json::from_value(serde_json::json!({
+            "sources": [{"id":"private", "provider":"skillhub", "apiToken":"private-token"}]
+        })).unwrap();
+        assert!(market.sources[0].url.is_empty());
+        assert_eq!(market.sources[0].api_token, "private-token");
+        let incomplete: super::SkillMarketConfig = serde_json::from_value(serde_json::json!({
+            "sources": null, "api_token": "private-token"
+        })).unwrap();
+        assert!(incomplete.sources.is_empty());
+        let legacy: super::SkillMarketConfig = serde_json::from_value(serde_json::json!({
+            "provider": "skillhub", "skillhubUrl": "https://example.test/?key=secret-query",
+            "apiToken": "private-token"
+        })).unwrap();
+        let debug = format!("{legacy:?}");
+        assert!(!debug.contains("secret-query"));
+        assert!(!debug.contains("private-token"));
+    }
+
+    #[test]
+    fn market_scope_never_broadens_on_unknown_disabled_or_duplicate_ids() {
+        let mut market = super::SkillMarketConfig::default();
+        assert_eq!(market.selected_sources(None).unwrap().len(), 2);
+        assert_eq!(market.selected_sources(Some(" kejike-skill ")).unwrap().len(), 1);
+        for id in ["", " ", "unknown"] {
+            assert!(market.selected_sources(Some(id)).is_err());
+        }
+        market.sources[1].enabled = false;
+        assert!(market.selected_sources(Some("skills-sh")).is_err());
+        market.sources.push(market.sources[0].clone());
+        assert!(market.selected_sources(Some("kejike-skill")).is_err());
+    }
+
+    #[test]
     fn skill_market_defaults_for_legacy_configs_and_round_trips() {
         let mut value = serde_json::to_value(GlobalConfig::default()).unwrap();
         value["app"].as_object_mut().unwrap().remove("skill_market");
         let mut config: GlobalConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(config.app.skill_market.sources.len(), 1);
-        assert_eq!(config.app.skill_market.sources[0].url, "https://skills.sh");
+        assert_eq!(config.app.skill_market.sources.len(), 2);
+        assert_eq!(config.app.skill_market.sources[0].id, "kejike-skill");
+        assert_eq!(config.app.skill_market.sources[0].name, "Kejike Skill Hub");
+        assert_eq!(config.app.skill_market.sources[0].provider, "skillhub");
+        assert_eq!(
+            config.app.skill_market.sources[0].url,
+            "https://skill.kejike.top"
+        );
         assert!(config.app.skill_market.sources[0].enabled);
+        assert_eq!(config.app.skill_market.sources[1].id, "skills-sh");
+        assert_eq!(config.app.skill_market.sources[1].url, "https://skills.sh");
+        assert!(config.app.skill_market.sources[1].enabled);
         config.app.skill_market = serde_json::from_value(serde_json::json!({
             "provider": "skillhub", "skillhub_url": "https://skills.example/hub", "api_token": "test-token"
         })).unwrap();
@@ -3379,6 +3464,10 @@ mod tests {
         );
         assert_eq!(restored.app.skill_market.sources[0].api_token, "test-token");
         assert!(!format!("{:?}", restored.app.skill_market).contains("test-token"));
+        let previous: super::SkillMarketConfig =
+            serde_json::from_value(serde_json::json!({ "provider": "skills-sh" })).unwrap();
+        assert_eq!(previous.sources.len(), 1);
+        assert_eq!(previous.sources[0].id, "skills-sh");
         let empty: super::SkillMarketConfig =
             serde_json::from_value(serde_json::json!({ "sources": [] })).unwrap();
         assert!(empty.sources.is_empty());
@@ -3402,7 +3491,10 @@ mod tests {
             serde_json::from_value(old_payload["app"].clone()).unwrap();
         assert_eq!(upgraded.language, config.app.language);
         assert_eq!(upgraded.telemetry, config.app.telemetry);
-        assert_eq!(upgraded.skill_market.sources[0].provider, "skills-sh");
+        assert_eq!(upgraded.skill_market.sources.len(), 2);
+        assert_eq!(upgraded.skill_market.sources[0].id, "kejike-skill");
+        assert_eq!(upgraded.skill_market.sources[0].provider, "skillhub");
+        assert_eq!(upgraded.skill_market.sources[1].provider, "skills-sh");
     }
 
     #[test]
@@ -3687,21 +3779,29 @@ mod tests {
             configured.app.flow_chat.default_mode_strategy,
             Some(ChatInputDefaultModeStrategy::FollowLast)
         );
-        assert_eq!(
-            configured.app.flow_chat.default_mode_id.as_deref(),
-            Some("Ultimate")
-        );
-        assert_eq!(
-            configured.app.flow_chat.last_mode_id.as_deref(),
-            Some("Creative")
-        );
+        // Both retired built-ins resolve to the single Standard harness.
+        assert_eq!(configured.app.flow_chat.default_mode_id.as_deref(), Some("Standard"));
+        assert_eq!(configured.app.flow_chat.last_mode_id.as_deref(), Some("Standard"));
 
         let serialized = serde_json::to_value(configured).expect("config should serialize");
         assert_eq!(
             serialized["app"]["flow_chat"]["default_mode_strategy"],
             "follow_last"
         );
-        assert_eq!(serialized["app"]["flow_chat"]["last_mode_id"], "Creative");
+        assert_eq!(serialized["app"]["flow_chat"]["default_mode_id"], "Standard");
+        assert_eq!(serialized["app"]["flow_chat"]["last_mode_id"], "Standard");
+
+        // Non-built-in preferences still round-trip independently, without alias folding.
+        let custom = serde_json::json!({
+            "default_mode_strategy": "follow_last",
+            "default_mode_id": "custom::Ultimate",
+            "last_mode_id": "custom::Creative",
+        });
+        let flow: super::AppFlowChatConfig = serde_json::from_value(custom.clone()).unwrap();
+        let saved = serde_json::to_value(flow).unwrap();
+        for field in ["default_mode_strategy", "default_mode_id", "last_mode_id"] {
+            assert_eq!(saved[field], custom[field]);
+        }
     }
 
     #[test]
@@ -4584,6 +4684,7 @@ mod tests {
             "default_models": {},
             "agent_profiles": {
                 "Claw": null,
+                "custom::unused": null,
                 "Cowork": {
                     "profile_id": "Cowork",
                     "removed_tools": ["shell"]
@@ -4596,15 +4697,13 @@ mod tests {
         }))
         .expect("config with null mode config entries should deserialize");
 
-        assert!(!config.agent_profiles.contains_key("Claw"));
-        assert_eq!(
-            config
-                .agent_profiles
-                .get("Cowork")
-                .expect("non-null mode config should be retained")
-                .removed_tools,
-            vec!["shell".to_string()]
-        );
+        // Claw and Cowork are aliases of the same harness. A null alias may
+        // not erase the non-null profile, and null custom records stay absent.
+        assert_eq!(config.agent_profiles.len(), 1);
+        let profile = config.agent_profiles.get("Standard")
+            .expect("non-null mode config should be retained under its canonical id");
+        assert_eq!(profile.profile_id, "Standard");
+        assert_eq!(profile.removed_tools, ["shell"]);
     }
 
     #[test]

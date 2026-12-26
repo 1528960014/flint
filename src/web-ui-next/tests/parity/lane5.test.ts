@@ -19,8 +19,20 @@ afterEach(()=>{vi.restoreAllMocks();localStorage.clear();});
 
 describe('Settings parity destinations',()=>{
   it('activates a specific Next tab for every shipped legacy page ID',()=>{
-    const source=fs.readFileSync(path.resolve('../web-ui/src/app/scenes/settings/settingsRegistry.ts'),'utf8');
-    const ids=Array.from(source.matchAll(/^ {4}id: '((?:application|ai|development|tools|data)\.[^']+)',/gm),m=>m[1]!);
+    const settings = path.resolve('../web-ui/src/app/scenes/settings');
+    const source = fs.readFileSync(path.join(settings, 'settingsRegistry.ts'), 'utf8');
+    const pages = Array.from(source.matchAll(/definePage\(\{\s*id:\s*'([^']+)'/g), m => m[1]!);
+    // The 25-page registry was consolidated into 13 pages in a7d262fe. Keep
+    // testing every original id, including the 12 now reached via migrations.
+    const { pages: migrations } = JSON.parse(fs.readFileSync(path.join(settings, 'settingsDestinationMigrations.json'), 'utf8'));
+    const merged = [
+      'application.network', 'application.remote', 'ai.media', 'ai.permissions',
+      'development.editor', 'development.terminal', 'tools.web-search', 'tools.automation',
+      'tools.modules', 'data.usage', 'data.backup', 'data.archived',
+    ];
+    expect(pages).toHaveLength(13);
+    for (const id of merged) expect(pages, id).toContain(migrations[id]?.pageId);
+    const ids = [...new Set([...pages, ...merged])];
     expect(ids).toHaveLength(25);
     const catalog=buildPaletteCatalog({sessions:[],workspaces:[],activeSessionId:null,activeWorkspaceId:null,secondaryVisible:false,resolvedMode:'dark'});
     for(const id of ids)expect(filterPaletteItems(catalog,id)[0]?.action,id).toEqual({kind:'open-settings',tab:destinationFor(id)});

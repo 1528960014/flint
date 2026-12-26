@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
@@ -1524,34 +1524,18 @@ pub fn write_text_atomic(path: &Path, content: &str) -> MemoryResult<()> {
         MemoryError::InvalidEntry(format!("path has no parent: {}", path.display()))
     })?;
     create_dir(parent)?;
-    let file_name = path
-        .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "memory.md".to_string());
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-
+    // Concurrent writers in one process can see the same clock tick on Windows.
+    // Reserve each sibling exclusively; a failed reservation never owns cleanup.
     let mut last_error = None;
     for attempt in 0..WRITE_RETRY_ATTEMPTS {
-        let temp_path = parent.join(format!(
-            ".{file_name}.{}.{}.{}.tmp",
-            std::process::id(),
-            nonce,
-            attempt
-        ));
+        let temp_path = parent.join(format!(".memory-{}.tmp", uuid::Uuid::new_v4().simple()));
         match write_and_rename(&temp_path, path, content) {
             Ok(()) => return Ok(()),
             Err(error) if is_retryable_write_error(&error) => {
-                let _ = fs::remove_file(&temp_path);
                 last_error = Some(error);
                 thread::sleep(retry_delay(attempt));
             }
-            Err(error) => {
-                let _ = fs::remove_file(&temp_path);
-                return Err(MemoryError::io("write", path, error));
-            }
+            Err(error) => return Err(MemoryError::io("write", path, error)),
         }
     }
     Err(MemoryError::io(
@@ -1562,13 +1546,18 @@ pub fn write_text_atomic(path: &Path, content: &str) -> MemoryResult<()> {
 }
 
 fn write_and_rename(temp_path: &Path, target: &Path, content: &str) -> std::io::Result<()> {
-    {
-        let mut file = fs::File::create(temp_path)?;
+    let mut file = fs::File::create_new(temp_path)?;
+    let result = (move || {
         file.write_all(content.as_bytes())?;
         file.flush()?;
         file.sync_all()?;
+        drop(file);
+        fs::rename(temp_path, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp_path);
     }
-    fs::rename(temp_path, target)
+    result
 }
 
 fn is_retryable_write_error(error: &std::io::Error) -> bool {
@@ -1590,6 +1579,23 @@ fn retry_delay(attempt: usize) -> Duration {
 #[cfg(test)]
 mod cross_process_tests {
     use super::*;
+
+    #[test]
+    fn atomic_writer_does_not_truncate_or_remove_another_writers_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let sibling = dir.path().join(".occupied.tmp");
+        let target = dir.path().join("assistant.md");
+        fs::write(&sibling, "in progress").unwrap();
+        fs::write(&target, "published").unwrap();
+        let error = write_and_rename(&sibling, &target, "contender").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "in progress");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "published");
+
+        let owned = dir.path().join(".owned.tmp");
+        assert!(write_and_rename(&owned, dir.path(), "cannot replace a directory").is_err());
+        assert!(!owned.exists());
+    }
 
     #[test]
     fn concurrent_hosts_preserve_both_writes() {

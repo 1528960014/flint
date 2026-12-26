@@ -748,6 +748,14 @@ fn param_str<'a>(req: &'a Value, camel: &str, snake: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+fn market_source_id(req: &Value) -> Result<Option<&str>, String> {
+    match req.get("sourceId").or_else(|| req.get("source_id")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id)),
+        Some(_) => Err("Invalid marketplace source id".into()),
+    }
+}
+
 fn param_str_raw<'a>(req: &'a Value, camel: &str, snake: &str) -> Option<&'a str> {
     req.get(camel)
         .or_else(|| req.get(snake))
@@ -7051,11 +7059,13 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     .and_then(|v| u32::try_from(v).ok());
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                let source_id = market_source_id(req)?;
                 crate::skill_market_bridge::list_skill_market(
                     &store.config_store,
                     query.as_deref(),
                     limit,
                     include_diagnostics,
+                    source_id,
                 )
                 .await
             }
@@ -7076,11 +7086,13 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     .and_then(|v| u32::try_from(v).ok());
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                let source_id = market_source_id(req)?;
                 crate::skill_market_bridge::search_skill_market(
                     &store.config_store,
                     &query,
                     limit,
                     include_diagnostics,
+                    source_id,
                 )
                 .await
             }

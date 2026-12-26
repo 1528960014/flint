@@ -1012,6 +1012,13 @@ fn config_value<'a>(data: &'a Value, path: &str) -> Result<&'a Value, String> {
     if let Some(value) = get_by_dot_path(data, path) {
         return Ok(value);
     }
+    // A stored camelCase market (including an explicit empty list) takes
+    // precedence over the built-in defaults, just like the canonical key.
+    if path == "app.skill_market" {
+        if let Some(value) = get_by_dot_path(data, "app.skillMarket") {
+            return Ok(value);
+        }
+    }
     if matches!(path, "ai.models" | "ai.default_models" | "ai.task_models"
         | "ai.agent_model_defaults" | "ai.model_routing" | "ai.btw" | "app.flow_chat"
         | "app.project_defaults" | "app.assistant_default_sessions" | "app.skill_market"
@@ -1033,6 +1040,11 @@ fn config_value<'a>(data: &'a Value, path: &str) -> Result<&'a Value, String> {
 fn fill_missing(value: &mut Value, defaults: &Value) {
     if let (Some(map), Some(fields)) = (value.as_object_mut(), defaults.as_object()) {
         for (key, default) in fields {
+            // Treat a market as one choice: do not inject default sources into
+            // a legacy provider record (or shadow a camelCase private market).
+            if key == "skill_market" && (map.contains_key(key) || map.contains_key("skillMarket")) {
+                continue;
+            }
             match map.get_mut(key) {
                 Some(child) => fill_missing(child, default),
                 None => { map.insert(key.clone(), default.clone()); }

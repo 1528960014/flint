@@ -2482,6 +2482,7 @@ dependencies = [
  "openbitfun-core-types",
  "openbitfun-events",
  "openbitfun-product-domains",
+ "openbitfun-services-integrations",
  "portable-pty 0.8.1",
  "qrcode",
  "rand 0.8.7",

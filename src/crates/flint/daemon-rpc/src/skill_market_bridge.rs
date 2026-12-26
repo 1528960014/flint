@@ -15,15 +15,21 @@
 use crate::chat_ai::BoundedLruMap;
 use crate::config::ConfigStore;
 use openbitfun_core::service::config::types::{SkillMarketConfig, SkillMarketSource};
-use openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider;
+use openbitfun_services_integrations::skillhub::{
+    self, portable_path_component, repository_coordinate, skill_page_url as build_safe_skill_page_url,
+};
+pub use openbitfun_services_integrations::skillhub::{
+    unpack_package as unpack_skillhub_package, validate_slug, SkillHubClient, SkillPackage,
+    ORIGIN_FILE as SKILLHUB_ORIGIN_FILE,
+};
 use openbitfun_core::service::runtime::RuntimeManager;
 use openbitfun_core::util::process_manager;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
@@ -44,10 +50,8 @@ const MARKET_DESC_FETCH_CONCURRENCY: usize = 6;
 const MARKET_DESC_MAX_LEN: usize = 220;
 const MARKET_DESC_MAX_HTML_BYTES: usize = 512 * 1024;
 
-const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
-pub const SKILLHUB_ORIGIN_FILE: &str = ".openbitfun-skillhub.json";
 const SKILL_RECEIPT_FILE: &str = ".flint-skill-install.json";
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_OUTPUT_BYTES: usize = 64 * 1024; // per pipe
@@ -72,6 +76,8 @@ pub struct SkillMarketItem {
     pub install_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +85,14 @@ pub struct SkillMarketItem {
 pub struct SkillMarketResults {
     pub skills: Vec<SkillMarketItem>,
     pub source_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<MarketSourceLabel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketSourceLabel {
+    pub id: String,
+    pub name: String,
 }
 
 impl SkillMarketResults {
@@ -86,7 +100,7 @@ impl SkillMarketResults {
         if include_diagnostics {
             serde_json::to_value(self)
                 .map_err(|e| format!("Failed to serialize skill market results: {e}"))
-        } else if self.source_errors.is_empty() {
+        } else if self.source_errors.is_empty() || !self.skills.is_empty() {
             serde_json::to_value(self.skills)
                 .map_err(|e| format!("Failed to serialize skill market items: {e}"))
         } else {
@@ -106,7 +120,6 @@ pub struct SkillMarketDownloadResult {
 
 #[derive(Debug, Clone, Deserialize)]
 struct SkillSearchApiResponse {
-    #[serde(default)]
     skills: Vec<SkillSearchApiItem>,
 }
 
@@ -122,57 +135,14 @@ struct SkillSearchApiItem {
     installs: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct SkillHubSearchResponse {
-    #[serde(default)]
-    results: Vec<SkillHubSearchItem>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SkillHubSearchItem {
-    slug: String,
-    #[serde(alias = "name")]
-    display_name: String,
-    #[serde(default, alias = "description")]
-    summary: Option<String>,
-}
-
 // ─── Config Loading ──────────────────────────────────────────────────────────
 
-fn normalize_skill_market_json(mut value: Value) -> Value {
-    if let Some(obj) = value.as_object_mut() {
-        if let Some(v) = obj.remove("skillhubUrl") {
-            obj.entry("skillhub_url".to_string()).or_insert(v);
-        }
-        if let Some(v) = obj.remove("apiToken") {
-            obj.entry("api_token".to_string()).or_insert(v);
-        }
-        if let Some(sources) = obj.get_mut("sources").and_then(Value::as_array_mut) {
-            for src in sources {
-                if let Some(src_obj) = src.as_object_mut() {
-                    if let Some(v) = src_obj.remove("apiToken") {
-                        src_obj.entry("api_token".to_string()).or_insert(v);
-                    }
-                }
-            }
-        }
-    }
-    value
-}
-
-pub async fn load_skill_market_config(config_store: &ConfigStore) -> SkillMarketConfig {
-    for path in ["app.skill_market", "app.skillMarket"] {
-        if let Ok(val) = config_store.get_path(Some(path)).await {
-            if !val.is_null() {
-                let normalized = normalize_skill_market_json(val);
-                if let Ok(parsed) = serde_json::from_value::<SkillMarketConfig>(normalized) {
-                    return parsed;
-                }
-            }
-        }
-    }
-    SkillMarketConfig::default()
+pub async fn load_skill_market_config(config_store: &ConfigStore) -> Result<SkillMarketConfig, String> {
+    // ConfigStore supplies defaults only for absent settings. Never turn a
+    // read/parse failure into permission to query public providers.
+    let value = config_store.get_path(Some("app.skill_market")).await?;
+    serde_json::from_value(value)
+        .map_err(|_| "Invalid marketplace configuration".into())
 }
 
 pub fn normalize_market_limit(value: Option<u32>) -> u32 {
@@ -181,281 +151,7 @@ pub fn normalize_market_limit(value: Option<u32>) -> u32 {
         .clamp(1, MAX_MARKET_LIMIT)
 }
 
-// ─── SkillHub Client & Package Helpers ───────────────────────────────────────
-
-#[derive(Debug)]
-pub struct SkillPackage {
-    files: BTreeMap<String, PackageFile>,
-}
-
-#[derive(Debug)]
-struct PackageFile {
-    bytes: Vec<u8>,
-    #[cfg(unix)]
-    unix_mode: Option<u32>,
-}
-
-impl SkillPackage {
-    pub fn markdown(&self) -> Result<&str, String> {
-        let entry = self
-            .files
-            .get("SKILL.md")
-            .ok_or_else(|| "SkillHub package must contain SKILL.md at its root".to_string())?;
-        std::str::from_utf8(&entry.bytes).map_err(|_| "SKILL.md must contain UTF-8 text".into())
-    }
-}
-
-pub struct SkillHubClient {
-    base: Url,
-    client: Client,
-    token: String,
-}
-
-impl SkillHubClient {
-    pub fn new(base: &str, token: &str) -> Result<Self, String> {
-        let mut base = Url::parse(base.trim()).map_err(|_| "Invalid SkillHub URL")?;
-        if !matches!(base.scheme(), "https" | "http")
-            || base.host_str().is_none()
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(
-                "SkillHub URL must be an HTTP(S) deployment root without credentials, query or fragment"
-                    .into(),
-            );
-        }
-        base.set_path(&format!("{}/", base.path().trim_end_matches('/')));
-        ensure_rustls_crypto_provider();
-        let client = Client::builder()
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| "Failed to initialize SkillHub client")?;
-        Ok(Self {
-            base,
-            client,
-            token: token.trim().into(),
-        })
-    }
-
-    pub fn installation_id(&self, slug: &str) -> Result<String, String> {
-        validate_slug(slug)?;
-        Ok(format!(
-            "skillhub:{}#{}",
-            self.base.as_str().trim_end_matches('/'),
-            slug
-        ))
-    }
-
-    pub fn slug_from_installation_id<'a>(&self, id: &'a str) -> Result<&'a str, String> {
-        let prefix = format!("skillhub:{}#", self.base.as_str().trim_end_matches('/'));
-        let slug = id.strip_prefix(&prefix).ok_or(
-            "Skill belongs to a different marketplace. Refresh marketplace results and retry.",
-        )?;
-        validate_slug(slug)?;
-        Ok(slug)
-    }
-
-    pub fn detail_url(&self, slug: &str) -> Result<String, String> {
-        validate_slug(slug)?;
-        let (namespace, name) = slug.split_once("--").unwrap_or(("global", slug));
-        let mut url = self
-            .base
-            .join("space/")
-            .map_err(|_| "Invalid SkillHub URL")?;
-        url.path_segments_mut()
-            .map_err(|_| "Invalid SkillHub URL")?
-            .pop_if_empty()
-            .push(namespace)
-            .push(name);
-        Ok(url.into())
-    }
-
-    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<reqwest::Response, String> {
-        let url = self.base.join(path).map_err(|_| "Invalid SkillHub URL")?;
-        let mut request = self.client.get(url).query(query);
-        if !self.token.is_empty() {
-            request = request.bearer_auth(&self.token);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| "Could not reach SkillHub. Check the URL and network connection.")?;
-        match response.status().as_u16() {
-            401 => Err("SkillHub authentication failed. Check the API token.".into()),
-            403 => Err("You do not have permission to access this SkillHub resource.".into()),
-            code if !(200..300).contains(&code) => {
-                Err(format!("SkillHub request failed with status {code}"))
-            }
-            _ => Ok(response),
-        }
-    }
-
-    async fn search(&self, query: &str, limit: u32) -> Result<Vec<SkillHubSearchItem>, String> {
-        let response = self
-            .get(
-                "api/v1/search",
-                &[
-                    ("q", query.into()),
-                    ("limit", limit.to_string()),
-                    ("page", "0".into()),
-                ],
-            )
-            .await?;
-        let payload: SkillHubSearchResponse = response
-            .json()
-            .await
-            .map_err(|_| "Invalid SkillHub search response")?;
-        for item in &payload.results {
-            validate_slug(&item.slug)?;
-        }
-        Ok(payload.results)
-    }
-
-    pub async fn download(&self, slug: &str) -> Result<Vec<u8>, String> {
-        validate_slug(slug)?;
-        let (namespace, name) = slug.split_once("--").unwrap_or(("global", slug));
-        let mut url = self
-            .base
-            .join("api/v1/skills/")
-            .map_err(|_| "Invalid SkillHub URL")?;
-        url.path_segments_mut()
-            .map_err(|_| "Invalid SkillHub URL")?
-            .pop_if_empty()
-            .push(namespace)
-            .push(name)
-            .push("download");
-        let mut response = self.get(url.as_str(), &[]).await?;
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_PACKAGE_BYTES as u64)
-        {
-            return Err("SkillHub package exceeds 20 MiB".into());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "Failed to download SkillHub package")?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_PACKAGE_BYTES {
-                return Err("SkillHub package exceeds 20 MiB".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
-    }
-}
-
-fn portable_path_component(name: &str) -> bool {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.ends_with(['.', ' '])
-        || name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
-        || name.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        && !(stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-}
-
-pub fn validate_slug(slug: &str) -> Result<(), String> {
-    if !portable_path_component(slug)
-        || slug.starts_with('.')
-        || slug.contains(['/', '\\', ':', '#', '?', '@'])
-        || slug.chars().any(char::is_control)
-    {
-        return Err("Invalid SkillHub skill coordinate".into());
-    }
-    Ok(())
-}
-
-/// Validates a SkillHub ZIP archive in memory before writing anything to disk.
-pub fn unpack_skillhub_package(bytes: &[u8]) -> Result<SkillPackage, String> {
-    if bytes.len() > MAX_PACKAGE_BYTES {
-        return Err("SkillHub package exceeds 20 MiB".into());
-    }
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Invalid SkillHub ZIP package")?;
-    if archive.len() > MAX_FILES {
-        return Err("SkillHub package contains too many files".into());
-    }
-    let mut files = BTreeMap::new();
-    let mut total = 0u64;
-    let mut seen_paths = HashSet::new();
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|_| "Invalid SkillHub ZIP entry")?;
-        let name = entry.name().to_string();
-        if entry.enclosed_name().is_none()
-            || name.starts_with('/')
-            || name.contains(['\\', ':'])
-            || name
-                .trim_end_matches('/')
-                .split('/')
-                .any(|part| !portable_path_component(part))
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err("Unsafe path in SkillHub package".into());
-        }
-        if entry.is_dir() {
-            continue;
-        }
-        if reserved_install_metadata(name.split('/').next().unwrap_or_default()) {
-            return Err("SkillHub package contains reserved installation metadata".into());
-        }
-        total = total
-            .checked_add(entry.size())
-            .ok_or("SkillHub package size overflow")?;
-        if total > MAX_EXTRACTED_BYTES {
-            return Err("SkillHub extracted package exceeds 50 MiB".into());
-        }
-        let mut content = Vec::new();
-        entry
-            .by_ref()
-            .take(MAX_EXTRACTED_BYTES + 1)
-            .read_to_end(&mut content)
-            .map_err(|_| "Failed to read SkillHub ZIP entry")?;
-        if content.len() as u64 > entry.size() {
-            return Err("Invalid SkillHub ZIP entry size".into());
-        }
-        if !seen_paths.insert(name.to_lowercase()) {
-            return Err("Duplicate path in SkillHub package".into());
-        }
-        files.insert(
-            name,
-            PackageFile {
-                bytes: content,
-                #[cfg(unix)]
-                unix_mode: entry.unix_mode(),
-            },
-        );
-    }
-    if files
-        .get("SKILL.md")
-        .is_some_and(|file| file.bytes.len() > MAX_MANIFEST_BYTES)
-    {
-        return Err("SKILL.md exceeds the 1 MiB discovery limit".into());
-    }
-    if !files.contains_key("SKILL.md") {
-        return Err("SkillHub package must contain SKILL.md at its root".into());
-    }
-    Ok(SkillPackage { files })
-}
+// ─── SkillHub publication ───────────────────────────────────────────────────
 
 /// Create-only compatibility API. Without an explicit level keep the v1 marker;
 /// RPC installs always supply their scope and can update the same provenance.
@@ -480,21 +176,7 @@ fn stage_skillhub(
         return Err("SkillHub origin does not match the installation target".into());
     }
     stage_skill(guard, slug, level, Origin::Market(origin), |stage| {
-        for (name, file) in &files.files {
-            let path = stage.join(name);
-            fs::create_dir_all(path.parent().ok_or("Invalid Skill path")?)
-                .map_err(|e| format!("Failed to stage Skill: {e}"))?;
-            fs::write(&path, &file.bytes).map_err(|e| format!("Failed to stage Skill: {e}"))?;
-            #[cfg(unix)]
-            if let Some(mode) = file.unix_mode {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&path, fs::Permissions::from_mode((mode & 0o777) | 0o400))
-                    .map_err(|e| format!("Failed to set Skill file permissions: {e}"))?;
-            }
-        }
-        let marker = serde_json::json!({ "version": 1, "installationSource": origin });
-        fs::write(stage.join(SKILLHUB_ORIGIN_FILE), marker.to_string())
-            .map_err(|e| format!("Failed to write Skill origin: {e}"))
+        files.write_to_stage(stage, origin)
     })
 }
 
@@ -552,21 +234,6 @@ pub(crate) fn write_install_receipt(
         version: 1, dir_name: dir_name.into(), level: level.into(),
         installation_id: installation_id.map(str::to_owned), local_source: None,
     }.write(stage)
-}
-
-fn repository_coordinate(coordinate: &str) -> Result<(&str, &str), String> {
-    let invalid = "Expected an owner/repository@skill coordinate";
-    let (repo, skill) = coordinate.split_once('@').ok_or(invalid)?;
-    let (owner, repository) = repo.split_once('/').ok_or(invalid)?;
-    for part in [owner, repository, skill] {
-        if !portable_path_component(part)
-            || !part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        {
-            return Err(invalid.into());
-        }
-    }
-    Ok((repo, skill))
 }
 
 fn split_market_id(id: &str) -> Option<(&str, &str)> {
@@ -675,6 +342,7 @@ pub fn extract_skill_name_from_markdown(markdown: &str, fallback: &str) -> Strin
 
 pub fn source_base_url(source: &SkillMarketSource) -> Result<String, String> {
     let configured = if source.id == "skills-sh"
+        && source.api_token.trim().is_empty()
         && source.provider == "skills-sh"
         && source.url.trim().trim_end_matches('/') == SKILLS_SEARCH_API_BASE
     {
@@ -734,17 +402,38 @@ pub async fn fetch_configured_skill_markets(
     query: Option<&str>,
     limit: u32,
 ) -> SkillMarketResults {
+    fetch_configured_skill_markets_for_source(market, query, limit, None).await
+}
+
+pub async fn fetch_configured_skill_markets_for_source(
+    market: &SkillMarketConfig,
+    query: Option<&str>,
+    limit: u32,
+    source_id: Option<&str>,
+) -> SkillMarketResults {
+    let sources = match market.selected_sources(source_id) {
+        Ok(sources) => sources,
+        Err(error) => return SkillMarketResults {
+            skills: Vec::new(),
+            source_errors: vec![error],
+            sources: Vec::new(),
+        },
+    };
+    // Expose labels for empty/unavailable sources without serializing config or credentials.
+    let labels = market.sources.iter().filter(|s| s.enabled).map(|s| MarketSourceLabel {
+        id: s.id.trim().to_owned(),
+        name: s.name.clone(),
+    }).collect();
     let mut tasks = JoinSet::new();
-    for (index, source) in market
-        .sources
-        .iter()
-        .filter(|s| s.enabled)
-        .cloned()
-        .enumerate()
-    {
+    for (index, source) in sources.into_iter().cloned().enumerate() {
         let query = query.map(str::to_owned);
         tasks.spawn(async move {
-            let result = fetch_market_source(&source, query.as_deref(), limit).await;
+            let result = timeout(
+                Duration::from_secs(20),
+                fetch_market_source(&source, query.as_deref(), limit),
+            )
+            .await
+            .unwrap_or_else(|_| Err("Marketplace search timed out".into()));
             (index, source.name, result)
         });
     }
@@ -775,6 +464,7 @@ pub async fn fetch_configured_skill_markets(
                     return SkillMarketResults {
                         skills,
                         source_errors,
+                        sources: labels,
                     };
                 }
             }
@@ -786,6 +476,7 @@ pub async fn fetch_configured_skill_markets(
     SkillMarketResults {
         skills,
         source_errors,
+        sources: labels,
     }
 }
 
@@ -821,6 +512,7 @@ async fn fetch_market_source(
                         source: base.clone(),
                         installs: 0,
                         market_name: None,
+                        source_id: None,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -829,6 +521,7 @@ async fn fetch_market_source(
     };
     for item in &mut items {
         item.market_name = Some(source.name.clone());
+        item.source_id = Some(source.id.trim().to_owned());
         if source.provider == "skills-sh" {
             item.install_id = format!("skills-sh:{base}#{}", item.install_id);
         }
@@ -846,11 +539,8 @@ async fn fetch_skills_sh_market(
     let base_url = api_base.trim_end_matches('/');
     let endpoint = format!("{base_url}/api/search");
 
-    ensure_rustls_crypto_provider();
-    let client = Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| "Failed to initialize marketplace client")?;
+    let base = reqwest::Url::parse(base_url).map_err(|_| "Invalid marketplace URL")?;
+    let client = skillhub::market_client(&base, api_token, Duration::from_secs(15))?;
     let mut request = client
         .get(&endpoint)
         .query(&[("q", query), ("limit", &limit.to_string())]);
@@ -869,15 +559,12 @@ async fn fetch_skills_sh_market(
         ));
     }
 
-    let payload: SkillSearchApiResponse = response
-        .json()
-        .await
-        .map_err(|e| format!("Failed to decode skill market response: {e}"))?;
+    let payload: SkillSearchApiResponse = skillhub::search_payload(response).await?;
 
     let mut seen_install_ids: HashSet<String> = HashSet::new();
     let mut items = Vec::new();
 
-    for raw in payload.skills {
+    for raw in payload.skills.into_iter().take(limit as usize) {
         let source = raw.source.trim().to_string();
         let install_id = if source.is_empty() {
             if raw.id.contains('@') {
@@ -889,7 +576,7 @@ async fn fetch_skills_sh_market(
             format!("{}@{}", source, raw.name)
         };
 
-        if !seen_install_ids.insert(install_id.clone()) {
+        if skillhub::repository_coordinate(&install_id).is_err() || !seen_install_ids.insert(install_id.clone()) {
             continue;
         }
 
@@ -904,10 +591,16 @@ async fn fetch_skills_sh_market(
             url: item_url,
             install_id,
             market_name: None,
+            source_id: None,
         });
     }
 
-    fill_market_descriptions(&client, base_url, &mut items).await;
+    // Description enrichment is optional: a slow detail page must not drop a valid list.
+    let _ = timeout(
+        Duration::from_secs(4),
+        fill_market_descriptions(&client, base_url, &mut items),
+    )
+    .await;
 
     Ok(items)
 }
@@ -982,41 +675,6 @@ async fn fill_market_descriptions(client: &Client, base_url: &str, items: &mut [
             }
         }
     }
-}
-
-/// Validates a skills.sh skill ID and joins it safely onto `base_url`:
-/// - rejects `..`, `@`, `?`, `#`, `\`, whitespace, control characters, and empty segments;
-/// - verifies the resulting URL stays on the exact same scheme/host/port origin as `base_url`.
-fn build_safe_skill_page_url(base_url: &str, raw_id: &str) -> Option<String> {
-    let trimmed_id = raw_id.trim().trim_start_matches('/');
-    if trimmed_id.is_empty()
-        || trimmed_id.contains("..")
-        || trimmed_id.contains('@')
-        || trimmed_id.contains('?')
-        || trimmed_id.contains('#')
-        || trimmed_id.contains('\\')
-        || trimmed_id.contains("://")
-        || trimmed_id.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return None;
-    }
-    let segments: Vec<&str> = trimmed_id.split('/').collect();
-    if segments.is_empty()
-        || segments
-            .iter()
-            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
-    {
-        return None;
-    }
-    let base = Url::parse(base_url).ok()?;
-    if !matches!(base.scheme(), "http" | "https") {
-        return None;
-    }
-    let joined = Url::parse(&format!("{}/{}", base_url.trim_end_matches('/'), trimmed_id)).ok()?;
-    if joined.origin() != base.origin() {
-        return None;
-    }
-    Some(joined.to_string())
 }
 
 async fn fetch_description_from_skill_page(client: &Client, page_url: &str) -> Option<String> {
@@ -1146,12 +804,18 @@ pub async fn list_skill_market(
     query: Option<&str>,
     limit: Option<u32>,
     include_diagnostics: bool,
+    source_id: Option<&str>,
 ) -> Result<Value, String> {
-    let market = load_skill_market_config(config_store).await;
+    let market = load_skill_market_config(config_store).await?;
     let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-    fetch_configured_skill_markets(&market, trimmed, normalize_market_limit(limit))
-        .await
-        .into_response_value(include_diagnostics)
+    fetch_configured_skill_markets_for_source(
+        &market,
+        trimmed,
+        normalize_market_limit(limit),
+        source_id,
+    )
+    .await
+    .into_response_value(include_diagnostics)
 }
 
 pub async fn search_skill_market(
@@ -1159,19 +823,26 @@ pub async fn search_skill_market(
     query: &str,
     limit: Option<u32>,
     include_diagnostics: bool,
+    source_id: Option<&str>,
 ) -> Result<Value, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return SkillMarketResults {
             skills: vec![],
             source_errors: vec![],
+            sources: vec![],
         }
         .into_response_value(include_diagnostics);
     }
-    let market = load_skill_market_config(config_store).await;
-    fetch_configured_skill_markets(&market, Some(trimmed), normalize_market_limit(limit))
-        .await
-        .into_response_value(include_diagnostics)
+    let market = load_skill_market_config(config_store).await?;
+    fetch_configured_skill_markets_for_source(
+        &market,
+        Some(trimmed),
+        normalize_market_limit(limit),
+        source_id,
+    )
+    .await
+    .into_response_value(include_diagnostics)
 }
 
 fn summarize_command_output(stdout: &str, stderr: &str) -> String {
@@ -1727,7 +1398,11 @@ async fn install_repository_skill(
         .env("XDG_STATE_HOME", &home).env("XDG_CACHE_HOME", &home)
         .env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp)
         .env("GIT_TERMINAL_PROMPT", "0");
-    let output = run_skill_installer(&mut command, deadline).await?;
+    // A bounded subprocess preview is not a safe RPC response: it may contain
+    // local paths, repository credentials or provider-supplied diagnostics.
+    run_skill_installer(&mut command, deadline).await.map_err(|error| {
+        if error == "Skill installer timed out" { error } else { "Skill installation failed".into() }
+    })?;
     let (id, scope, expected) = (installation_id.to_owned(), level.to_owned(), slug.to_owned());
     let staged = tokio::task::spawn_blocking(move || {
         // Own the sandbox until copy completes, even if the caller cancels.
@@ -1747,7 +1422,7 @@ async fn install_repository_skill(
         package: installation_id.to_owned(),
         level: level.to_owned(),
         installed_skills: vec![staged.publish()?],
-        output,
+        output: "Skill downloaded successfully.".into(),
     })
 }
 
@@ -1780,7 +1455,7 @@ pub async fn download_skill_market(
         tokio::task::spawn_blocking(move || stage_local_skill(&local_src, &root, &scope))
             .await.map_err(|e| format!("Local Skill staging failed: {e}"))??
     } else {
-        let market = load_skill_market_config(config_store).await;
+        let market = load_skill_market_config(config_store).await?;
         let source = resolve_market_installation(&market, &package)?;
         if source.provider == "skills-sh" {
             let prefix = format!("skills-sh:{}#", source.url);
@@ -1799,9 +1474,9 @@ pub async fn download_skill_market(
             stage_skillhub(guard, &slug, &files, &origin, Some(&scope))
         }).await.map_err(|e| format!("SkillHub staging failed: {e}"))??
     };
-    let output = format!("Installed skill into {}", staged.target.display());
     Ok(SkillMarketDownloadResult {
-        package, level, installed_skills: vec![staged.publish()?], output,
+        package, level, installed_skills: vec![staged.publish()?],
+        output: "Skill installed successfully.".into(),
     })
 }
 
@@ -1809,7 +1484,7 @@ pub async fn download_skill_market(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Cursor, Write};
 
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -2083,7 +1758,9 @@ mod tests {
             assert!(install().await.err().expect("duplicate accepted").contains("in progress"));
             fs::write(dir.0.join("release"), b"").unwrap();
         });
-        assert_eq!(first.unwrap().installed_skills, ["demo"]);
+        let first = first.unwrap();
+        assert_eq!(first.installed_skills, ["demo"]);
+        assert_eq!(first.output, "Skill downloaded successfully.");
         assert_eq!(fs::read(dir.0.join("entered")).unwrap(), b"+");
         let receipt = read_install_receipt(&root.join("demo"), "project").unwrap();
         assert_eq!(receipt.installation_id.as_deref(), Some(id));
@@ -2210,16 +1887,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_configuration_never_enables_public_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app.json");
+        for raw in ["{", r#"{"app":{"skill_market":{"sources":"invalid"}}}"#] {
+            fs::write(&path, raw).unwrap();
+            let store = ConfigStore::new(path.clone());
+            assert!(load_skill_market_config(&store).await.is_err());
+        }
+        fs::write(&path, r#"{"app":{"skillMarket":{"sources":[]}}}"#).unwrap();
+        let store = ConfigStore::new(path);
+        assert!(load_skill_market_config(&store).await.unwrap().sources.is_empty());
+        let events = crate::DaemonEventBus::new(16);
+        store.set_path("app.language", serde_json::json!("en-US"), &events).await.unwrap();
+        assert!(load_skill_market_config(&store).await.unwrap().sources.is_empty());
+    }
+
+    #[tokio::test]
     async fn skill_market_discovery_and_skillhub_download_work_against_mock_servers() {
         let zip_bytes = make_zip(&[(
             "SKILL.md",
             b"---\nname: \"deploy-helper\"\ndescription: \"Helps deploy\"\n---\n\n# Deploy\n",
         )]);
 
+        let sh_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sh_count = sh_requests.clone();
         let app = axum::Router::new()
             .route(
                 "/api/search",
-                axum::routing::get(|| async {
+                axum::routing::get(move || async move {
+                    sh_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     axum::Json(serde_json::json!({
                         "skills": [{
                             "id": "acme/tools/lint",
@@ -2292,23 +1989,61 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Discovery interleaves both markets
-        let diag = list_skill_market(&cfg_store, Some("deploy"), Some(10), true)
+        // 1. Discovery interleaves both markets and populates sourceId
+        let diag = list_skill_market(&cfg_store, Some("deploy"), Some(10), true, None)
             .await
             .expect("list_skill_market should succeed");
         assert_eq!(diag["sourceErrors"].as_array().unwrap().len(), 0);
+        assert_eq!(diag["sources"], serde_json::json!([
+            {"id": "mock-skills-sh", "name": "Mock Skills.sh"},
+            {"id": "mock-hub", "name": "Mock SkillHub"},
+        ]));
+        assert!(!diag.to_string().contains("secret"));
+        let unavailable = search_skill_market(&cfg_store, "deploy", Some(10), true, Some("gone"))
+            .await.unwrap();
+        assert_eq!(unavailable["skills"], serde_json::json!([]));
+        assert_eq!(unavailable["sourceErrors"].as_array().unwrap().len(), 1);
         let skills = diag["skills"].as_array().unwrap();
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0]["marketName"], "Mock Skills.sh");
+        assert_eq!(skills[0]["sourceId"], "mock-skills-sh");
         assert_eq!(skills[1]["marketName"], "Mock SkillHub");
+        assert_eq!(skills[1]["sourceId"], "mock-hub");
         let hub_install_id = skills[1]["installId"].as_str().unwrap().to_string();
         assert_eq!(
             hub_install_id,
             format!("skillhub:{base_url}#ops--deploy-helper")
         );
 
+        // 1b. Filtering by sourceId returns only the requested source
+        let hub_only =
+            list_skill_market(&cfg_store, Some("deploy"), Some(10), true, Some("mock-hub"))
+                .await
+                .expect("filtered list_skill_market should succeed");
+        let hub_skills = hub_only["skills"].as_array().unwrap();
+        assert_eq!(hub_skills.len(), 1);
+        assert_eq!(hub_skills[0]["sourceId"], "mock-hub");
+        assert_eq!(hub_skills[0]["marketName"], "Mock SkillHub");
+
+        // Filtering response rows alone would still leak the scoped query.
+        assert_eq!(sh_requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let sh_only = search_skill_market(
+            &cfg_store,
+            "deploy",
+            Some(10),
+            true,
+            Some("mock-skills-sh"),
+        )
+        .await
+        .expect("filtered search_skill_market should succeed");
+        let sh_skills = sh_only["skills"].as_array().unwrap();
+        assert_eq!(sh_skills.len(), 1);
+        assert_eq!(sh_skills[0]["sourceId"], "mock-skills-sh");
+        assert_eq!(sh_skills[0]["marketName"], "Mock Skills.sh");
+        assert_eq!(sh_requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+
         // 2. Empty search query short-circuits cleanly
-        let empty = search_skill_market(&cfg_store, "   ", Some(10), false)
+        let empty = search_skill_market(&cfg_store, "   ", Some(10), false, None)
             .await
             .expect("empty search returns []");
         assert_eq!(empty, serde_json::json!([]));
@@ -2405,7 +2140,8 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = Client::builder().build().unwrap();
+        let base = Url::parse(&format!("http://{addr}")).unwrap();
+        let client = skillhub::market_client(&base, "", Duration::from_secs(5)).unwrap();
         let url = format!("http://{addr}/acme/huge");
         let desc = fetch_description_from_skill_page(&client, &url).await;
         assert_eq!(desc.as_deref(), Some("Bounded description"));

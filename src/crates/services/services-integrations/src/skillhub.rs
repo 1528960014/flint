@@ -8,6 +8,7 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::time::Duration;
 
+const MAX_SEARCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
@@ -35,10 +36,12 @@ pub struct SearchItem {
 }
 
 /// A validated archive. Its paths cannot be supplied independently to the installer.
+#[derive(Debug)]
 pub struct SkillPackage {
     files: BTreeMap<String, PackageFile>,
 }
 
+#[derive(Debug)]
 struct PackageFile {
     bytes: Vec<u8>,
     #[cfg(unix)]
@@ -46,10 +49,126 @@ struct PackageFile {
 }
 
 impl SkillPackage {
+    /// Populate a fresh private directory. Each host retains its own atomic
+    /// publication and receipt rules, never accepting those from the archive.
+    pub fn write_to_stage(&self, stage: &Path, origin: &str) -> Result<(), String> {
+        use std::io::Write;
+        for (name, file) in &self.files {
+            let path = stage.join(name);
+            std::fs::create_dir_all(path.parent().ok_or("Invalid Skill path")?)
+                .map_err(|e| format!("Failed to stage Skill: {e}"))?;
+            std::fs::File::create_new(&path)
+                .and_then(|mut out| out.write_all(&file.bytes))
+                .map_err(|e| format!("Failed to stage Skill: {e}"))?;
+        }
+        #[cfg(unix)]
+        for (name, file) in &self.files {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(mode) = file.unix_mode {
+                std::fs::set_permissions(
+                    stage.join(name),
+                    std::fs::Permissions::from_mode((mode & 0o755) | 0o400),
+                )
+                .map_err(|e| format!("Failed to set Skill file permissions: {e}"))?;
+            }
+        }
+        let marker = serde_json::json!({ "version": 1, "installationSource": origin });
+        std::fs::File::create_new(stage.join(ORIGIN_FILE))
+            .and_then(|mut out| out.write_all(marker.to_string().as_bytes()))
+            .map_err(|e| format!("Failed to write Skill origin: {e}"))?;
+        Ok(())
+    }
+
     pub fn markdown(&self) -> Result<&str, String> {
         std::str::from_utf8(&self.files["SKILL.md"].bytes)
             .map_err(|_| "SKILL.md must contain UTF-8 text".into())
     }
+}
+
+// A reverse proxy might decode escaped separators or a second escape before
+// routing. Do not forward credentials through such a path, even on one origin.
+fn safe_deployment_path(url: &Url) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    !["%2f", "%5c", "%25", "%00"].iter().any(|escape| path.contains(escape))
+}
+
+/// Both marketplace protocols use an explicitly configured deployment root.
+/// A provider can redirect to a local artifact path, not choose a new host,
+/// port or scheme on the user's network. Never send the search URL as Referer.
+pub fn market_client(base: &Url, token: &str, timeout: Duration) -> Result<reqwest::Client, String> {
+    if !matches!(base.scheme(), "http" | "https") || !base.username().is_empty()
+        || base.password().is_some() || base.query().is_some() || base.fragment().is_some()
+        || !safe_deployment_path(base)
+    {
+        return Err("Invalid marketplace deployment root".into());
+    }
+    let host = base.host_str().ok_or("Invalid marketplace URL")?;
+    let loopback = host == "localhost"
+        || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if !token.trim().is_empty() && base.scheme() != "https" && !loopback {
+        return Err("Marketplace authentication requires HTTPS".into());
+    }
+    let origin = base.origin();
+    let prefix = format!("{}/", base.path().trim_end_matches('/'));
+    crate::reqwest_client_builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(10))
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            let next = attempt.url();
+            if attempt.previous().len() > 5
+                || next.origin() != origin
+                || !next.username().is_empty()
+                || next.password().is_some()
+                || !next.path().starts_with(&prefix)
+                || !safe_deployment_path(next)
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|_| "Failed to initialize marketplace client".into())
+}
+
+/// Limit decoded bytes, including chunked responses without Content-Length.
+/// Server bodies, search terms, tokens and request URLs are not diagnostics.
+pub async fn search_payload<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, String> {
+    let too_large = "Marketplace search response exceeds 2 MiB";
+    if response.content_length().is_some_and(|n| n > MAX_SEARCH_BYTES as u64) {
+        return Err(too_large.into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read marketplace response")? {
+        if chunk.len() > MAX_SEARCH_BYTES - bytes.len() {
+            return Err(too_large.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid marketplace search response".into())
+}
+
+/// skills.sh ids are relative path components, not URLs or escaped URLs.
+pub fn skill_page_url(base_url: &str, raw_id: &str) -> Option<String> {
+    let id = raw_id.strip_prefix('/').unwrap_or(raw_id);
+    if id.contains(['%', '@', '?', '#', '\\', ':'])
+        || id.contains("..")
+        || id.chars().any(|c| c.is_control() || c.is_whitespace())
+        || id.split('/').any(|part| part.is_empty() || part == ".")
+    {
+        return None;
+    }
+    let base = Url::parse(base_url).ok()?;
+    if !matches!(base.scheme(), "http" | "https") || !base.username().is_empty()
+        || base.password().is_some() || base.query().is_some() || base.fragment().is_some()
+    {
+        return None;
+    }
+    let joined = Url::parse(&format!("{}/{id}", base_url.trim_end_matches('/'))).ok()?;
+    (joined.origin() == base.origin()).then(|| joined.to_string())
 }
 
 impl SkillHubClient {
@@ -66,11 +185,7 @@ impl SkillHubClient {
             return Err("SkillHub URL must be an HTTP(S) deployment root without credentials, query or fragment".into());
         }
         base.set_path(&format!("{}/", base.path().trim_end_matches('/')));
-        let client = crate::reqwest_client_builder()
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| "Failed to initialize SkillHub client")?;
+        let client = market_client(&base, token, Duration::from_secs(60))?;
         Ok(Self {
             base,
             client,
@@ -143,10 +258,8 @@ impl SkillHubClient {
                 ],
             )
             .await?;
-        let payload: SearchResponse = response
-            .json()
-            .await
-            .map_err(|_| "Invalid SkillHub search response")?;
+        let mut payload: SearchResponse = search_payload(response).await?;
+        payload.results.truncate(limit as usize);
         for item in &payload.results {
             validate_slug(&item.slug)?;
         }
@@ -190,7 +303,7 @@ impl SkillHubClient {
     }
 }
 
-fn portable_path_component(name: &str) -> bool {
+pub fn portable_path_component(name: &str) -> bool {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -204,19 +317,36 @@ fn portable_path_component(name: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(' ')
         .to_ascii_uppercase();
-    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        && !(stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| {
+            matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
 }
 
-fn validate_slug(slug: &str) -> Result<(), String> {
+pub fn repository_coordinate(coordinate: &str) -> Result<(&str, &str), String> {
+    let invalid = "Expected an owner/repository@skill coordinate";
+    let (repo, skill) = coordinate.split_once('@').ok_or(invalid)?;
+    let (owner, repository) = repo.split_once('/').ok_or(invalid)?;
+    for part in [owner, repository, skill] {
+        if !portable_path_component(part)
+            || !part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return Err(invalid.into());
+        }
+    }
+    Ok((repo, skill))
+}
+
+pub fn validate_slug(slug: &str) -> Result<(), String> {
     if !portable_path_component(slug)
-        || slug == "."
-        || slug == ".."
-        || slug.contains(['/', '\\', ':', '#', '?', '@'])
-        || slug.chars().any(char::is_control)
+        || slug.starts_with('.')
+        || slug.contains(['/', '\\', ':', '#', '?', '@', '%'])
+        || slug.split_once("--").is_some_and(|(namespace, name)| {
+            !portable_path_component(namespace) || !portable_path_component(name) || name.starts_with('.')
+        })
     {
         return Err("Invalid SkillHub skill coordinate".into());
     }
@@ -257,7 +387,10 @@ pub fn unpack_package(bytes: &[u8]) -> Result<SkillPackage, String> {
         if entry.is_dir() {
             continue;
         }
-        if name.eq_ignore_ascii_case(ORIGIN_FILE) {
+        let top = name.split('/').next().unwrap_or_default();
+        if [ORIGIN_FILE, ".flint-skill-install.json", ".flint-import.json", ".openbitfun-import.json"]
+            .iter().any(|reserved| top.eq_ignore_ascii_case(reserved))
+        {
             return Err("SkillHub package contains reserved installation metadata".into());
         }
         total = total
@@ -266,13 +399,14 @@ pub fn unpack_package(bytes: &[u8]) -> Result<SkillPackage, String> {
         if total > MAX_EXTRACTED_BYTES {
             return Err("SkillHub extracted package exceeds 50 MiB".into());
         }
+        let declared = entry.size();
         let mut content = Vec::new();
         entry
             .by_ref()
-            .take(MAX_EXTRACTED_BYTES + 1)
+            .take(declared + 1)
             .read_to_end(&mut content)
             .map_err(|_| "Failed to read SkillHub ZIP entry")?;
-        if content.len() as u64 > entry.size() {
+        if content.len() as u64 != declared {
             return Err("Invalid SkillHub ZIP entry size".into());
         }
         if !seen_paths.insert(name.to_lowercase()) {
@@ -299,6 +433,29 @@ pub fn unpack_package(bytes: &[u8]) -> Result<SkillPackage, String> {
     Ok(SkillPackage { files })
 }
 
+/// A project must not redirect its managed directory or skills child through
+/// a symlink or Windows junction. The workspace itself may be a platform alias.
+fn check_install_root(root: &Path) -> Result<(), String> {
+    for path in root.ancestors().take(2) {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("Cannot inspect Skills directory".into()),
+        };
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let linked = meta.is_symlink();
+        if linked || !meta.is_dir() {
+            return Err("Unsafe Skills directory".into());
+        }
+    }
+    Ok(())
+}
+
 /// Stage outside the scanned Skills root. Never replace an existing installation.
 pub fn install_package(
     root: &Path,
@@ -307,6 +464,7 @@ pub fn install_package(
     origin: &str,
 ) -> Result<(), String> {
     validate_slug(slug)?;
+    check_install_root(root)?;
     std::fs::create_dir_all(root).map_err(|e| format!("Failed to create Skills directory: {e}"))?;
     let target = root.join(slug);
     if target.symlink_metadata().is_ok() {
@@ -316,26 +474,8 @@ pub fn install_package(
         .prefix(".skillhub-")
         .tempdir_in(root.parent().ok_or("Skills directory must have a parent")?)
         .map_err(|e| format!("Failed to stage Skill: {e}"))?;
-    for (name, file) in &files.files {
-        let path = stage.path().join(name);
-        std::fs::create_dir_all(path.parent().ok_or("Invalid Skill path")?)
-            .map_err(|e| format!("Failed to stage Skill: {e}"))?;
-        std::fs::write(&path, &file.bytes).map_err(|e| format!("Failed to stage Skill: {e}"))?;
-    }
-    #[cfg(unix)]
-    for (name, file) in &files.files {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(mode) = file.unix_mode {
-            std::fs::set_permissions(
-                stage.path().join(name),
-                std::fs::Permissions::from_mode((mode & 0o777) | 0o400),
-            )
-            .map_err(|e| format!("Failed to set Skill file permissions: {e}"))?;
-        }
-    }
-    let marker = serde_json::json!({ "version": 1, "installationSource": origin });
-    std::fs::write(stage.path().join(ORIGIN_FILE), marker.to_string())
-        .map_err(|e| format!("Failed to write Skill origin: {e}"))?;
+    files.write_to_stage(stage.path(), origin)?;
+    check_install_root(root)?;
     std::fs::rename(stage.path(), &target).map_err(|e| format!("Failed to install Skill: {e}"))?;
     Ok(())
 }
@@ -506,18 +646,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redirect_to_another_origin_does_not_forward_the_api_token() {
+    async fn redirect_to_another_origin_makes_no_second_request() {
         let bytes = package(&[("SKILL.md", b"skill")]);
         let (artifact_url, requests) = server(vec![(200, vec![], bytes)]).await;
         let (url, _) = server(vec![(302, vec![("Location", artifact_url)], vec![])]).await;
-        SkillHubClient::new(&url, "test-token")
+        let error = SkillHubClient::new(&url, "test-token")
             .unwrap()
             .download("review")
             .await
-            .unwrap();
-        assert!(!requests.lock().unwrap()[0]
-            .to_lowercase()
-            .contains("authorization:"));
+            .unwrap_err();
+        assert!(error.contains("302"));
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_stays_in_deployment_and_rejects_oversized_responses() {
+        let (url, requests) = server(vec![
+            (302, vec![("Location", "/other/api".into())], vec![]),
+            (200, vec![], br#"{"results":[]}"#.to_vec()),
+        ]).await;
+        let client = SkillHubClient::new(&url, "test-token").unwrap();
+        let error = client.search("private-query", 1).await.unwrap_err();
+        assert!(error.contains("302"));
+        assert!(!error.contains("private-query"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let (url, requests) = server(vec![
+            (302, vec![("Location", "/hub/a%2f..%2fother".into())], vec![]),
+            (200, vec![], br#"{"results":[]}"#.to_vec()),
+        ]).await;
+        let client = SkillHubClient::new(&url, "test-token").unwrap();
+        assert!(client.search("private-query", 1).await.unwrap_err().contains("302"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let (url, _) = server(vec![(200, vec![], vec![b' '; MAX_SEARCH_BYTES + 1])]).await;
+        let client = SkillHubClient::new(&url, "").unwrap();
+        assert!(client.search("", 1).await.unwrap_err().contains("2 MiB"));
+    }
+
+    #[test]
+    fn rejects_plaintext_credentials_and_embedded_path_syntax() {
+        assert!(SkillHubClient::new("http://market.example", "test-token").is_err());
+        for slug in ["team--..", "team--.", "team--", "--review", "team--%2f", ".hidden"] {
+            assert!(validate_slug(slug).is_err());
+        }
+        for id in ["%2e%2e/other", "//elsewhere", "team/%2freview", "team/a?b"] {
+            assert!(skill_page_url("https://market.example/hub", id).is_none());
+        }
+        for name in [".FLINT-SKILL-INSTALL.JSON", ".openbitfun-import.json", "COM¹.txt", "nul .txt"] {
+            let bytes = package(&[("SKILL.md", b"skill"), (name, b"invalid")]);
+            assert!(unpack_package(&bytes).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installation_refuses_symlinked_skills_and_managed_directories() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let files = unpack_package(&package(&[("SKILL.md", b"skill")])).unwrap();
+        for link_parent in [true, false] {
+            let workspace = tempfile::tempdir().unwrap();
+            let managed = workspace.path().join(".flint");
+            let root = managed.join("skills");
+            if link_parent {
+                symlink(outside.path(), &managed).unwrap();
+            } else {
+                std::fs::create_dir(&managed).unwrap();
+                symlink(outside.path(), &root).unwrap();
+            }
+            assert!(install_package(&root, "review", &files, "skillhub:https://corp#review").is_err());
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
     }
 
     #[test]

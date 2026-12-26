@@ -7,10 +7,12 @@ import { SparksScene } from './SparksScene';
 import { McpTools } from './McpTools';
 import { PackageImport } from './PackageImport';
 import { SkillMarketPanel } from './SkillMarketPanel';
+import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
+import { marketCopy } from './skillMarketCopy';
 import { openSparkWindow } from './sparkWindows';
 import { useSparkPip } from './useSparkPip';
 import { inspectPackage } from './sparkPackages';
-import { canRemove, installSkill, readInventory, removeSkill, type SkillReceipt } from './skillMarket';
+import { canRemove, installSkill, readInventory, removeSkill, safeMarketUrl, searchMarket, type SkillReceipt } from './skillMarket';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const file = '/fixtures/clock.spark';
@@ -133,11 +135,12 @@ describe('Spark permissions and native navigation', () => {
 describe('marketplace receipts and per-server MCP discovery', () => {
   it('uses qualified source + scope rather than a matching display name, and reports indeterminate installation on timeout', async () => {
     const invoke = vi.spyOn(daemonSdk.rpc,'invoke');
-    invoke.mockResolvedValueOnce({skills:[item],sourceErrors:['Mirror unavailable']});
+    invoke.mockResolvedValueOnce({skills:[item],sources:[{id:'mirror',name:'Mirror'}],sourceErrors:['Mirror: private-host-error']});
     await render(<SkillMarketPanel scope={{ workspaceId:'ws' }} inventory={{safeRemoval:true,
       skills:[{...record,installationId:'skillhub:https://other.test#clock'}]}} onChanged={async () => {}} />);
-    await click('搜索市场');
-    expect(el.textContent).toContain('Mirror unavailable');
+    expect(invoke.mock.calls[0]?.slice(0,2)).toEqual(['list_skill_market',{request:{query:'',limit:36,includeDiagnostics:true}}]);
+    expect(el.textContent).toContain('Mirror: 来源暂时不可用');
+    expect(el.textContent).not.toContain('private-host-error');
     let reject!: (e: Error) => void;
     invoke.mockImplementationOnce(() => new Promise((_,no) => {reject=no;}));
     await click('安装');
@@ -150,6 +153,141 @@ describe('marketplace receipts and per-server MCP discovery', () => {
     expect(el.textContent).not.toContain('已安装');
     await render(<SkillMarketPanel scope={{workspaceId:'ws'}} inventory={{skills:[record],safeRemoval:true}} onChanged={async () => {}} />);
     expect(el.textContent).toContain('已安装');
+  });
+  it('auto-loads recommendations, filters multiple sources via pills, refreshes, and renders safe detail links', async () => {
+    const kejikeItem = {
+      installId: 'skillhub:https://skill.kejike.top#kejike--image',
+      name: 'Kejike 生图',
+      description: '高质量中英文生图技能',
+      source: 'https://skill.kejike.top',
+      marketName: 'Kejike Skill 库',
+      sourceId: 'kejike-skill',
+      url: 'https://skill.kejike.top/space/kejike/image',
+    };
+    const skillsShItem = {
+      installId: marketId,
+      name: 'Clock',
+      description: 'Time helper',
+      source: 'org/repo',
+      marketName: 'skills.sh',
+      sourceId: 'skills-sh',
+      url: 'javascript:alert(1)',
+    };
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke')
+      .mockResolvedValueOnce({ skills: [kejikeItem, skillsShItem], sourceErrors: [] })
+      .mockResolvedValueOnce({ skills: [kejikeItem], sourceErrors: [] });
+    await render(<SkillMarketPanel scope={{ workspaceId: 'ws' }} inventory={{ safeRemoval: true, skills: [] }} onChanged={async () => {}} />);
+    expect(el.textContent).toContain('Kejike 生图');
+    expect(el.textContent).toContain('Clock');
+    // Raw installId is tucked into title rather than cluttering card text
+    expect(el.textContent).not.toContain(kejikeItem.installId);
+    expect(el.querySelector(`[title="${kejikeItem.installId}"]`)).not.toBeNull();
+    // Safe external detail link renders for https:// URL and is omitted for javascript: URL
+    const detailLink = el.querySelector<HTMLAnchorElement>('a[aria-label="查看 Kejike 生图 详情"]');
+    expect(detailLink?.getAttribute('href')).toBe('https://skill.kejike.top/space/kejike/image');
+    expect(detailLink?.getAttribute('rel')).toContain('noopener');
+    expect(el.querySelector('a[aria-label="查看 Clock 详情"]')).toBeNull();
+    expect(safeMarketUrl('javascript:alert(1)')).toBeNull();
+    expect(safeMarketUrl('https://skill.kejike.top/space/global/demo')).toBe('https://skill.kejike.top/space/global/demo');
+    // Source filter pills switch cleanly between all and single source
+    await click('Kejike Skill 库');
+    expect(el.textContent).toContain('Kejike 生图');
+    expect(el.textContent).not.toContain('Clock');
+    await click('全部');
+    expect(el.textContent).toContain('Clock');
+    // Refresh re-fetches the marketplace
+    await click('刷新');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(el.textContent).toContain('Kejike 生图');
+    expect(el.textContent).not.toContain('Clock');
+  });
+  it('keeps the source scoped on empty results and never replays a private query when switching back', async () => {
+    const sources = [{ id: 'private', name: 'Private' }, { id: 'public', name: 'Public' }];
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke')
+      .mockResolvedValueOnce({ sources, skills: [{...item, sourceId: 'public'}], sourceErrors: [] })
+      .mockResolvedValueOnce({ sources, skills: [], sourceErrors: [] })
+      .mockResolvedValueOnce({ sources, skills: [], sourceErrors: ['Private: private-query'] })
+      .mockResolvedValueOnce({ sources, skills: [], sourceErrors: [] });
+    await render(<SkillMarketPanel scope={{}} inventory={null} onChanged={async () => {}} />);
+    await click('Private');
+    const input = el.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'private-query');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('搜索市场');
+    await click('刷新');
+    for (const call of invoke.mock.calls.slice(1, 3)) {
+      expect(call.slice(0, 2)).toEqual(['search_skill_market', {request: {
+        sourceId: 'private', query: 'private-query', limit: 36, includeDiagnostics: true,
+      }}]);
+    }
+    expect(el.textContent).not.toContain('private-query');
+    expect(el.textContent).not.toContain('没有匹配');
+    await click('全部');
+    expect(invoke.mock.lastCall?.slice(0, 2)).toEqual(['list_skill_market', {request: {
+      query: '', limit: 36, includeDiagnostics: true,
+    }}]);
+    expect(input.value).toBe('');
+  });
+  it('rejects credentialed, off-origin and out-of-root links and malformed result fields', async () => {
+    const id = 'skillhub:https://hub.example/root#team--review';
+    for (const url of ['https://user:pass@hub.example/root/a', 'https://other.example/root/a',
+      'https://hub.example/root/../a', 'https://hub.example/root2/a', 'https://hub.example/root/a?token=x']) {
+      expect(safeMarketUrl(url, id)).toBeNull();
+    }
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({ skills: [{ ...item, marketName: {} }], sourceErrors: [] });
+    await expect(searchMarket('test', { sourceId: ' ' })).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(searchMarket('test')).rejects.toThrow(/无效/);
+  });
+  it('keeps complete locale keys and accessible labels with skill names', () => {
+    for (const copy of Object.values(marketCopy)) {
+      expect(Object.keys(copy).sort()).toEqual(Object.keys(marketCopy['en-US']).sort());
+      for (const entry of Object.values(copy)) {
+        if (typeof entry === 'function') expect(entry('Clock')).toContain('Clock');
+        else expect(entry.trim()).not.toBe('');
+      }
+    }
+  });
+  it('does not confuse a real source named all with the all-sources control', async () => {
+    const sources = [{ id: 'all', name: 'Private' }];
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({ sources, skills: [], sourceErrors: [] });
+    await render(<SkillMarketPanel scope={{}} inventory={null} onChanged={async () => {}} />);
+    await click('Private');
+    await click('刷新');
+    expect(invoke.mock.lastCall?.[1]).toEqual({ request: { query: '', limit: 36, includeDiagnostics: true, sourceId: 'all' } });
+    await click('全部');
+    expect(invoke.mock.lastCall?.[1]).toEqual({ request: { query: '', limit: 36, includeDiagnostics: true } });
+  });
+  it('localizes loading failures in all three locales without leaking raw errors or refetching', async () => {
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockRejectedValue(new Error('sensitive-host-error'));
+    const previous = useSettingsConfigStore.getState().locale;
+    try {
+      await render(<SkillMarketPanel scope={{}} inventory={null} onChanged={async () => {}} />);
+      expect(el.textContent).toContain('市场暂时不可用');
+      await act(async () => useSettingsConfigStore.setState({ locale: 'en-US' }));
+      expect(el.textContent).toContain('Marketplace unavailable');
+      await act(async () => useSettingsConfigStore.setState({ locale: 'zh-TW' }));
+      expect(el.textContent).toContain('市集暫時無法使用');
+      expect(el.textContent).not.toContain('sensitive-host-error');
+      expect(invoke).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => useSettingsConfigStore.setState({ locale: previous }));
+    }
+  });
+  it('forwards optional sourceId to list_skill_market and search_skill_market when provided', async () => {
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({ skills: [], sourceErrors: [] });
+    await searchMarket('', { sourceId: 'kejike-skill' });
+    expect(invoke.mock.calls[0]?.slice(0, 2)).toEqual([
+      'list_skill_market',
+      { request: { query: '', limit: 36, includeDiagnostics: true, sourceId: 'kejike-skill' } },
+    ]);
+    await searchMarket('生图', { sourceId: 'kejike-skill' });
+    expect(invoke.mock.calls[1]?.slice(0, 2)).toEqual([
+      'search_skill_market',
+      { request: { query: '生图', limit: 36, includeDiagnostics: true, sourceId: 'kejike-skill' } },
+    ]);
   });
   it('requires a provider-qualified package, sends the exact project scope and checks the installation receipt', async () => {
     const invoke = vi.spyOn(daemonSdk.rpc,'invoke').mockResolvedValue({package:marketId,level:'project',installedSkills:['clock']});

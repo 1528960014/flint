@@ -7,6 +7,16 @@ const requireFromWebUi = createRequire(
 );
 const { JSDOM, VirtualConsole } = requireFromWebUi('jsdom');
 
+// Mount, storage hydration and the host handshake run on separate event-loop turns.
+// Wait for the observable result, not for a particular runner's render speed.
+async function waitForStudio(ready, milestone) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    assert.ok(performance.now() < deadline, `Studio did not reach ${milestone}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function installDomGlobals(dom) {
   const prev = new Map();
   const assign = (key, value) => {
@@ -134,8 +144,7 @@ test('PPT Live v2 bundle mounts #root without React #185 loop and recovers stale
   const restore = installDomGlobals(dom);
   try {
     const mod = await import(`../dist/ui.bundle.js?mount_test=${Date.now()}`);
-    // Wait for React mount + hydrate() + ensureDeckAgentSession() retry cycle.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await waitForStudio(() => focusedSessions.length > 0, 'legacy session focus');
 
     assert.deepEqual(pageErrors, [], `unexpected JSDOM page errors: ${pageErrors.join('\n')}`);
     assert.equal(
@@ -174,7 +183,7 @@ test('PPT Live v2 bundle mounts #root without React #185 loop and recovers stale
 
     // Verify mutating deck (adding a slide) updates ordered slides cleanly and renders StageCanvas.
     useDeckStore.getState().addSlide('cover-hero');
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForStudio(() => root.querySelector('.ir-slide-stage'), 'added slide render');
     const snapC = selectOrderedSlides(useDeckStore.getState());
     const snapD = selectOrderedSlides(useDeckStore.getState());
     assert.equal(snapC.length, 1);
@@ -204,6 +213,7 @@ test('PPT Live v2 handles host sourceEvent dialog-turn-* protocol, early events 
   let readdirCalls = 0;
   let runBehavior = 'early-complete-with-outline';
   let callCount = 0;
+  let focusedSession;
 
   dom.window.app = {
     appId: 'builtin-ppt-live',
@@ -339,7 +349,7 @@ test('PPT Live v2 handles host sourceEvent dialog-turn-* protocol, early events 
     },
     chat: {
       claimComposer: () => {},
-      focusSession: async () => {},
+      focusSession: async (id) => { focusedSession = id; },
       clearSession: async () => {},
       onUserMessage: () => {},
     },
@@ -349,7 +359,7 @@ test('PPT Live v2 handles host sourceEvent dialog-turn-* protocol, early events 
   const restore = installDomGlobals(dom);
   try {
     const mod = await import(`../dist/ui.bundle.js?proto_test=${Date.now()}`);
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await waitForStudio(() => focusedSession === sessionId, 'initial session focus');
     const { runCoworkDeckGeneration, useDeckStore, normalizeBackendEvent } = mod.pptLiveHostContract;
 
     // 0. Pure normalization checks for host sourceEvent payloads
