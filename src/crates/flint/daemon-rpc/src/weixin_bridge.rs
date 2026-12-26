@@ -34,7 +34,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{unwrap_request, FlintStorageRoots};
-use crate::sessions::{SessionScope, SessionStore};
+use crate::sessions::{
+    is_weixin_excluded_session_id, SessionKind, SessionMetadata, SessionScope, SessionStatus,
+    SessionStore,
+};
 use crate::workspace::{WorkspaceInfoDto, WorkspaceStore};
 use crate::{DaemonEventBus, DaemonRouter};
 
@@ -84,6 +87,8 @@ pub struct WeixinPersistedState {
     pub active_session_workspace_id: Option<String>,
     #[serde(default = "default_proactive_push_enabled")]
     pub proactive_push_enabled: bool,
+    #[serde(default)]
+    pub auto_follow_new_session: bool,
     pub quota: WeixinPushQuotaLedger,
     pub pending_outbound: Vec<QueuedOutboundNotice>,
     pub sync_buf: String,
@@ -101,6 +106,7 @@ impl Default for WeixinPersistedState {
             active_session_id: None,
             active_session_workspace_id: None,
             proactive_push_enabled: true,
+            auto_follow_new_session: false,
             quota: WeixinPushQuotaLedger::new_unprimed(),
             pending_outbound: Vec::new(),
             sync_buf: String::new(),
@@ -148,7 +154,9 @@ pub struct WeixinStatusResponse {
     pub active_assistant_id: Option<String>,
     pub active_assistant_name: Option<String>,
     pub active_session_id: Option<String>,
+    pub active_session_title: Option<String>,
     pub proactive_push_enabled: bool,
+    pub auto_follow_new_session: bool,
     pub quota_remaining: u32,
     pub quota_max: u32,
     pub quota_exhausted: bool,
@@ -643,6 +651,292 @@ fn assistant_pin_id(ws: &WorkspaceInfoDto) -> String {
         .unwrap_or_else(|| ws.id.clone())
 }
 
+fn normalize_comparable_path(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let stripped = trimmed.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        stripped.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.to_string()
+    }
+}
+
+fn workspace_matches_target(
+    target: &WorkspaceInfoDto,
+    workspace_id: Option<&str>,
+    workspace_path: Option<&str>,
+) -> bool {
+    if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if target.id == ws_id || target.assistant_id.as_deref() == Some(ws_id) {
+            return true;
+        }
+    }
+    if let Some(ws_path) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_norm = normalize_comparable_path(&target.root_path);
+        if !target_norm.is_empty() && target_norm == normalize_comparable_path(ws_path) {
+            return true;
+        }
+    }
+    false
+}
+
+fn session_has_explicit_workspace(meta: &SessionMetadata) -> bool {
+    [
+        meta.workspace_id.as_deref(),
+        meta.project_workspace_id.as_deref(),
+        meta.workspace_path.as_deref(),
+        meta.project_workspace_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| !v.trim().is_empty())
+}
+
+fn infer_assistant_id_from_metadata(meta: &SessionMetadata) -> Option<String> {
+    for source in [meta.custom_metadata.as_ref(), Some(&Value::Object(meta.extra.clone()))]
+        .into_iter()
+        .flatten()
+    {
+        for key in ["assistantId", "assistant_id"] {
+            if let Some(id) = source
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(id.to_string());
+            }
+        }
+    }
+
+    for ws_id in [
+        meta.workspace_id.as_deref(),
+        meta.project_workspace_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    {
+        if ws_id.starts_with("assistant-") {
+            return Some(ws_id.to_string());
+        }
+    }
+
+    for ws_path in [
+        meta.workspace_path.as_deref(),
+        meta.project_workspace_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let normalized = ws_path.trim().replace('\\', "/");
+        if let Some((_, rest)) = normalized.split_once("/personal_assistant/") {
+            let segment = rest.split('/').next().unwrap_or("").trim();
+            if !segment.is_empty() {
+                let id = segment
+                    .strip_prefix("workspace-")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(segment);
+                return Some(id.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn infer_acp_client_from_metadata(meta: &SessionMetadata) -> Option<String> {
+    for agent_type in [
+        Some(meta.agent_type.as_str()),
+        meta.last_user_dialog_agent_type.as_deref(),
+        meta.last_submitted_agent_type.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(client_id) = agent_type
+            .trim()
+            .strip_prefix("acp:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(client_id.to_string());
+        }
+    }
+    for source in [meta.custom_metadata.as_ref(), Some(&Value::Object(meta.extra.clone()))]
+        .into_iter()
+        .flatten()
+    {
+        for key in ["acpClientId", "acp_client_id", "clientId"] {
+            if let Some(client_id) = source
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(client_id.to_string());
+            }
+        }
+        for key in ["harnessType", "harness_type", "harness"] {
+            if let Some(raw) = source
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.eq_ignore_ascii_case("builtin")
+                        && !s.eq_ignore_ascii_case("flint")
+                })
+            {
+                let normalized = raw
+                    .strip_prefix("acp:")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw);
+                if !normalized.eq_ignore_ascii_case("acp") {
+                    return Some(normalized.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_bound_session_workspace_with_fallback(
+    meta: &SessionMetadata,
+    resolved_ws: Option<WorkspaceInfoDto>,
+    default_assistant_ws: Option<WorkspaceInfoDto>,
+) -> Option<WorkspaceInfoDto> {
+    if resolved_ws.is_some() {
+        resolved_ws
+    } else if session_has_explicit_workspace(meta) {
+        let inferred_aid = infer_assistant_id_from_metadata(meta);
+        default_assistant_ws.filter(|ws| {
+            workspace_matches_target(
+                ws,
+                meta.workspace_id.as_deref().or(meta.project_workspace_id.as_deref()),
+                meta.workspace_path.as_deref().or(meta.project_workspace_path.as_deref()),
+            ) || inferred_aid.as_deref().is_some_and(|aid| {
+                ws.workspace_kind == "assistant"
+                    && (ws.assistant_id.as_deref() == Some(aid) || ws.id == aid)
+            })
+        })
+    } else {
+        default_assistant_ws
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WeixinTurnDispatchPlan {
+    command: &'static str,
+    request: Value,
+}
+
+fn build_chat_turn_dispatch_plan(
+    session_id: &str,
+    turn_id: &str,
+    prompt: &str,
+    image_contexts: Vec<Value>,
+    session_meta: Option<&SessionMetadata>,
+    session_ws: Option<&WorkspaceInfoDto>,
+) -> WeixinTurnDispatchPlan {
+    let inferred_assistant_id = session_meta.and_then(infer_assistant_id_from_metadata);
+    let is_assistant_ws = session_ws
+        .map(|ws| ws.workspace_kind == "assistant")
+        .unwrap_or_else(|| inferred_assistant_id.is_some());
+    let assistant_id = if is_assistant_ws {
+        session_ws
+            .and_then(|ws| ws.assistant_id.clone().or_else(|| Some(ws.id.clone())))
+            .or(inferred_assistant_id)
+    } else {
+        None
+    };
+
+    let meta_acp_client = session_meta.and_then(infer_acp_client_from_metadata);
+    let ws_acp_client = resolve_acp_client_id(session_ws);
+    let is_acp = session_id.starts_with("acp:")
+        || meta_acp_client.is_some()
+        || ws_acp_client.is_some();
+
+    let effective_workspace_id = session_ws
+        .map(|ws| ws.id.clone())
+        .or_else(|| {
+            session_meta.and_then(|m| {
+                m.workspace_id
+                    .clone()
+                    .or_else(|| m.project_workspace_id.clone())
+            })
+        });
+    let effective_workspace_path = session_ws
+        .map(|ws| ws.root_path.clone())
+        .or_else(|| {
+            session_meta.and_then(|m| {
+                m.workspace_path
+                    .clone()
+                    .or_else(|| m.project_workspace_path.clone())
+            })
+        });
+
+    if is_acp {
+        let client_id = meta_acp_client
+            .or(ws_acp_client)
+            .or_else(|| {
+                crate::chat_ai::infer_acp_client_id_from_session_id(session_id)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "antigravity".to_string());
+        let mut acp_req = json!({
+            "clientId": client_id,
+            "sessionId": session_id,
+            "turnId": turn_id,
+            "userInput": prompt,
+        });
+        if let Some(aid) = assistant_id {
+            acp_req["assistantId"] = Value::String(aid);
+        }
+        if !image_contexts.is_empty() {
+            acp_req["imageContexts"] = Value::Array(image_contexts);
+        }
+        if let Some(ws_id) = effective_workspace_id {
+            acp_req["workspaceId"] = Value::String(ws_id);
+        }
+        if let Some(ws_path) = effective_workspace_path {
+            acp_req["workspacePath"] = Value::String(ws_path);
+        }
+        WeixinTurnDispatchPlan {
+            command: "start_acp_dialog_turn",
+            request: acp_req,
+        }
+    } else {
+        let mut turn_req = json!({
+            "sessionId": session_id,
+            "turnId": turn_id,
+            "userInput": prompt,
+            "isAssistantWorkspace": is_assistant_ws,
+        });
+        if let Some(aid) = assistant_id {
+            turn_req["assistantId"] = Value::String(aid);
+        }
+        if !image_contexts.is_empty() {
+            turn_req["imageContexts"] = Value::Array(image_contexts);
+        }
+        if let Some(ws_id) = effective_workspace_id {
+            turn_req["workspaceId"] = Value::String(ws_id);
+        }
+        if let Some(ws_path) = effective_workspace_path {
+            turn_req["workspacePath"] = Value::String(ws_path);
+        }
+        WeixinTurnDispatchPlan {
+            command: "start_dialog_turn",
+            request: turn_req,
+        }
+    }
+}
+
 fn find_matching_assistant<'a>(
     assistants: &'a [WorkspaceInfoDto],
     selector: &str,
@@ -770,6 +1064,25 @@ impl DaemonWeixinBridge {
         &self.state_path
     }
 
+    #[cfg(test)]
+    pub(crate) async fn seed_enabled_for_test(
+        &self,
+        default_assistant_id: Option<String>,
+        auto_follow_new_session: bool,
+    ) {
+        let mut guard = self.state.write().await;
+        guard.enabled = true;
+        guard.credentials = Some(WeixinConfig {
+            ilink_token: "tok-test".to_string(),
+            base_url: "http://127.0.0.1:9".to_string(),
+            bot_account_id: "bot-test".to_string(),
+        });
+        guard.default_assistant_id = default_assistant_id.clone();
+        guard.active_assistant_id = default_assistant_id;
+        guard.auto_follow_new_session = auto_follow_new_session;
+        self.persist_state(&guard).await.unwrap();
+    }
+
     async fn persist_state(&self, state: &WeixinPersistedState) -> Result<(), String> {
         write_persisted_state_atomic(&self.state_path, state)
     }
@@ -815,16 +1128,63 @@ impl DaemonWeixinBridge {
             }
         };
 
+        let (active_session_meta, confirmed_invalid_sid) = match state.active_session_id.as_deref() {
+            Some(sid) if !sid.trim().is_empty() => match self
+                .session_store
+                .find_session_metadata_by_id(sid)
+                .await
+            {
+                Ok(Some(meta)) if meta.is_weixin_bindable() => (Some(meta), None),
+                Ok(None) | Ok(Some(_)) => (None, Some(sid.to_string())),
+                Err(_) => (None, None),
+            },
+            _ => (None, None),
+        };
+        if let Some(stale_sid) = confirmed_invalid_sid {
+            let mut guard = self.state.write().await;
+            if guard.active_session_id.as_deref() == Some(stale_sid.as_str()) {
+                guard.active_session_id = None;
+                guard.active_session_workspace_id = None;
+                let _ = self.persist_state(&guard).await;
+            }
+        }
+        let active_session_id = active_session_meta
+            .as_ref()
+            .map(|meta| meta.session_id.clone());
+        let active_session_title = active_session_meta.as_ref().and_then(|meta| {
+            let trimmed = meta.session_name.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        let bound_to_non_assistant_session = match active_session_meta.as_ref() {
+            Some(meta) => match self.resolve_workspace_for_session(meta).await {
+                Some(ws) => ws.workspace_kind != "assistant",
+                None => {
+                    session_has_explicit_workspace(meta)
+                        && infer_assistant_id_from_metadata(meta).is_none()
+                }
+            },
+            None => false,
+        };
+
         let assistants = self.workspace_store.get_assistant_workspaces().await;
-        let effective_assistant_id = state
-            .active_assistant_id
-            .clone()
-            .or_else(|| state.default_assistant_id.clone());
-        let active_assistant_name = effective_assistant_id
-            .as_deref()
-            .and_then(|id| find_matching_assistant(&assistants, id))
-            .or_else(|| assistants.first())
-            .map(|ws| ws.name.clone());
+        let (effective_assistant_id, active_assistant_name) = if bound_to_non_assistant_session {
+            (None, None)
+        } else {
+            let eff_id = state
+                .active_assistant_id
+                .clone()
+                .or_else(|| state.default_assistant_id.clone());
+            let eff_name = eff_id
+                .as_deref()
+                .and_then(|id| find_matching_assistant(&assistants, id))
+                .or_else(|| assistants.first())
+                .map(|ws| ws.name.clone());
+            (eff_id, eff_name)
+        };
 
         let has_credentials = state.credentials.is_some();
         WeixinStatusResponse {
@@ -838,8 +1198,10 @@ impl DaemonWeixinBridge {
             default_assistant_id: state.default_assistant_id.clone(),
             active_assistant_id: effective_assistant_id,
             active_assistant_name,
-            active_session_id: state.active_session_id.clone(),
+            active_session_id,
+            active_session_title,
             proactive_push_enabled: state.proactive_push_enabled,
+            auto_follow_new_session: state.auto_follow_new_session,
             quota_remaining: state.quota.remaining(),
             quota_max: state.quota.max_quota.max(WEIXIN_PROACTIVE_QUOTA_MAX),
             quota_exhausted: state.quota.is_exhausted(),
@@ -1030,6 +1392,7 @@ impl DaemonWeixinBridge {
         &self,
         default_assistant_id: Option<Option<String>>,
         proactive_push_enabled: Option<bool>,
+        auto_follow_new_session: Option<bool>,
     ) -> Result<WeixinStatusResponse, String> {
         {
             let mut guard = self.state.write().await;
@@ -1047,10 +1410,228 @@ impl DaemonWeixinBridge {
             if let Some(push_enabled) = proactive_push_enabled {
                 guard.proactive_push_enabled = push_enabled;
             }
+            if let Some(auto_follow) = auto_follow_new_session {
+                guard.auto_follow_new_session = auto_follow;
+            }
             self.persist_state(&guard).await?;
         }
         self.emit_status_changed().await;
         Ok(self.status().await)
+    }
+
+    async fn resolve_workspace_for_session(&self, meta: &SessionMetadata) -> Option<WorkspaceInfoDto> {
+        for ws_id in [
+            meta.workspace_id.as_deref(),
+            meta.project_workspace_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(ws) = self.workspace_store.find_workspace_any(ws_id).await {
+                return Some(ws);
+            }
+        }
+        for ws_path in [
+            meta.workspace_path.as_deref(),
+            meta.project_workspace_path.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(ws) = self.workspace_store.find_workspace_by_path(ws_path).await {
+                return Some(ws);
+            }
+        }
+        if let Some(inferred_aid) = infer_assistant_id_from_metadata(meta) {
+            let assistants = self.workspace_store.get_assistant_workspaces().await;
+            if let Some(ws) = find_matching_assistant(&assistants, &inferred_aid) {
+                return Some(ws.clone());
+            }
+        }
+        None
+    }
+
+    pub async fn bind_session(&self, session_id: &str) -> Result<WeixinStatusResponse, String> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Err("会话 ID 不能为空".to_string());
+        }
+        {
+            let guard = self.state.read().await;
+            if guard.credentials.is_none() {
+                return Err("微信尚未扫码连接，请先在「设置 → 远程设备」完成微信扫码连接".to_string());
+            }
+        }
+
+        let meta = self
+            .session_store
+            .find_session_metadata_by_id(trimmed)
+            .await?
+            .ok_or_else(|| "目标对话不存在或已被删除".to_string())?;
+        if meta.status == SessionStatus::Archived {
+            return Err("已归档的对话无法绑定到微信，请先取消归档".to_string());
+        }
+        if !meta.is_weixin_bindable() {
+            return Err("后台或子代理会话无法绑定到微信，请选择普通对话".to_string());
+        }
+
+        let session_ws = self.resolve_workspace_for_session(&meta).await;
+        let synced_assistant_id = session_ws
+            .as_ref()
+            .filter(|ws| ws.workspace_kind == "assistant")
+            .map(assistant_pin_id);
+        let synced_ws_id = session_ws
+            .as_ref()
+            .map(|ws| ws.id.clone())
+            .or_else(|| meta.workspace_id.clone());
+
+        {
+            let mut guard = self.state.write().await;
+            guard.active_session_id = Some(meta.session_id.clone());
+            guard.active_session_workspace_id = synced_ws_id;
+            guard.active_assistant_id = synced_assistant_id;
+            self.persist_state(&guard).await?;
+        }
+        self.emit_status_changed().await;
+        Ok(self.status().await)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn on_desktop_session_created(
+        &self,
+        session_id: &str,
+        workspace_id: Option<&str>,
+        workspace_path: Option<&str>,
+        source: Option<&str>,
+        session_kind: SessionKind,
+        has_relationship: bool,
+        is_hidden: bool,
+    ) {
+        let sid = session_id.trim();
+        if sid.is_empty()
+            || session_kind != SessionKind::Standard
+            || has_relationship
+            || is_hidden
+            || is_weixin_excluded_session_id(sid)
+        {
+            return;
+        }
+        let is_desktop_user_creation = source
+            .map(str::trim)
+            .is_some_and(|s| s.eq_ignore_ascii_case("desktop"));
+        if !is_desktop_user_creation {
+            return;
+        }
+
+        let should_consider = {
+            let guard = self.state.read().await;
+            guard.enabled && guard.credentials.is_some() && guard.auto_follow_new_session
+        };
+        if !should_consider {
+            return;
+        }
+
+        let Some(target_assistant) = self.resolve_target_assistant(true).await else {
+            return;
+        };
+        if !workspace_matches_target(&target_assistant, workspace_id, workspace_path) {
+            return;
+        }
+
+        let changed = {
+            let mut guard = self.state.write().await;
+            if !(guard.enabled && guard.credentials.is_some() && guard.auto_follow_new_session) {
+                false
+            } else if guard.active_session_id.as_deref() == Some(sid) {
+                false
+            } else {
+                guard.active_session_id = Some(sid.to_string());
+                guard.active_session_workspace_id = Some(target_assistant.id.clone());
+                let _ = self.persist_state(&guard).await;
+                true
+            }
+        };
+        if changed {
+            info!("weixin_bridge: auto-followed new desktop session '{sid}'");
+            self.emit_status_changed().await;
+        }
+    }
+
+    pub async fn on_sessions_invalidated(&self, invalidated_ids: &[String]) {
+        if invalidated_ids.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut guard = self.state.write().await;
+            let hit = guard
+                .active_session_id
+                .as_deref()
+                .is_some_and(|active| invalidated_ids.iter().any(|id| id == active));
+            if hit {
+                guard.active_session_id = None;
+                guard.active_session_workspace_id = None;
+                let _ = self.persist_state(&guard).await;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            info!("weixin_bridge: cleared active session after delete/archive");
+            self.emit_status_changed().await;
+        }
+    }
+
+    pub async fn on_active_session_may_be_invalidated(&self) {
+        let current = { self.state.read().await.active_session_id.clone() };
+        let Some(sid) = current.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let still_valid = matches!(
+            self.session_store.find_session_metadata_by_id(&sid).await,
+            Ok(Some(meta)) if meta.is_weixin_bindable()
+        );
+        if !still_valid {
+            self.on_sessions_invalidated(std::slice::from_ref(&sid)).await;
+        }
+    }
+
+    pub async fn on_session_title_updated(&self, session_id: &str) {
+        let is_bound = {
+            let guard = self.state.read().await;
+            guard.active_session_id.as_deref() == Some(session_id)
+        };
+        if is_bound {
+            self.emit_status_changed().await;
+        }
+    }
+
+    async fn validate_active_session_or_clear(&self) -> Option<(String, SessionMetadata)> {
+        let existing = { self.state.read().await.active_session_id.clone() };
+        let sid = existing.filter(|id| !id.trim().is_empty())?;
+        match self.session_store.find_session_metadata_by_id(&sid).await {
+            Ok(Some(meta)) if meta.is_weixin_bindable() => Some((sid, meta)),
+            _ => {
+                let cleared = {
+                    let mut guard = self.state.write().await;
+                    if guard.active_session_id.as_deref() == Some(sid.as_str()) {
+                        guard.active_session_id = None;
+                        guard.active_session_workspace_id = None;
+                        let _ = self.persist_state(&guard).await;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if cleared {
+                    info!(
+                        "weixin_bridge: cleared stale or archived active session '{sid}', falling back to new session"
+                    );
+                    self.emit_status_changed().await;
+                }
+                None
+            }
+        }
     }
 
     // ========================================================================
@@ -1452,7 +2033,7 @@ impl DaemonWeixinBridge {
         format!("已切换当前对话助理为「{}」，并开启新会话。", matched.name)
     }
 
-    async fn resolve_target_assistant(&self) -> Option<WorkspaceInfoDto> {
+    async fn resolve_target_assistant(&self, strict: bool) -> Option<WorkspaceInfoDto> {
         let assistants = self.workspace_store.get_assistant_workspaces().await;
         if assistants.is_empty() {
             return None;
@@ -1478,6 +2059,9 @@ impl DaemonWeixinBridge {
             if let Some(found) = find_matching_assistant(&assistants, sel) {
                 return Some(found.clone());
             }
+        }
+        if strict {
+            return None;
         }
         // Upgrade/legacy compatibility: when neither active_assistant_id nor default_assistant_id
         // was explicitly pinned, prefer the assistant workspace that actually owns the existing
@@ -1773,44 +2357,96 @@ impl DaemonWeixinBridge {
         // the active turn immediately without waiting up to 600s.
         let (session_id, mut target_turn_id, mut awaiting_queued_turn_start, _listener_guard) = {
             let _dispatch_guard = self.turn_lock.lock().await;
-            let assistant_ws = self.resolve_target_assistant().await;
+            let assistant_ws = self.resolve_target_assistant(false).await;
             let assistant_id = assistant_ws
                 .as_ref()
                 .map(assistant_pin_id)
                 .unwrap_or_else(|| "assistant-default".to_string());
 
-            let (mut session_id, reused_existing) = match self
-                .resolve_or_create_active_session(router, &events, &prompt, assistant_ws.as_ref())
-                .await
-            {
-                Ok(pair) => pair,
-                Err(err_msg) => {
-                    typing.stop().await;
-                    let _ = self
-                        .deliver_text_with_client(
-                            client,
-                            peer,
-                            ctx_token,
-                            &format!("创建微信会话失败：{err_msg}"),
-                            false,
-                        )
-                        .await;
-                    return;
+            let bound_persisted_meta = {
+                let existing = self
+                    .state
+                    .read()
+                    .await
+                    .active_session_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty());
+                match existing {
+                    Some(sid) => match self.session_store.find_session_metadata_by_id(&sid).await {
+                        Ok(Some(meta)) if meta.is_weixin_bindable() => Some((sid, meta)),
+                        Ok(Some(_)) => {
+                            // Explicitly archived or non-bindable persisted session: clear before recreating.
+                            let _ = self.validate_active_session_or_clear().await;
+                            None
+                        }
+                        _ => None,
+                    },
+                    None => None,
                 }
             };
 
+            let (mut session_id, reused_existing, bound_meta, effective_ws) =
+                if let Some((sid, meta)) = bound_persisted_meta {
+                    let resolved_ws = self.resolve_workspace_for_session(&meta).await;
+                    let eff_ws = resolve_bound_session_workspace_with_fallback(
+                        &meta,
+                        resolved_ws,
+                        assistant_ws.clone(),
+                    );
+                    (sid, true, Some(meta), eff_ws)
+                } else {
+                    match self
+                        .resolve_or_create_active_session(
+                            router,
+                            &events,
+                            &prompt,
+                            assistant_ws.as_ref(),
+                        )
+                        .await
+                    {
+                        Ok((sid, reused)) => (sid, reused, None, assistant_ws.clone()),
+                        Err(err_msg) => {
+                            typing.stop().await;
+                            let _ = self
+                                .deliver_text_with_client(
+                                    client,
+                                    peer,
+                                    ctx_token,
+                                    &format!("创建微信会话失败：{err_msg}"),
+                                    false,
+                                )
+                                .await;
+                            return;
+                        }
+                    }
+                };
+
             let mut turn_id = format!("wx_turn_{}", uuid::Uuid::new_v4().simple());
-            let mut dispatch_resp = Self::dispatch_turn_rpc(
-                router,
-                &events,
-                &session_id,
-                &turn_id,
-                &prompt,
-                &image_contexts,
-                &assistant_id,
-                assistant_ws.as_ref(),
-            )
-            .await;
+            let mut dispatch_resp = if let Some(ref meta) = bound_meta {
+                let plan = build_chat_turn_dispatch_plan(
+                    &session_id,
+                    &turn_id,
+                    &prompt,
+                    image_contexts.clone(),
+                    Some(meta),
+                    effective_ws.as_ref(),
+                );
+                router
+                    .dispatch(plan.command, json!({ "request": plan.request }), events.clone())
+                    .await
+            } else {
+                Self::dispatch_turn_rpc(
+                    router,
+                    &events,
+                    &session_id,
+                    &turn_id,
+                    &prompt,
+                    &image_contexts,
+                    &assistant_id,
+                    effective_ws.as_ref(),
+                )
+                .await
+            };
 
             // Defense-in-depth: if a reused session still fails with a workspace/engine
             // mismatch or missing-session error, wipe the stale session and retry once cleanly.
@@ -1877,7 +2513,7 @@ impl DaemonWeixinBridge {
                     if !image_contexts.is_empty() {
                         steer_req["imageContexts"] = Value::Array(image_contexts.clone());
                     }
-                    if let Some(ref ws) = assistant_ws {
+                    if let Some(ref ws) = effective_ws {
                         steer_req["workspaceId"] = Value::String(ws.id.clone());
                         steer_req["workspacePath"] = Value::String(ws.root_path.clone());
                     }
@@ -2527,11 +3163,34 @@ pub fn register_weixin_bridge_commands(
                 };
                 let proactive_push_enabled =
                     extract_bool(req, &["proactive_push_enabled", "proactivePushEnabled"]);
+                let auto_follow_new_session =
+                    extract_bool(req, &["auto_follow_new_session", "autoFollowNewSession"]);
                 serialize_resp(
                     bridge
-                        .update_config(default_assistant_id, proactive_push_enabled)
+                        .update_config(
+                            default_assistant_id,
+                            proactive_push_enabled,
+                            auto_follow_new_session,
+                        )
                         .await?,
                 )
+            }
+        });
+    }
+
+    // 7. weixin_bind_session
+    {
+        let bridge = Arc::clone(&bridge);
+        router.register("weixin_bind_session", move |params, _events| {
+            let bridge = Arc::clone(&bridge);
+            async move {
+                let req = unwrap_request(&params);
+                let session_id = extract_str(req, &["session_id", "sessionId"])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Missing 'session_id' parameter".to_string())?
+                    .to_string();
+                serialize_resp(bridge.bind_session(&session_id).await?)
             }
         });
     }
@@ -3016,11 +3675,38 @@ mod tests {
         let dispatched_ws = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let dispatched_ws_clone = Arc::clone(&dispatched_ws);
 
+        let mut session_persist_router = DaemonRouter::new();
+        crate::sessions::register_session_commands(
+            &mut session_persist_router,
+            Arc::clone(&bridge.session_store),
+        );
+        let session_persist_router = Arc::new(session_persist_router);
+
         let mut router = DaemonRouter::new();
-        router.register("create_session", move |params, _events| async move {
-            let req = unwrap_request(&params);
-            let ws_id = req["workspaceId"].as_str().unwrap_or("unknown");
-            Ok(json!({ "sessionId": format!("sess-for-{ws_id}") }))
+        router.register("create_session", move |params, events| {
+            let persist_router = Arc::clone(&session_persist_router);
+            async move {
+                let req = unwrap_request(&params);
+                let ws_id = req["workspaceId"].as_str().unwrap_or("unknown").to_string();
+                let ws_path = req["workspacePath"].as_str().map(str::to_string);
+                let sid = format!("sess-for-{ws_id}");
+                let _ = persist_router
+                    .dispatch(
+                        "create_session",
+                        json!({
+                            "request": {
+                                "sessionId": sid,
+                                "sessionName": "微信测试",
+                                "agentType": "agentic",
+                                "workspaceId": ws_id,
+                                "workspacePath": ws_path,
+                            }
+                        }),
+                        events,
+                    )
+                    .await;
+                Ok(json!({ "sessionId": sid }))
+            }
         });
         router.register("start_dialog_turn", move |params, events| {
             let log = Arc::clone(&dispatched_ws_clone);
@@ -3126,12 +3812,39 @@ mod tests {
         let dispatched_sids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let dispatched_sids_clone = Arc::clone(&dispatched_sids);
 
+        let mut session_persist_router = DaemonRouter::new();
+        crate::sessions::register_session_commands(
+            &mut session_persist_router,
+            Arc::clone(&bridge.session_store),
+        );
+        let session_persist_router = Arc::new(session_persist_router);
+
         let mut router = DaemonRouter::new();
-        router.register("create_session", move |_params, _events| {
+        router.register("create_session", move |params, events| {
             let count = Arc::clone(&create_count_clone);
+            let persist_router = Arc::clone(&session_persist_router);
             async move {
+                let req = unwrap_request(&params);
+                let ws_id = req["workspaceId"].as_str().map(str::to_string);
+                let ws_path = req["workspacePath"].as_str().map(str::to_string);
                 let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                Ok(json!({ "sessionId": format!("sess-fresh-{n}") }))
+                let sid = format!("sess-fresh-{n}");
+                let _ = persist_router
+                    .dispatch(
+                        "create_session",
+                        json!({
+                            "request": {
+                                "sessionId": sid,
+                                "sessionName": "恢复会话",
+                                "agentType": "agentic",
+                                "workspaceId": ws_id,
+                                "workspacePath": ws_path,
+                            }
+                        }),
+                        events,
+                    )
+                    .await;
+                Ok(json!({ "sessionId": sid }))
             }
         });
         router.register("start_dialog_turn", move |params, events| {
@@ -3273,4 +3986,908 @@ mod tests {
         assert_eq!(steer["imageContexts"].as_array().map(Vec::len), Some(1));
         assert_eq!(steer["imageContexts"][0]["id"], "wx_img_1");
     }
+
+    #[test]
+    fn legacy_persisted_state_defaults_auto_follow_new_session_to_false() {
+        let legacy_json = json!({
+            "enabled": true,
+            "owner_peer_id": "wx_owner_1",
+            "proactive_push_enabled": true
+        });
+        let parsed: WeixinPersistedState =
+            serde_json::from_value(legacy_json).expect("legacy weixin_bot.json must deserialize");
+        assert!(!parsed.auto_follow_new_session);
+        assert!(parsed.proactive_push_enabled);
+    }
+
+    #[tokio::test]
+    async fn bind_session_validates_target_updates_status_and_handles_archive_delete() {
+        let dir = TempDir::new().unwrap();
+        let roots = FlintStorageRoots::from_user_root(dir.path().to_path_buf());
+        let workspace_store = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+        let session_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspace_store)),
+        ));
+        let bridge = Arc::new(DaemonWeixinBridge::with_roots(
+            &roots,
+            Arc::clone(&workspace_store),
+            Arc::clone(&session_store),
+        ));
+        session_store.attach_weixin_bridge(Arc::downgrade(&bridge));
+
+        let events = DaemonEventBus::new(32);
+        bridge.attach_event_bus(events.clone()).await;
+
+        let assistant_ws = workspace_store
+            .create_assistant_workspace(Some("小熊助理"), None, None)
+            .await
+            .unwrap();
+        let project_dir = dir.path().join("demo-project");
+        fs::create_dir_all(&project_dir).unwrap();
+        let project_ws = workspace_store
+            .open_path(&project_dir.to_string_lossy())
+            .await
+            .unwrap();
+
+        let mut router = DaemonRouter::new();
+        crate::sessions::register_session_commands(&mut router, Arc::clone(&session_store));
+        register_weixin_bridge_commands(&mut router, Arc::clone(&bridge));
+
+        // Enable WeChat credentials
+        {
+            let mut guard = bridge.state.write().await;
+            guard.enabled = true;
+            guard.credentials = Some(WeixinConfig {
+                ilink_token: "tok-bind".to_string(),
+                base_url: DEFAULT_BASE_URL.to_string(),
+                bot_account_id: "bot-bind".to_string(),
+            });
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        // Create regular sessions in assistant & project workspaces plus subagent/btw sessions
+        let assistant_sess = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "助理新对话 B",
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let project_sess = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "项目代码对话 P",
+                        "workspaceId": project_ws.id,
+                        "workspacePath": project_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let subagent_sess = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "子代理任务",
+                        "sessionKind": "subagent",
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let btw_sess = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "旁白子会话",
+                        "relationship": { "kind": "btw", "parentSessionId": assistant_sess },
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Reject missing, subagent, and btw sessions
+        assert!(bridge.bind_session("non-existent-id").await.is_err());
+        assert!(bridge.bind_session(&subagent_sess).await.is_err());
+        assert!(bridge.bind_session(&btw_sess).await.is_err());
+
+        // Bind to assistant session via RPC
+        let mut rx = events.subscribe();
+        let bound = router
+            .dispatch(
+                "weixin_bind_session",
+                json!({ "request": { "sessionId": assistant_sess } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(bound["active_session_id"], assistant_sess);
+        assert_eq!(bound["active_session_title"], "助理新对话 B");
+        assert_eq!(
+            bound["active_assistant_id"].as_str(),
+            assistant_ws.assistant_id.as_deref().or(Some(assistant_ws.id.as_str()))
+        );
+        let status_evt = rx.try_recv().expect("should emit weixin://status-changed");
+        assert_eq!(status_evt.event, WEIXIN_STATUS_CHANGED_EVENT);
+        assert_eq!(status_evt.payload["active_session_id"], assistant_sess);
+
+        // Bind to project workspace session: clears stale active_assistant_id override
+        // while keeping default_assistant_id intact, and routes strictly to project workspace.
+        let bound_project = bridge.bind_session(&project_sess).await.unwrap();
+        assert_eq!(bound_project.active_session_id.as_deref(), Some(project_sess.as_str()));
+        assert_eq!(bound_project.active_session_title.as_deref(), Some("项目代码对话 P"));
+        assert_eq!(bound_project.active_assistant_id, None);
+        assert_eq!(bound_project.active_assistant_name, None);
+        assert_eq!(bridge.state.read().await.active_assistant_id, None);
+
+        let project_meta = session_store
+            .find_session_metadata_by_id(&project_sess)
+            .await
+            .unwrap()
+            .unwrap();
+        let resolved_ws = bridge.resolve_workspace_for_session(&project_meta).await.unwrap();
+        let plan = build_chat_turn_dispatch_plan(
+            &project_sess,
+            "turn-1",
+            "hello",
+            Vec::new(),
+            Some(&project_meta),
+            Some(&resolved_ws),
+        );
+        assert_eq!(plan.command, "start_dialog_turn");
+        assert_eq!(plan.request["workspaceId"], project_ws.id);
+        assert_eq!(plan.request["isAssistantWorkspace"], false);
+        assert!(plan.request.get("assistantId").is_none());
+
+        // Even if the project workspace is closed/unregistered from WorkspaceStore,
+        // inbound routing MUST NOT fall back to an unrelated ACP assistant workspace.
+        let mut fake_acp_assistant = assistant_ws.clone();
+        fake_acp_assistant.harness_type = Some("claude-code".to_string());
+        let fallback_ws = resolve_bound_session_workspace_with_fallback(
+            &project_meta,
+            None,
+            Some(fake_acp_assistant),
+        );
+        assert!(fallback_ws.is_none());
+        let closed_ws_plan = build_chat_turn_dispatch_plan(
+            &project_sess,
+            "turn-2",
+            "still on project",
+            Vec::new(),
+            Some(&project_meta),
+            fallback_ws.as_ref(),
+        );
+        assert_eq!(closed_ws_plan.command, "start_dialog_turn");
+        assert_eq!(closed_ws_plan.request["workspaceId"], project_ws.id);
+        assert_eq!(closed_ws_plan.request["workspacePath"], project_ws.root_path);
+        assert_eq!(closed_ws_plan.request["isAssistantWorkspace"], false);
+        assert!(closed_ws_plan.request.get("assistantId").is_none());
+
+        // Archiving the currently bound project session clears active_session_id and
+        // cleanly restores default assistant presentation in status().
+        router
+            .dispatch(
+                "archive_session",
+                json!({
+                    "request": {
+                        "session_id": project_sess,
+                        "workspaceId": project_ws.id,
+                        "workspacePath": project_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let after_archive = bridge.status().await;
+        assert_eq!(after_archive.active_session_id, None);
+        assert_eq!(after_archive.active_session_title, None);
+        assert_eq!(after_archive.active_assistant_name.as_deref(), Some("小熊助理"));
+        let err = bridge.bind_session(&project_sess).await.unwrap_err();
+        assert!(err.contains("归档"));
+
+        // Re-bind to assistant session, then delete it -> active_session_id cleared
+        bridge.bind_session(&assistant_sess).await.unwrap();
+        router
+            .dispatch(
+                "delete_session",
+                json!({
+                    "request": {
+                        "sessionId": assistant_sess,
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        let after_delete = bridge.status().await;
+        assert_eq!(after_delete.active_session_id, None);
+        assert_eq!(after_delete.active_session_title, None);
+
+        // Stale manually persisted session_id is cleaned up by validate_active_session_or_clear
+        {
+            let mut guard = bridge.state.write().await;
+            guard.active_session_id = Some("deleted-session-xyz".to_string());
+        }
+        assert!(bridge.validate_active_session_or_clear().await.is_none());
+        assert_eq!(bridge.state.read().await.active_session_id, None);
+    }
+
+    #[tokio::test]
+    async fn auto_follow_new_session_respects_toggle_sources_and_target_workspace() {
+        let dir = TempDir::new().unwrap();
+        let roots = FlintStorageRoots::from_user_root(dir.path().to_path_buf());
+        let workspace_store = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+        let session_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspace_store)),
+        ));
+        let bridge = Arc::new(DaemonWeixinBridge::with_roots(
+            &roots,
+            Arc::clone(&workspace_store),
+            Arc::clone(&session_store),
+        ));
+        session_store.attach_weixin_bridge(Arc::downgrade(&bridge));
+        let events = DaemonEventBus::new(32);
+        bridge.attach_event_bus(events.clone()).await;
+
+        let target_ws = workspace_store
+            .create_assistant_workspace(Some("主助理"), None, None)
+            .await
+            .unwrap();
+        let other_ws = workspace_store
+            .create_assistant_workspace(Some("其他助理"), None, None)
+            .await
+            .unwrap();
+
+        let mut router = DaemonRouter::new();
+        crate::sessions::register_session_commands(&mut router, Arc::clone(&session_store));
+        register_weixin_bridge_commands(&mut router, Arc::clone(&bridge));
+
+        {
+            let mut guard = bridge.state.write().await;
+            guard.enabled = true;
+            guard.credentials = Some(WeixinConfig {
+                ilink_token: "tok-af".to_string(),
+                base_url: DEFAULT_BASE_URL.to_string(),
+                bot_account_id: "bot-af".to_string(),
+            });
+            guard.default_assistant_id = target_ws.assistant_id.clone().or(Some(target_ws.id.clone()));
+            guard.active_assistant_id = guard.default_assistant_id.clone();
+            guard.auto_follow_new_session = false;
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        // 1. Toggle OFF: desktop new session does NOT switch active_session_id
+        let sess_off = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "关闭自动跟随时的对话",
+                        "source": "desktop",
+                        "workspaceId": target_ws.id,
+                        "workspacePath": target_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(bridge.status().await.active_session_id, None);
+        assert!(!sess_off.is_empty());
+
+        // 2. Enable auto_follow_new_session via RPC
+        let updated = router
+            .dispatch(
+                "weixin_update_config",
+                json!({ "request": { "auto_follow_new_session": true } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(updated["auto_follow_new_session"], true);
+
+        // 3. Explicit desktop new session (`source == "desktop"`) in target assistant workspace -> auto-follows!
+        let sess_on = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "桌面新对话 B",
+                        "source": "desktop",
+                        "workspaceId": target_ws.id,
+                        "workspacePath": target_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let st = bridge.status().await;
+        assert_eq!(st.active_session_id.as_deref(), Some(sess_on.as_str()));
+        assert_eq!(st.active_session_title.as_deref(), Some("桌面新对话 B"));
+
+        // 4. Untagged / non-desktop / background / other-workspace creations MUST NOT hijack active_session_id
+        let mut background_session_ids = Vec::new();
+        for (req, expect_unrepeatable_bind_reject) in [
+            (
+                json!({
+                    "sessionName": "未标记来源的后台/恢复调用",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                false,
+            ),
+            (
+                json!({
+                    "sessionName": "手机伴侣网关建的",
+                    "source": "mobile_gateway",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                false,
+            ),
+            (
+                json!({
+                    "sessionName": "MCP new_chat 建的",
+                    "source": "mcp_new_chat",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                false,
+            ),
+            (
+                json!({
+                    "sessionName": "微信内部建的",
+                    "source": "weixin",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                false,
+            ),
+            (
+                json!({
+                    "sessionName": "子代理",
+                    "source": "desktop",
+                    "sessionKind": "subagent",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                true,
+            ),
+            (
+                json!({
+                    "sessionName": "cron 任务",
+                    "source": "cron",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                true,
+            ),
+            (
+                json!({
+                    "sessionName": "delegation",
+                    "source": "delegation",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                true,
+            ),
+            (
+                json!({
+                    "sessionName": "super_agent 任务",
+                    "source": "super_agent",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                true,
+            ),
+            (
+                json!({
+                    "sessionName": "heartbeat",
+                    "source": "heartbeat",
+                    "workspaceId": target_ws.id,
+                    "workspacePath": target_ws.root_path
+                }),
+                true,
+            ),
+            (
+                json!({
+                    "sessionName": "其他助理的对话",
+                    "source": "desktop",
+                    "workspaceId": other_ws.id,
+                    "workspacePath": other_ws.root_path
+                }),
+                false,
+            ),
+        ] {
+            let created_id = router
+                .dispatch("create_session", json!({ "request": req }), events.clone())
+                .await
+                .result
+                .unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(
+                bridge.status().await.active_session_id.as_deref(),
+                Some(sess_on.as_str())
+            );
+            if expect_unrepeatable_bind_reject {
+                background_session_ids.push(created_id);
+            }
+        }
+
+        // 5. Persisted background sources (`cron`/`delegation`/`super_agent`/`heartbeat`/`subagent`)
+        //    must also be rejected by manual `weixin_bind_session`.
+        for bg_id in background_session_ids {
+            assert!(
+                bridge.bind_session(&bg_id).await.is_err(),
+                "background session {bg_id} must not be bindable"
+            );
+        }
+
+        // 6. Idempotent re-creation of an already-existing session (e.g. retry with old sessionId)
+        //    must not switch active_session_id back to the old session.
+        router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionId": sess_off,
+                        "sessionName": "旧会话重试",
+                        "source": "desktop",
+                        "workspaceId": target_ws.id,
+                        "workspacePath": target_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            bridge.status().await.active_session_id.as_deref(),
+            Some(sess_on.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_follow_strict_mode_never_falls_back_to_first_assistant() {
+        let dir = TempDir::new().unwrap();
+        let roots = FlintStorageRoots::from_user_root(dir.path().to_path_buf());
+        let workspace_store = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+        let session_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspace_store)),
+        ));
+        let bridge = Arc::new(DaemonWeixinBridge::with_roots(
+            &roots,
+            Arc::clone(&workspace_store),
+            Arc::clone(&session_store),
+        ));
+        session_store.attach_weixin_bridge(Arc::downgrade(&bridge));
+        let events = DaemonEventBus::new(32);
+        bridge.attach_event_bus(events.clone()).await;
+
+        let first_assistant_ws = workspace_store
+            .create_assistant_workspace(Some("首助理"), None, None)
+            .await
+            .unwrap();
+        let project_dir = dir.path().join("proj-strict");
+        fs::create_dir_all(&project_dir).unwrap();
+        let project_ws = workspace_store
+            .open_path(&project_dir.to_string_lossy())
+            .await
+            .unwrap();
+
+        let mut router = DaemonRouter::new();
+        crate::sessions::register_session_commands(&mut router, Arc::clone(&session_store));
+        register_weixin_bridge_commands(&mut router, Arc::clone(&bridge));
+
+        {
+            let mut guard = bridge.state.write().await;
+            guard.enabled = true;
+            guard.auto_follow_new_session = true;
+            guard.default_assistant_id = None;
+            guard.active_assistant_id = None;
+            guard.credentials = Some(WeixinConfig {
+                ilink_token: "tok-strict".to_string(),
+                base_url: DEFAULT_BASE_URL.to_string(),
+                bot_account_id: "bot-strict".to_string(),
+            });
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        // Bind to a project session (`bind_session` clears `active_assistant_id`).
+        let project_sess = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "项目绑定会话",
+                        "workspaceId": project_ws.id,
+                        "workspacePath": project_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        bridge.bind_session(&project_sess).await.unwrap();
+        assert_eq!(bridge.state.read().await.active_assistant_id, None);
+        assert_eq!(bridge.state.read().await.default_assistant_id, None);
+
+        // Creating a desktop session in the first assistant workspace MUST NOT hijack the project binding.
+        router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "首助理桌面新会话",
+                        "source": "desktop",
+                        "workspaceId": first_assistant_ws.id,
+                        "workspacePath": first_assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            bridge.status().await.active_session_id.as_deref(),
+            Some(project_sess.as_str())
+        );
+
+        // A stale/deleted `active_assistant_id` / `default_assistant_id` also must not fall back to first().
+        {
+            let mut guard = bridge.state.write().await;
+            guard.active_assistant_id = Some("deleted-assistant-999".to_string());
+            guard.default_assistant_id = Some("deleted-assistant-999".to_string());
+            bridge.persist_state(&guard).await.unwrap();
+        }
+        router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "失效助理回退测试",
+                        "source": "desktop",
+                        "workspaceId": first_assistant_ws.id,
+                        "workspacePath": first_assistant_ws.root_path
+                    }
+                }),
+                events,
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            bridge.status().await.active_session_id.as_deref(),
+            Some(project_sess.as_str())
+        );
+        // Non-strict inbound fallback still returns the first assistant.
+        assert_eq!(
+            bridge.resolve_target_assistant(false).await.map(|ws| ws.id),
+            Some(first_assistant_ws.id)
+        );
+        assert!(bridge.resolve_target_assistant(true).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn status_hides_and_heals_stale_or_archived_active_session() {
+        let dir = TempDir::new().unwrap();
+        let roots = FlintStorageRoots::from_user_root(dir.path().to_path_buf());
+        let workspace_store = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+        let session_store = Arc::new(SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&workspace_store)),
+        ));
+        let bridge = Arc::new(DaemonWeixinBridge::with_roots(
+            &roots,
+            Arc::clone(&workspace_store),
+            Arc::clone(&session_store),
+        ));
+        session_store.attach_weixin_bridge(Arc::downgrade(&bridge));
+        let events = DaemonEventBus::new(16);
+        let assistant_ws = workspace_store
+            .create_assistant_workspace(Some("状态自愈助理"), None, None)
+            .await
+            .unwrap();
+
+        let mut router = DaemonRouter::new();
+        crate::sessions::register_session_commands(&mut router, Arc::clone(&session_store));
+        register_weixin_bridge_commands(&mut router, Arc::clone(&bridge));
+
+        {
+            let mut guard = bridge.state.write().await;
+            guard.enabled = true;
+            guard.credentials = Some(WeixinConfig {
+                ilink_token: "tok-status".to_string(),
+                base_url: DEFAULT_BASE_URL.to_string(),
+                bot_account_id: "bot-status".to_string(),
+            });
+            bridge.persist_state(&guard).await.unwrap();
+        }
+
+        // 1. Missing session ID never returns half-bound status (`id: Some, title: None`).
+        {
+            let mut guard = bridge.state.write().await;
+            guard.active_session_id = Some("non-existent-session-id".to_string());
+            bridge.persist_state(&guard).await.unwrap();
+        }
+        let status_missing = bridge.status().await;
+        assert_eq!(status_missing.active_session_id, None);
+        assert_eq!(status_missing.active_session_title, None);
+        assert_eq!(bridge.state.read().await.active_session_id, None);
+
+        // 2. Session archived directly via `save_session_metadata` (bypassing archive hook)
+        //    is cleared and reported as unbound by `status()`.
+        let sid = router
+            .dispatch(
+                "create_session",
+                json!({
+                    "request": {
+                        "sessionName": "待直接归档会话",
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        bridge.bind_session(&sid).await.unwrap();
+
+        let mut meta = session_store
+            .find_session_metadata_by_id(&sid)
+            .await
+            .unwrap()
+            .unwrap();
+        meta.status = SessionStatus::Archived;
+        router
+            .dispatch(
+                "save_session_metadata",
+                json!({
+                    "request": {
+                        "workspaceId": assistant_ws.id,
+                        "workspacePath": assistant_ws.root_path,
+                        "metadata": meta
+                    }
+                }),
+                events,
+            )
+            .await
+            .result
+            .unwrap();
+
+        let status_archived = bridge.status().await;
+        assert_eq!(status_archived.active_session_id, None);
+        assert_eq!(status_archived.active_session_title, None);
+        assert_eq!(bridge.state.read().await.active_session_id, None);
+    }
+
+    #[test]
+    fn unregistered_assistant_workspace_keeps_assistant_and_acp_routing() {
+        let make_ws = |id: &str, kind: &str, aid: Option<&str>, harness: Option<&str>| {
+            WorkspaceInfoDto {
+                id: id.to_string(),
+                name: id.to_string(),
+                root_path: format!("/tmp/{id}"),
+                workspace_type: "Other".to_string(),
+                workspace_kind: kind.to_string(),
+                is_available: true,
+                assistant_id: aid.map(str::to_string),
+                status: None,
+                harness_type: harness.map(str::to_string),
+                harness_profile_dir: None,
+                harness_model_id: None,
+                languages: Vec::new(),
+                opened_at: "0".to_string(),
+                last_accessed: "0".to_string(),
+                description: None,
+                tags: Vec::new(),
+                statistics: None,
+                identity: None,
+                worktree: None,
+                related_paths: Vec::new(),
+                metadata: None,
+                extra: serde_json::Map::new(),
+            }
+        };
+
+        // Case A: Unregistered harness-style ACP assistant session (`agent_type` lacks `acp:` prefix,
+        //         `custom_metadata.acpClientId` holds the harness client id).
+        let acp_meta = SessionMetadata {
+            session_id: "sess-unreg-acp-assistant".to_string(),
+            session_name: "已注销 ACP 助理会话".to_string(),
+            agent_type: "agentic".to_string(),
+            last_user_dialog_agent_type: None,
+            last_submitted_agent_type: None,
+            session_kind: SessionKind::Standard,
+            model_name: String::new(),
+            created_at: 0,
+            last_active_at: 0,
+            last_finished_at: None,
+            last_turn: None,
+            turn_count: 0,
+            message_count: 0,
+            tool_call_count: 0,
+            status: SessionStatus::Active,
+            tags: Vec::new(),
+            custom_metadata: Some(json!({ "acpClientId": "claude-code" })),
+            current_context_usage: None,
+            relationship: None,
+            todos: None,
+            review_action_state: None,
+            workspace_id: Some("ws-deleted-assistant".to_string()),
+            project_workspace_id: None,
+            workspace_path: Some("/home/u/.flint/personal_assistant/workspace-abc12345".to_string()),
+            project_workspace_path: None,
+            remote_connection_id: None,
+            remote_ssh_host: None,
+            workspace_hostname: None,
+            unread_completion: None,
+            needs_user_attention: None,
+            extra: serde_json::Map::new(),
+        };
+
+        let unrelated_default = make_ws("ws-other", "assistant", Some("other999"), None);
+        let fallback_ws =
+            resolve_bound_session_workspace_with_fallback(&acp_meta, None, Some(unrelated_default));
+        assert!(fallback_ws.is_none());
+
+        let acp_plan = build_chat_turn_dispatch_plan(
+            &acp_meta.session_id,
+            "turn-acp-1",
+            "继续上次的助理对话",
+            Vec::new(),
+            Some(&acp_meta),
+            fallback_ws.as_ref(),
+        );
+        assert_eq!(acp_plan.command, "start_acp_dialog_turn");
+        assert_eq!(acp_plan.request["clientId"], "claude-code");
+        assert_eq!(acp_plan.request["assistantId"], "abc12345");
+        assert_eq!(acp_plan.request["workspaceId"], "ws-deleted-assistant");
+
+        // Case B: Unregistered builtin assistant session preserves `isAssistantWorkspace: true`
+        //         and `assistantId`.
+        let mut builtin_meta = acp_meta.clone();
+        builtin_meta.session_id = "sess-unreg-builtin-assistant".to_string();
+        builtin_meta.custom_metadata = None;
+        let builtin_plan = build_chat_turn_dispatch_plan(
+            &builtin_meta.session_id,
+            "turn-builtin-1",
+            "继续 builtin 助理对话",
+            Vec::new(),
+            Some(&builtin_meta),
+            None,
+        );
+        assert_eq!(builtin_plan.command, "start_dialog_turn");
+        assert_eq!(builtin_plan.request["isAssistantWorkspace"], true);
+        assert_eq!(builtin_plan.request["assistantId"], "abc12345");
+
+        // Case C: Matching `default_assistant_ws` is kept when `resolved_ws` missed lookup.
+        let matching_default =
+            make_ws("ws-other-id", "assistant", Some("abc12345"), Some("claude-code"));
+        let recovered = resolve_bound_session_workspace_with_fallback(
+            &acp_meta,
+            None,
+            Some(matching_default.clone()),
+        );
+        assert_eq!(recovered, Some(matching_default));
+
+        // Case D: Unregistered harness-type ACP assistant without `acpClientId` still routes to
+        //         `start_acp_dialog_turn` via `harnessType` metadata or `last_user_dialog_agent_type`.
+        let mut harness_meta = acp_meta.clone();
+        harness_meta.session_id = "sess-unreg-harness-only".to_string();
+        harness_meta.custom_metadata = Some(json!({ "harnessType": "claude-code" }));
+        let harness_plan = build_chat_turn_dispatch_plan(
+            &harness_meta.session_id,
+            "turn-harness-1",
+            "继续 harness 助理对话",
+            Vec::new(),
+            Some(&harness_meta),
+            None,
+        );
+        assert_eq!(harness_plan.command, "start_acp_dialog_turn");
+        assert_eq!(harness_plan.request["clientId"], "claude-code");
+        assert_eq!(harness_plan.request["assistantId"], "abc12345");
+
+        let mut last_agent_meta = acp_meta.clone();
+        last_agent_meta.session_id = "sess-unreg-last-agent".to_string();
+        last_agent_meta.custom_metadata = None;
+        last_agent_meta.last_user_dialog_agent_type = Some("acp:codex".to_string());
+        let last_agent_plan = build_chat_turn_dispatch_plan(
+            &last_agent_meta.session_id,
+            "turn-last-agent-1",
+            "继续历史 ACP 助理对话",
+            Vec::new(),
+            Some(&last_agent_meta),
+            None,
+        );
+        assert_eq!(last_agent_plan.command, "start_acp_dialog_turn");
+        assert_eq!(last_agent_plan.request["clientId"], "codex");
+        assert_eq!(last_agent_plan.request["assistantId"], "abc12345");
+
+        // Case E: `harnessType: "builtin"` stays on `start_dialog_turn`.
+        let mut builtin_harness_meta = acp_meta;
+        builtin_harness_meta.session_id = "sess-unreg-builtin-harness".to_string();
+        builtin_harness_meta.custom_metadata = Some(json!({ "harnessType": "builtin" }));
+        let builtin_harness_plan = build_chat_turn_dispatch_plan(
+            &builtin_harness_meta.session_id,
+            "turn-builtin-harness-1",
+            "继续 builtin harness 助理对话",
+            Vec::new(),
+            Some(&builtin_harness_meta),
+            None,
+        );
+        assert_eq!(builtin_harness_plan.command, "start_dialog_turn");
+        assert_eq!(builtin_harness_plan.request["isAssistantWorkspace"], true);
+        assert_eq!(builtin_harness_plan.request["assistantId"], "abc12345");
+    }
+
 }

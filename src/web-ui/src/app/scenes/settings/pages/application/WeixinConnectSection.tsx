@@ -27,6 +27,7 @@ import {
   type WeixinQrPollStatus,
   type WeixinStatus,
 } from '@/infrastructure/api/service-api/RemoteConnectAPI';
+import { setWeixinStatusSnapshot } from '@/infrastructure/services/weixinStatusStore';
 import {
   ConfigEmptyState,
   ConfigLoadingState,
@@ -133,6 +134,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
       ]);
       if (!mountedRef.current) return;
       setStatus(wxStatus);
+      setWeixinStatusSnapshot(wxStatus);
       setAssistants(Array.isArray(assistantList) ? assistantList : []);
     } catch (error) {
       log.warn('Failed to load Weixin status', error);
@@ -161,6 +163,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
     const unlisten = remoteConnectAPI.onWeixinStatusChanged((next) => {
       if (!mountedRef.current) return;
       setStatus(next);
+      setWeixinStatusSnapshot(next);
     });
     return () => {
       unlisten();
@@ -321,6 +324,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
         });
         if (!mountedRef.current) return;
         setStatus(updated);
+        setWeixinStatusSnapshot(updated);
         notification.success(t('remoteDevices.weixin.configSaved'));
       } catch (error) {
         log.error('Failed to update Weixin assistant', error);
@@ -345,9 +349,35 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
         });
         if (!mountedRef.current) return;
         setStatus(updated);
+        setWeixinStatusSnapshot(updated);
         notification.success(t('remoteDevices.weixin.configSaved'));
       } catch (error) {
         log.error('Failed to toggle Weixin proactive push', error);
+        notification.error(
+          error instanceof Error ? error.message : t('remoteDevices.weixin.configSaveFailed'),
+        );
+      } finally {
+        if (mountedRef.current) {
+          setSavingConfig(false);
+        }
+      }
+    },
+    [notification, t],
+  );
+
+  const handleAutoFollowToggle = useCallback(
+    async (enabled: boolean) => {
+      setSavingConfig(true);
+      try {
+        const updated = await remoteConnectAPI.weixinUpdateConfig({
+          auto_follow_new_session: enabled,
+        });
+        if (!mountedRef.current) return;
+        setStatus(updated);
+        setWeixinStatusSnapshot(updated);
+        notification.success(t('remoteDevices.weixin.configSaved'));
+      } catch (error) {
+        log.error('Failed to toggle Weixin auto-follow new session', error);
         notification.error(
           error instanceof Error ? error.message : t('remoteDevices.weixin.configSaveFailed'),
         );
@@ -371,6 +401,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
       const next = await remoteConnectAPI.weixinStop(true);
       if (!mountedRef.current) return;
       setStatus(next);
+      setWeixinStatusSnapshot(next);
       notification.success(t('remoteDevices.weixin.disconnectedToast'));
     } catch (error) {
       log.error('Failed to disconnect Weixin', error);
@@ -524,6 +555,24 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
             </ConfigPageRow>
 
             <ConfigPageRow
+              label={t('remoteDevices.weixin.activeSessionLabel')}
+              description={t('remoteDevices.weixin.activeSessionDesc')}
+              align="center"
+            >
+              <div className="weixin-connect__row-controls" data-testid="weixin-active-session-value">
+                {status?.active_session_id && status?.active_session_title ? (
+                  <StatusPill tone="success" title={status.active_session_title}>
+                    {status.active_session_title}
+                  </StatusPill>
+                ) : (
+                  <StatusPill tone="neutral">
+                    {t('remoteDevices.weixin.activeSessionUnbound')}
+                  </StatusPill>
+                )}
+              </div>
+            </ConfigPageRow>
+
+            <ConfigPageRow
               label={t('remoteDevices.weixin.assistantLabel')}
               description={t('remoteDevices.weixin.assistantDesc')}
               align="center"
@@ -540,6 +589,19 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
             </ConfigPageRow>
 
             <ConfigPageRow
+              label={t('remoteDevices.weixin.autoFollowLabel')}
+              description={t('remoteDevices.weixin.autoFollowDesc')}
+              align="center"
+            >
+              <Switch
+                checked={Boolean(status?.auto_follow_new_session)}
+                disabled={savingConfig}
+                aria-label={t('remoteDevices.weixin.autoFollowLabel')}
+                onChange={(e) => void handleAutoFollowToggle(e.target.checked)}
+              />
+            </ConfigPageRow>
+
+            <ConfigPageRow
               label={t('remoteDevices.weixin.proactivePushLabel')}
               description={t('remoteDevices.weixin.proactivePushDesc')}
               align="center"
@@ -547,6 +609,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
               <Switch
                 checked={Boolean(status?.proactive_push_enabled)}
                 disabled={savingConfig}
+                aria-label={t('remoteDevices.weixin.proactivePushLabel')}
                 onChange={(e) => void handleProactiveToggle(e.target.checked)}
               />
             </ConfigPageRow>

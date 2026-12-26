@@ -15,6 +15,8 @@ import { isOutcomeUnknownError } from '@/infrastructure/api/errors/TauriCommandE
 import { i18nService } from '@/infrastructure/i18n';
 import { isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
+import { remoteConnectAPI } from '@/infrastructure/api/service-api/RemoteConnectAPI';
+import { setWeixinStatusSnapshot } from '@/infrastructure/services/weixinStatusStore';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { isSamePath } from '@/shared/utils/pathUtils';
@@ -138,5 +140,29 @@ export async function openWorktreeWorkspaceRow(worktreePath: string, t: SessionR
   } catch (err) {
     log.error('Failed to open the worktree directory as a workspace', { worktreePath, error: err });
     notificationService.error(t('nav.sessions.openWorktreeWorkspaceFailed'), { duration: 3000 });
+  }
+}
+
+/** Bind an existing non-archived conversation as the active WeChat chat target. */
+export async function bindSessionToWeixinRow(
+  sessionId: string,
+  sessionTitle: string,
+  t: SessionRowTranslate,
+): Promise<boolean> {
+  if (refuseDispatchSessionMutation(sessionId)) return false;
+  try {
+    const updated = await remoteConnectAPI.weixinBindSession(sessionId);
+    setWeixinStatusSnapshot(updated);
+    notificationService.success(
+      t('nav.sessions.weixinBindSuccess', { name: updated.active_session_title || sessionTitle }),
+      { duration: 3000 },
+    );
+    return true;
+  } catch (err) {
+    if (isSurfaceChangedError(err)) return false;
+    log.error('Failed to bind session to WeChat', { sessionId, error: err });
+    const message = err instanceof Error && err.message ? err.message : t('nav.sessions.weixinBindFailed');
+    notificationService.error(message, { duration: 4000 });
+    return false;
   }
 }

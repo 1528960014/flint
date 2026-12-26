@@ -342,3 +342,230 @@ async fn chief_delivery_runs_standard_queue_without_exposing_prompt() {
 async fn chief_delivery_runs_acp_stdio_queue_without_exposing_prompt() {
     run_delivery(true).await;
 }
+
+// A minimal stdio ACP agent supporting repeated session/new calls with unique remote ids.
+const PEER_MULTI_SESSION: &str = r#"
+import json, sys
+counter = 0
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    method = req['method']
+    result = {}
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {}}
+    elif method == 'session/new':
+        counter += 1
+        result = {'sessionId': f'agent-thread-{counter}'}
+    elif method == 'session/prompt':
+        result = {'stopReason': 'end_turn'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"#;
+
+#[tokio::test]
+async fn acp_create_session_created_new_guard_and_auto_follow() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let paths = Arc::new(PathManager::with_user_root_for_tests(dir.join("user")));
+    let roots = FlintStorageRoots::new(
+        paths.user_root_dir().into(),
+        paths.user_data_dir(),
+        paths.product_home_dir(),
+    );
+    let bus = DaemonEventBus::new(64);
+    let workspaces = Arc::new(WorkspaceStore::with_roots(roots.clone()));
+    let sessions = Arc::new(SessionStore::with_roots(
+        roots.clone(),
+        Some(Arc::clone(&workspaces)),
+    ));
+
+    // Attach a real DaemonAcpBridge backed by a fixture stdio ACP agent so
+    // `create_session` actually executes the `create_session_if_acp` branch.
+    let bridge = Arc::new(DaemonAcpBridge::with_roots(roots.clone()));
+    let settings = ConfigManagerSettings {
+        path_manager: Some(Arc::clone(&paths)),
+        ..Default::default()
+    };
+    let cfg = ConfigService::with_settings(settings).await.unwrap();
+    let service = AcpClientService::new(Arc::new(cfg), paths).unwrap();
+    service
+        .configure_execution_journal(Arc::new(DaemonAcpJournalAdapter(
+            bridge.event_journal.clone(),
+        )))
+        .unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    service
+        .save_json_config(
+            &json!({"fixture": {"command": python, "args": ["-I", "-c", PEER_MULTI_SESSION]}})
+                .to_string(),
+        )
+        .await
+        .unwrap();
+    assert!(bridge.service.set(service).is_ok());
+    bridge.emitter_installed.set(()).unwrap();
+    sessions.attach_acp_bridge(Arc::clone(&bridge));
+
+    let wx = Arc::new(crate::weixin_bridge::DaemonWeixinBridge::with_roots(
+        &roots,
+        Arc::clone(&workspaces),
+        Arc::clone(&sessions),
+    ));
+    sessions.attach_weixin_bridge(Arc::downgrade(&wx));
+    wx.attach_event_bus(bus.clone()).await;
+
+    let assistant_ws = workspaces
+        .create_assistant_workspace(Some("ACP 测试助理".into()), None, None)
+        .await
+        .unwrap();
+    let mut router = DaemonRouter::new();
+    crate::workspace::register_workspace_commands(&mut router, Arc::clone(&workspaces));
+    crate::sessions::register_session_commands(&mut router, Arc::clone(&sessions));
+    crate::weixin_bridge::register_weixin_bridge_commands(&mut router, Arc::clone(&wx));
+
+    rpc(
+        &router,
+        &bus,
+        "update_workspace_info",
+        json!({
+            "request": {
+                "workspaceId": assistant_ws.id,
+                "harnessType": "fixture"
+            }
+        }),
+    )
+    .await;
+
+    let assistant_selector = assistant_ws
+        .assistant_id
+        .clone()
+        .unwrap_or_else(|| assistant_ws.id.clone());
+    wx.seed_enabled_for_test(Some(assistant_selector), true)
+        .await;
+
+    // 1. Explicit `agentType: "acp:fixture"` goes through `create_session_if_acp` and auto-follows.
+    let old_acp_sid = "acp_fixture_old_session";
+    let resp_1 = rpc(
+        &router,
+        &bus,
+        "create_session",
+        json!({
+            "request": {
+                "sessionId": old_acp_sid,
+                "sessionName": "旧 ACP 会话",
+                "agentType": "acp:fixture",
+                "source": "desktop",
+                "workspaceId": assistant_ws.id,
+                "workspacePath": assistant_ws.root_path
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resp_1["agentType"], "acp:fixture");
+    assert_eq!(resp_1["projectWorkspaceId"], assistant_ws.id);
+    assert_eq!(
+        wx.status().await.active_session_id.as_deref(),
+        Some(old_acp_sid)
+    );
+
+    // 2. Omitting `agentType` resolves via workspace `harnessType = "fixture"` through ACP branch.
+    let new_acp_sid = "acp_fixture_new_session";
+    let resp_2 = rpc(
+        &router,
+        &bus,
+        "create_session",
+        json!({
+            "request": {
+                "sessionId": new_acp_sid,
+                "sessionName": "新 ACP 会话",
+                "source": "desktop",
+                "workspaceId": assistant_ws.id,
+                "workspacePath": assistant_ws.root_path
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resp_2["agentType"], "acp:fixture");
+    assert_eq!(resp_2["projectWorkspaceId"], assistant_ws.id);
+    assert_eq!(
+        wx.status().await.active_session_id.as_deref(),
+        Some(new_acp_sid)
+    );
+
+    // 3. Cross-scope reuse of an already-persisted sessionId MUST be blocked by
+    //    `acp_session_created_new` (deleting the guard makes this assertion fail).
+    let other_dir = dir.join("other-project");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_ws = workspaces
+        .open_path(other_dir.to_string_lossy().as_ref())
+        .await
+        .unwrap();
+    let reused_sid = "acp_reused_cross_scope_id";
+    let seed_resp = rpc(
+        &router,
+        &bus,
+        "create_session",
+        json!({
+            "request": {
+                "sessionId": reused_sid,
+                "sessionName": "其他工作区已有会话",
+                "agentType": "agentic",
+                "workspaceId": other_ws.id,
+                "workspacePath": other_ws.root_path
+            }
+        }),
+    )
+    .await;
+    assert_eq!(seed_resp["sessionId"], reused_sid);
+    assert!(matches!(
+        sessions.find_session_metadata_by_id(reused_sid).await,
+        Ok(Some(_))
+    ));
+    let reused_resp = rpc(
+        &router,
+        &bus,
+        "create_session",
+        json!({
+            "request": {
+                "sessionId": reused_sid,
+                "sessionName": "复用同 ID 的 ACP 会话",
+                "agentType": "acp:fixture",
+                "source": "desktop",
+                "workspaceId": assistant_ws.id,
+                "workspacePath": assistant_ws.root_path
+            }
+        }),
+    )
+    .await;
+    assert_eq!(reused_resp["agentType"], "acp:fixture");
+    assert_eq!(reused_resp["projectWorkspaceId"], assistant_ws.id);
+    assert_eq!(
+        wx.status().await.active_session_id.as_deref(),
+        Some(new_acp_sid),
+        "acp_session_created_new guard must prevent existing sessionId from hijacking WeChat binding"
+    );
+
+    // 4. Same-workspace retry with the old ACP sessionId fails and does not pull binding back.
+    let retry_frame = router
+        .dispatch(
+            "create_session",
+            json!({
+                "request": {
+                    "sessionId": old_acp_sid,
+                    "sessionName": "重试旧 ACP 会话",
+                    "agentType": "acp:fixture",
+                    "source": "desktop",
+                    "workspaceId": assistant_ws.id,
+                    "workspacePath": assistant_ws.root_path
+                }
+            }),
+            bus.clone(),
+        )
+        .await;
+    assert!(retry_frame.error.is_some());
+    assert_eq!(
+        wx.status().await.active_session_id.as_deref(),
+        Some(new_acp_sid)
+    );
+
+    bridge.shutdown().await;
+}

@@ -960,7 +960,12 @@
       "qrFailed": "微信掃碼登入失敗，請重新取得二維碼",
       "verifyPlaceholder": "輸入微信驗證碼",
       "verifySubmit": "提交驗證",
-      "refreshQr": "重新整理二維碼"
+      "refreshQr": "重新整理二維碼",
+      "activeSessionLabel": "目前綁定對話",
+      "activeSessionDesc": "可在左側對話列表的右鍵或「…」選單中一鍵將微信切換至任意對話",
+      "activeSessionUnbound": "尚未綁定，下一則微信訊息將自動開啟新對話",
+      "autoFollowLabel": "桌面新建對話時自動切換微信",
+      "autoFollowDesc": "開啟後，在桌面端目前微信助理工作區新建對話時，微信會自動跟進至該新對話"
     }
   },
   "modulesExtra": {

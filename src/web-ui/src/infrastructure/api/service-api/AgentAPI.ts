@@ -84,6 +84,7 @@ export interface CreateSessionRequest {
   remoteConnectionId?: string;
   remoteSshHost?: string;
   sessionKind?: 'standard' | 'subagent';
+  source?: string;
   relationship?: SessionRelationship;
   deepReviewRunManifest?: ReviewTeamRunManifest;
   reviewTargetEvidence?: ReviewTargetEvidence;

@@ -85,7 +85,9 @@ function makeStatus(overrides: Partial<WeixinStatus> = {}): WeixinStatus {
     active_assistant_id: null,
     active_assistant_name: null,
     active_session_id: null,
+    active_session_title: null,
     proactive_push_enabled: true,
+    auto_follow_new_session: false,
     quota_remaining: 0,
     quota_max: 9,
     quota_exhausted: true,
@@ -232,7 +234,7 @@ describe('WeixinConnectSection', () => {
     expect(container.textContent).toContain('owner:wx_***1234');
   });
 
-  it('toggles proactive push, displays quota hint, and disconnects after confirmation', async () => {
+  it('displays active session title, toggles auto-follow & proactive push, and disconnects after confirmation', async () => {
     const connected = makeStatus({
       connected: true,
       running: true,
@@ -240,6 +242,9 @@ describe('WeixinConnectSection', () => {
       bot_account_id: 'wx-bot-2',
       owner_bound: true,
       owner_peer_hint: 'wx_***8888',
+      active_session_id: 'sess-b',
+      active_session_title: '桌面新对话 B',
+      auto_follow_new_session: false,
       proactive_push_enabled: true,
       quota_remaining: 4,
       quota_max: 9,
@@ -247,10 +252,16 @@ describe('WeixinConnectSection', () => {
       pending_outbound_count: 2,
     });
     remoteConnectMock.weixinStatus.mockResolvedValueOnce(connected);
-    remoteConnectMock.weixinUpdateConfig.mockResolvedValueOnce({
-      ...connected,
-      proactive_push_enabled: false,
-    });
+    remoteConnectMock.weixinUpdateConfig
+      .mockResolvedValueOnce({
+        ...connected,
+        auto_follow_new_session: true,
+      })
+      .mockResolvedValueOnce({
+        ...connected,
+        auto_follow_new_session: true,
+        proactive_push_enabled: false,
+      });
     confirmDangerMock.mockResolvedValueOnce(true);
     remoteConnectMock.weixinStop.mockResolvedValueOnce(makeStatus());
 
@@ -258,17 +269,32 @@ describe('WeixinConnectSection', () => {
       root.render(<WeixinConnectSection />);
     });
 
+    expect(container.textContent).toContain('桌面新对话 B');
     expect(container.textContent).toContain('4/9');
     expect(container.textContent).toContain('queued:2');
     expect(container.textContent).toContain('remoteDevices.weixin.quotaRefreshHint');
 
-    // Toggle proactive switch off
-    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-    expect(checkbox).not.toBeNull();
+    // Toggle auto-follow new session switch on
+    const autoFollowSwitch = container.querySelector(
+      'input[aria-label="remoteDevices.weixin.autoFollowLabel"]',
+    ) as HTMLInputElement | null;
+    expect(autoFollowSwitch).not.toBeNull();
     await act(async () => {
-      checkbox!.click();
+      autoFollowSwitch!.click();
     });
-    expect(remoteConnectMock.weixinUpdateConfig).toHaveBeenCalledWith({
+    expect(remoteConnectMock.weixinUpdateConfig).toHaveBeenNthCalledWith(1, {
+      auto_follow_new_session: true,
+    });
+
+    // Toggle proactive switch off
+    const proactiveSwitch = container.querySelector(
+      'input[aria-label="remoteDevices.weixin.proactivePushLabel"]',
+    ) as HTMLInputElement | null;
+    expect(proactiveSwitch).not.toBeNull();
+    await act(async () => {
+      proactiveSwitch!.click();
+    });
+    expect(remoteConnectMock.weixinUpdateConfig).toHaveBeenNthCalledWith(2, {
       proactive_push_enabled: false,
     });
 
@@ -281,6 +307,24 @@ describe('WeixinConnectSection', () => {
     expect(confirmDangerMock).toHaveBeenCalledTimes(1);
     expect(remoteConnectMock.weixinStop).toHaveBeenCalledWith(true);
     expect(container.textContent).toContain('remoteDevices.weixin.badgeDisconnected');
+  });
+
+  it('shows unbound hint when WeChat is linked without an active conversation yet', async () => {
+    remoteConnectMock.weixinStatus.mockResolvedValueOnce(
+      makeStatus({
+        connected: true,
+        running: true,
+        has_credentials: true,
+        active_session_id: null,
+        active_session_title: null,
+      }),
+    );
+
+    await act(async () => {
+      root.render(<WeixinConnectSection />);
+    });
+
+    expect(container.textContent).toContain('remoteDevices.weixin.activeSessionUnbound');
   });
 
   it('stops polling when QR dialog closes and clears verify loading after first poll', async () => {

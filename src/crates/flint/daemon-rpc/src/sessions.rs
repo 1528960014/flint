@@ -758,6 +758,47 @@ impl SessionMetadata {
                 .and_then(Value::as_bool) == Some(true)
     }
 
+    /// Returns `true` when this persisted session is a regular, non-archived user
+    /// conversation eligible for binding to WeChat (`weixin_bind_session`) or
+    /// reusing for inbound WeChat turns.
+    pub(crate) fn is_weixin_bindable(&self) -> bool {
+        if self.status == SessionStatus::Archived {
+            return false;
+        }
+        if self.session_kind != SessionKind::Standard {
+            return false;
+        }
+        if self.is_hidden_from_user_lists() || self.relationship.is_some() {
+            return false;
+        }
+        if is_weixin_excluded_session_id(&self.session_id) {
+            return false;
+        }
+        let meta_sources = [
+            self.custom_metadata
+                .as_ref()
+                .and_then(|c| c.get("source"))
+                .and_then(Value::as_str),
+            self.custom_metadata
+                .as_ref()
+                .and_then(|c| c.get("kind"))
+                .and_then(Value::as_str),
+            self.custom_metadata
+                .as_ref()
+                .and_then(|c| c.get("origin"))
+                .and_then(Value::as_str),
+            self.extra.get("source").and_then(Value::as_str),
+            self.extra.get("kind").and_then(Value::as_str),
+            self.extra.get("origin").and_then(Value::as_str),
+        ];
+        for src in meta_sources.into_iter().flatten() {
+            if is_weixin_background_source(src) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn normalize_kernel_child_kind(&mut self) {
         if is_internal_runtime_session_id(&self.session_id) {
             self.session_kind = SessionKind::Subagent;
@@ -1634,6 +1675,48 @@ fn record_bucket_mapping_in_memory(
     changed
 }
 
+pub(crate) fn is_weixin_excluded_session_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || is_internal_runtime_session_id(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("flint-delegation-")
+        || lower.starts_with("flint-super-agent-")
+        || lower.starts_with("super_agent")
+        || lower.starts_with("super-agent-")
+        || lower.starts_with("cron-")
+        || lower.starts_with("cron:")
+        || lower.starts_with("heartbeat-")
+        || lower.starts_with("heartbeat:")
+        || lower.starts_with("dispatch-")
+        || lower.starts_with("dispatch:")
+        || lower.starts_with("btw-")
+        || lower.starts_with("btw:")
+}
+
+pub(crate) fn is_weixin_background_source(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "subagent"
+            | "btw"
+            | "review"
+            | "deep_review"
+            | "miniapp"
+            | "delegation"
+            | "super_agent"
+            | "super-agent"
+            | "cron"
+            | "scheduled_job"
+            | "heartbeat"
+            | "worker"
+            | "background"
+            | "collab"
+            | "dispatch"
+    )
+}
+
 /// Thread-safe, atomically persisted local-disk session store.
 pub struct SessionStore {
     token_usage_store: std::sync::OnceLock<Arc<crate::ai_tools::AiToolsStore>>,
@@ -1643,6 +1726,7 @@ pub struct SessionStore {
     product_home_dir: Option<PathBuf>,
     workspace_store: std::sync::Mutex<Option<Arc<crate::workspace::WorkspaceStore>>>,
     acp_bridge: std::sync::Mutex<Option<Arc<crate::acp_bridge::DaemonAcpBridge>>>,
+    weixin_bridge: std::sync::Mutex<Option<Weak<crate::weixin_bridge::DaemonWeixinBridge>>>,
     view_cache: Arc<StdMutex<ViewCache>>,
     inner: Mutex<SessionStoreInner>,
     io_lock: Arc<Mutex<()>>,
@@ -1665,6 +1749,7 @@ impl SessionStore {
             product_home_dir: None,
             workspace_store: std::sync::Mutex::new(None),
             acp_bridge: std::sync::Mutex::new(None),
+            weixin_bridge: std::sync::Mutex::new(None),
             kernel_sessions_root: Default::default(),
             token_usage_store: Default::default(),
             view_cache: Arc::new(StdMutex::new(ViewCache::new(MAX_CACHED_VIEWS))),
@@ -1693,6 +1778,7 @@ impl SessionStore {
             product_home_dir,
             workspace_store: std::sync::Mutex::new(workspace_store),
             acp_bridge: std::sync::Mutex::new(None),
+            weixin_bridge: std::sync::Mutex::new(None),
             kernel_sessions_root: Default::default(),
             token_usage_store: Default::default(),
             view_cache: Arc::new(StdMutex::new(ViewCache::new(MAX_CACHED_VIEWS))),
@@ -1780,6 +1866,49 @@ impl SessionStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Attaches a weak handle to `DaemonWeixinBridge` (avoiding Arc cycles) so
+    /// session create / archive / delete / rename events stay synchronized with
+    /// WeChat binding and optional auto-follow.
+    pub(crate) fn attach_weixin_bridge(&self, bridge: Weak<crate::weixin_bridge::DaemonWeixinBridge>) {
+        let mut slot = self
+            .weixin_bridge
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(bridge);
+    }
+
+    pub(crate) fn get_weixin_bridge(&self) -> Option<Arc<crate::weixin_bridge::DaemonWeixinBridge>> {
+        self.weixin_bridge
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    /// Looks up persisted `SessionMetadata` by `session_id` across all known local
+    /// project and assistant session buckets without creating any directories.
+    pub(crate) async fn find_session_metadata_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionMetadata>, String> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        validate_session_id(trimmed)?;
+        let Some(located) = self
+            .locate_session_dir_async(&SessionScope::default(), trimmed)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let bucket_dir = located.dir;
+        let sid = trimmed.to_string();
+        tokio::task::spawn_blocking(move || read_session_metadata(&bucket_dir, &sid))
+            .await
+            .map_err(|err| format!("Failed to read session metadata: {err}"))?
     }
 
     pub(crate) async fn list_sessions_for_scope(
@@ -2368,6 +2497,16 @@ impl SessionStore {
         input: CreateSessionInput,
         events: &DaemonEventBus,
     ) -> Result<CreateSessionResponse, String> {
+        let (resp, _) = self.create_session_with_status(scope, input, events).await?;
+        Ok(resp)
+    }
+
+    async fn create_session_with_status(
+        &self,
+        scope: SessionScope,
+        input: CreateSessionInput,
+        events: &DaemonEventBus,
+    ) -> Result<(CreateSessionResponse, bool), String> {
         let session_id = match input.session_id.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => {
                 validate_session_id(id)?;
@@ -2390,15 +2529,19 @@ impl SessionStore {
         .map_err(|err| format!("Failed to check existing session: {err}"))??;
 
         if let Some(existing) = existing {
-            return Ok(CreateSessionResponse {
-                session_id: existing.session_id,
-                session_name: existing.session_name,
-                agent_type: existing.agent_type,
-                model_id: (!existing.model_name.trim().is_empty()).then_some(existing.model_name),
-                workspace_path: existing.workspace_path,
-                workspace_id: existing.workspace_id.or(scope.workspace_id),
-                project_workspace_path: existing.project_workspace_path,
-            });
+            return Ok((
+                CreateSessionResponse {
+                    session_id: existing.session_id,
+                    session_name: existing.session_name,
+                    agent_type: existing.agent_type,
+                    model_id: (!existing.model_name.trim().is_empty())
+                        .then_some(existing.model_name),
+                    workspace_path: existing.workspace_path,
+                    workspace_id: existing.workspace_id.or(scope.workspace_id),
+                    project_workspace_path: existing.project_workspace_path,
+                },
+                false,
+            ));
         }
 
         let now = now_unix_ms();
@@ -2473,15 +2616,18 @@ impl SessionStore {
 
         emit_session_created(events, &metadata);
 
-        Ok(CreateSessionResponse {
-            session_id: metadata.session_id,
-            session_name: metadata.session_name,
-            agent_type: metadata.agent_type,
-            model_id: (!metadata.model_name.trim().is_empty()).then_some(metadata.model_name),
-            workspace_path: metadata.workspace_path,
-            workspace_id: metadata.workspace_id,
-            project_workspace_path: metadata.project_workspace_path,
-        })
+        Ok((
+            CreateSessionResponse {
+                session_id: metadata.session_id,
+                session_name: metadata.session_name,
+                agent_type: metadata.agent_type,
+                model_id: (!metadata.model_name.trim().is_empty()).then_some(metadata.model_name),
+                workspace_path: metadata.workspace_path,
+                workspace_id: metadata.workspace_id,
+                project_workspace_path: metadata.project_workspace_path,
+            },
+            true,
+        ))
     }
 
     async fn list_persisted_sessions(
@@ -7062,6 +7208,13 @@ fn parse_create_session_input(req: &Value) -> Result<(SessionScope, CreateSessio
             extra.insert(key.to_string(), val.clone());
         }
     }
+    if let Some(src) = str_field(req, &["source", "origin"]).or_else(|| {
+        req.get("customMetadata")
+            .or_else(|| req.get("custom_metadata"))
+            .and_then(|c| str_field(c, &["source", "origin", "kind"]))
+    }) {
+        extra.insert("source".to_string(), Value::String(src));
+    }
 
     Ok((
         scope,
@@ -7099,6 +7252,30 @@ fn parse_create_session_input(req: &Value) -> Result<(SessionScope, CreateSessio
 /// - Session lifecycle & title CRUD commands: `create_session`, `list_sessions`,
 ///   `delete_session`, `update_session_title`, `restore_session`,
 ///   `restore_session_with_turns`
+fn acp_session_created_new(
+    requested_session_id: Option<&str>,
+    returned_session_id: &str,
+    existed_before: bool,
+    acp_resp: &Value,
+) -> bool {
+    if let Some(explicit) = acp_resp
+        .get("createdNew")
+        .or_else(|| acp_resp.get("created_new"))
+        .and_then(Value::as_bool)
+    {
+        return explicit;
+    }
+    if existed_before {
+        let same_as_requested = requested_session_id
+            .map(str::trim)
+            .is_some_and(|req_id| req_id == returned_session_id.trim());
+        if same_as_requested {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn register_session_commands(router: &mut DaemonRouter, store: Arc<SessionStore>) {
     register_session_commands_with_kernel(router, store, None);
 }
@@ -7121,7 +7298,24 @@ pub fn register_session_commands_with_kernel(
             let kernel = kernel.clone();
             async move {
                 let req = unwrap_request(&params);
+                let create_source = str_field(req, &["source", "origin"]).or_else(|| {
+                    req.get("customMetadata")
+                        .or_else(|| req.get("custom_metadata"))
+                        .and_then(|c| str_field(c, &["source", "origin", "kind"]))
+                });
+                let create_hidden = req
+                    .get("hidden")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || req
+                        .get("customMetadata")
+                        .or_else(|| req.get("custom_metadata"))
+                        .and_then(|c| c.get("hidden"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 let (scope, mut input) = parse_create_session_input(req)?;
+                let has_relationship = input.relationship.is_some();
+                let created_kind = input.session_kind;
                 if let (Some(acp_bridge), Some(ws_store)) =
                     (store.get_acp_bridge(), store.get_workspace_store())
                 {
@@ -7142,6 +7336,17 @@ pub fn register_session_commands_with_kernel(
                     };
                     let is_subagent = matches!(input.session_kind, SessionKind::Subagent);
                     let requested_exec_target = input.extra.get("executionTarget");
+                    let acp_requested_id_existed = match input
+                        .session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(sid) => {
+                            matches!(store.find_session_metadata_by_id(sid).await, Ok(Some(_)))
+                        }
+                        None => false,
+                    };
                     if let Some(acp_resp) = acp_bridge
                         .create_session_if_acp(
                             &ws_store,
@@ -7158,6 +7363,40 @@ pub fn register_session_commands_with_kernel(
                         )
                         .await?
                     {
+                        if let Some(wx) = store.get_weixin_bridge() {
+                            if let Some(sid) = acp_resp
+                                .get("sessionId")
+                                .or_else(|| acp_resp.get("session_id"))
+                                .and_then(Value::as_str)
+                            {
+                                let created_new = acp_session_created_new(
+                                    input.session_id.as_deref(),
+                                    sid,
+                                    acp_requested_id_existed,
+                                    &acp_resp,
+                                );
+                                if created_new {
+                                    let ws_id = acp_resp
+                                        .get("workspaceId")
+                                        .and_then(Value::as_str)
+                                        .or(scope.workspace_id.as_deref());
+                                    let ws_path = acp_resp
+                                        .get("workspacePath")
+                                        .and_then(Value::as_str)
+                                        .or(scope.workspace_path.as_deref());
+                                    wx.on_desktop_session_created(
+                                        sid,
+                                        ws_id,
+                                        ws_path,
+                                        create_source.as_deref(),
+                                        created_kind,
+                                        has_relationship,
+                                        create_hidden,
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
                         return Ok(acp_resp);
                     }
                 }
@@ -7202,7 +7441,23 @@ pub fn register_session_commands_with_kernel(
                     }
                     input.reasoning_model_id = Some(model.id);
                 }
-                let resp = store.create_session(scope, input, &events).await?;
+                let (resp, created_new) = store
+                    .create_session_with_status(scope.clone(), input, &events)
+                    .await?;
+                if created_new {
+                    if let Some(wx) = store.get_weixin_bridge() {
+                        wx.on_desktop_session_created(
+                            &resp.session_id,
+                            scope.workspace_id.as_deref(),
+                            scope.workspace_path.as_deref(),
+                            create_source.as_deref(),
+                            created_kind,
+                            has_relationship,
+                            create_hidden,
+                        )
+                        .await;
+                    }
+                }
                 serde_json::to_value(resp)
                     .map_err(|err| format!("Failed to serialize create_session response: {err}"))
             }
@@ -7289,6 +7544,10 @@ pub fn register_session_commands_with_kernel(
                 if let Some(kernel_mgr) = &km {
                     kernel_mgr.close_session(&session_id);
                 }
+                if let Some(wx) = store.get_weixin_bridge() {
+                    wx.on_sessions_invalidated(std::slice::from_ref(&session_id))
+                        .await;
+                }
                 Ok(Value::Null)
             }
         });
@@ -7307,6 +7566,9 @@ pub fn register_session_commands_with_kernel(
                 let updated = store
                     .update_session_title(scope, &session_id, &title)
                     .await?;
+                if let Some(wx) = store.get_weixin_bridge() {
+                    wx.on_session_title_updated(&session_id).await;
+                }
                 Ok(Value::String(updated))
             }
         });
@@ -7508,6 +7770,10 @@ pub fn register_session_commands_with_kernel(
                 if let Some(kernel_mgr) = &km {
                     kernel_mgr.close_session(&session_id);
                 }
+                if let Some(wx) = store.get_weixin_bridge() {
+                    wx.on_sessions_invalidated(std::slice::from_ref(&session_id))
+                        .await;
+                }
                 Ok(Value::Null)
             }
         });
@@ -7583,6 +7849,10 @@ pub fn register_session_commands_with_kernel(
                 let session_id = required_str_field(req, &["session_id", "sessionId"], "session_id")?;
                 let scope = SessionScope::from_value(req);
                 store.set_session_archived(scope, &session_id, true).await?;
+                if let Some(wx) = store.get_weixin_bridge() {
+                    wx.on_sessions_invalidated(std::slice::from_ref(&session_id))
+                        .await;
+                }
                 Ok(Value::Null)
             }
         });
@@ -7610,6 +7880,11 @@ pub fn register_session_commands_with_kernel(
                 let req = unwrap_request(&params);
                 let scope = SessionScope::from_value(req);
                 let count = store.archive_all_sessions(scope).await?;
+                if count > 0 {
+                    if let Some(wx) = store.get_weixin_bridge() {
+                        wx.on_active_session_may_be_invalidated().await;
+                    }
+                }
                 Ok(Value::from(count))
             }
         });
@@ -12004,5 +12279,36 @@ mod tests {
         assert!(arch_err.contains("corrupt-child"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Unit guard coverage for `acp_session_created_new`.
+    /// End-to-end coverage with a real attached `DaemonAcpBridge` lives in
+    /// `acp_bridge::chief_delivery_tests::acp_create_session_created_new_guard_and_auto_follow`.
+    #[test]
+    fn acp_session_created_new_guard_unit() {
+        assert!(acp_session_created_new(
+            None,
+            "acp_mock_new",
+            false,
+            &serde_json::json!({ "sessionId": "acp_mock_new" })
+        ));
+        assert!(!acp_session_created_new(
+            Some("acp_mock_old"),
+            "acp_mock_old",
+            true,
+            &serde_json::json!({ "sessionId": "acp_mock_old" })
+        ));
+        assert!(acp_session_created_new(
+            Some("acp_mock_old"),
+            "acp_mock_brand_new",
+            true,
+            &serde_json::json!({ "sessionId": "acp_mock_brand_new" })
+        ));
+        assert!(!acp_session_created_new(
+            Some("acp_mock_old"),
+            "acp_mock_old",
+            false,
+            &serde_json::json!({ "sessionId": "acp_mock_old", "createdNew": false })
+        ));
     }
 }

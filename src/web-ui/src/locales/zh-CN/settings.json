@@ -960,7 +960,12 @@
       "qrFailed": "微信扫码登录失败，请重新获取二维码",
       "verifyPlaceholder": "输入微信验证码",
       "verifySubmit": "提交验证",
-      "refreshQr": "刷新二维码"
+      "refreshQr": "刷新二维码",
+      "activeSessionLabel": "当前绑定对话",
+      "activeSessionDesc": "可在左侧对话列表的右键或「…」菜单中一键将微信切换到任意对话",
+      "activeSessionUnbound": "尚未绑定，下一条微信消息将自动开启新对话",
+      "autoFollowLabel": "桌面新建对话时自动切换微信",
+      "autoFollowDesc": "开启后，在桌面端当前微信助理工作区新建对话时，微信会自动跟进到该新对话"
     }
   },
   "modulesExtra": {

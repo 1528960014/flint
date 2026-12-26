@@ -493,6 +493,7 @@ pub fn register_all_commands_with_roots(
         Arc::clone(&workspace_store),
         Arc::clone(&session_store),
     ));
+    session_store.attach_weixin_bridge(Arc::downgrade(&weixin_bridge));
     remote_spark_voice_store.attach_weixin_bridge(Arc::clone(&weixin_bridge));
     let mcp_server = Arc::new(mcp_orchestration::DaemonMcpOrchestrationServer::new(
         roots,

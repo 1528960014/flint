@@ -624,6 +624,7 @@ async fn handle_chat_send(
             let mut create_req = json!({
                 "sessionName": content.chars().take(48).collect::<String>(),
                 "agentType": params.mode.as_deref().unwrap_or("agentic"),
+                "source": "mobile_gateway",
             });
             if let Some(ref ws) = ws {
                 create_req["workspaceId"] = Value::String(ws.id.clone());

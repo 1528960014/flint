@@ -2444,6 +2444,7 @@ impl OrchestrationBackend for DaemonOrchestrationBackend {
                             "agentType": agent_type,
                             "workspacePath": workspace_path,
                             "workspaceId": workspace_id,
+                            "source": "mcp_new_chat",
                         }
                     }),
                 )

@@ -241,6 +241,7 @@ export const localSessionDriver: SessionDriver = {
     const response = await agentAPI.createSession({
       sessionName,
       agentType,
+      source: 'desktop',
       workspacePath,
       projectWorkspacePath,
       executionTarget: config.executionTargetRequest,

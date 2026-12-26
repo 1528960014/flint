@@ -343,6 +343,20 @@
     margin-inline-start: var(--openbitfun-space-1);
   }
 
+  &__inline-item-weixin-badge {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+    margin-inline-start: var(--openbitfun-space-1);
+  }
+
+  &__inline-item-weixin-icon {
+    inline-size: 11px;
+    block-size: 11px;
+    flex-shrink: 0;
+  }
+
   &__inline-item-dispatch-badge {
     flex: 0 1 auto;
     display: inline-flex;

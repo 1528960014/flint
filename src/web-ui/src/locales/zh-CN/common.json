@@ -569,7 +569,13 @@
       "deleteFailed": "删除会话失败",
       "archiveFailed": "归档会话失败",
       "renameFailed": "重命名会话失败",
-      "workspaceBindingMismatch": "该会话属于其他工作区，无法在此处修改。请重新打开 Flint，会话会在其所属工作区下重新加载。"
+      "workspaceBindingMismatch": "该会话属于其他工作区，无法在此处修改。请重新打开 Flint，会话会在其所属工作区下重新加载。",
+      "weixinBadge": "微信",
+      "weixinConnectedTooltip": "微信当前连接此对话",
+      "bindWeixin": "设为微信当前对话",
+      "weixinAlreadyBound": "微信已连接此对话",
+      "weixinBindSuccess": "已将微信切换到「{{name}}」",
+      "weixinBindFailed": "切换微信对话失败"
     },
     "scheduledJobs": {
       "title": "自动化",

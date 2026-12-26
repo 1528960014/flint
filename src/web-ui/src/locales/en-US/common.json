@@ -569,7 +569,13 @@
       "deleteFailed": "Failed to delete session",
       "archiveFailed": "Failed to archive session",
       "renameFailed": "Failed to rename session",
-      "workspaceBindingMismatch": "This session belongs to a different workspace, so it cannot be changed from here. Reopen Flint to reload it under its own workspace."
+      "workspaceBindingMismatch": "This session belongs to a different workspace, so it cannot be changed from here. Reopen Flint to reload it under its own workspace.",
+      "weixinBadge": "WeChat",
+      "weixinConnectedTooltip": "WeChat is currently linked to this conversation",
+      "bindWeixin": "Set as active WeChat chat",
+      "weixinAlreadyBound": "WeChat linked to this chat",
+      "weixinBindSuccess": "Switched WeChat to \"{{name}}\"",
+      "weixinBindFailed": "Failed to switch WeChat conversation"
     },
     "scheduledJobs": {
       "title": "Automations",

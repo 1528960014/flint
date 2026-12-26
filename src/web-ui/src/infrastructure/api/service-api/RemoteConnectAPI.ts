@@ -179,7 +179,9 @@ export interface WeixinStatus {
   active_assistant_id: string | null;
   active_assistant_name: string | null;
   active_session_id: string | null;
+  active_session_title?: string | null;
   proactive_push_enabled: boolean;
+  auto_follow_new_session?: boolean;
   quota_remaining: number;
   quota_max: number;
   quota_exhausted: boolean;
@@ -192,6 +194,7 @@ export interface WeixinStatus {
 export interface WeixinUpdateConfigRequest {
   default_assistant_id?: string | null;
   proactive_push_enabled?: boolean;
+  auto_follow_new_session?: boolean;
 }
 
 export interface AccountLoginResult {
@@ -558,6 +561,19 @@ class RemoteConnectAPIService {
       });
     } catch (e) {
       log.error('weixinUpdateConfig failed', e);
+      throw e;
+    }
+  }
+
+  async weixinBindSession(sessionId: string): Promise<WeixinStatus> {
+    try {
+      return await this.adapter.request<WeixinStatus>('weixin_bind_session', {
+        request: {
+          session_id: sessionId,
+        },
+      });
+    } catch (e) {
+      log.error('weixinBindSession failed', e);
       throw e;
     }
   }

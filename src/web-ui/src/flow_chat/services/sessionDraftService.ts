@@ -150,6 +150,7 @@ export async function materializeSessionDraft(context: FlowChatContext, sessionI
       }
       response ??= await agentAPI.createSession({
         sessionId, requestId: sessionId, sessionName: session.title ?? '', agentType: acpAgentTypeFromSession(session) ?? session.mode ?? 'Standard',
+        source: 'desktop',
         workspaceId: target.id, workspacePath: target.rootPath, projectWorkspacePath: project.rootPath,
         remoteConnectionId: remote ? target.connectionId : undefined,
         remoteSshHost: remote ? target.sshHost : undefined,

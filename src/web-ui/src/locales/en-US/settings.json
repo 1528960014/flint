@@ -960,7 +960,12 @@
       "qrFailed": "WeChat QR login failed. Request a fresh QR code.",
       "verifyPlaceholder": "Enter verification code",
       "verifySubmit": "Submit",
-      "refreshQr": "Refresh QR"
+      "refreshQr": "Refresh QR",
+      "activeSessionLabel": "Bound conversation",
+      "activeSessionDesc": "Right-click or open the \"...\" menu on any conversation in the sidebar to switch WeChat there in one click",
+      "activeSessionUnbound": "Not bound yet; your next WeChat message will start a new conversation",
+      "autoFollowLabel": "Auto-follow new desktop conversations",
+      "autoFollowDesc": "When enabled, creating a new conversation in the active WeChat assistant workspace automatically switches WeChat to it"
     }
   },
   "modulesExtra": {

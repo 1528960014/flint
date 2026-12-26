@@ -13,7 +13,7 @@ import { canCopySessionsOnSurface } from '@/infrastructure/peer-device/peerCapab
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { subscribeOverlayInteraction, createOverlayPortal, Button, Icon, IconButton, Input, Menu, MenuItem, MenuSeparator, OverflowText, StatusPill, Tooltip } from '@openbitfun/ui';
-import { Loader2, Archive, FolderGit2, FolderOpen, Sparkles } from 'lucide-react';
+import { Loader2, Archive, FolderGit2, FolderOpen, MessageCircle, Sparkles } from 'lucide-react';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { useI18n } from '@/infrastructure/i18n';
 import { flowChatStore } from '../../../../../flow_chat/store/FlowChatStore';
@@ -124,7 +124,8 @@ import {
 import { useSessionRowRemovalTransition } from './sessionRowShift';
 import { SessionStatusIndicator } from './SessionStatusIndicator';
 import { createSessionsNavSelector } from './sessionsNavSelector';
-import { aiRenameSessionRow, archiveSessionRow, deleteSessionRow, duplicateSessionRow, openWorktreeWorkspaceRow, renameSessionRow } from './sessionRowActions';
+import { aiRenameSessionRow, archiveSessionRow, bindSessionToWeixinRow, deleteSessionRow, duplicateSessionRow, openWorktreeWorkspaceRow, renameSessionRow } from './sessionRowActions';
+import { useWeixinStatus } from '@/infrastructure/services/weixinStatusStore';
 import {
   beginOptimisticSessionSelection,
   clearOptimisticNavSelection,
@@ -408,6 +409,9 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   /** Session whose copy request is in flight; one copy runs at a time. */
   const [duplicatingSessionId, setDuplicatingSessionId] = useState<string | null>(null);
   const [aiRenamingSessionId, setAiRenamingSessionId] = useState<string | null>(null);
+  const [bindingWeixinSessionId, setBindingWeixinSessionId] = useState<string | null>(null);
+  const weixinStatus = useWeixinStatus();
+  const weixinLinked = Boolean(weixinStatus?.has_credentials);
   const orderingRevision = useSyncExternalStore(
     sessionNavStatusService.subscribeOrdering,
     sessionNavStatusService.getOrderingSnapshot,
@@ -1262,6 +1266,21 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
     [closeSessionMenu, t]
   );
 
+  const handleBindSessionToWeixin = useCallback(
+    async (e: React.MouseEvent, sessionId: string, sessionTitle: string) => {
+      e.stopPropagation();
+      closeSessionMenu();
+      if (bindingWeixinSessionId) return;
+      setBindingWeixinSessionId(sessionId);
+      try {
+        await bindSessionToWeixinRow(sessionId, sessionTitle, t);
+      } finally {
+        setBindingWeixinSessionId(null);
+      }
+    },
+    [bindingWeixinSessionId, closeSessionMenu, t]
+  );
+
   const handleStartEdit = useCallback(
     (e: React.MouseEvent, session: Session) => {
       e.stopPropagation();
@@ -1703,6 +1722,19 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
                           {defaultSessionAction?.sessionId === session.sessionId && (
                             <StatusPill tone="neutral">{t('nav.sessions.defaultSession')}</StatusPill>
                           )}
+                          {weixinLinked && !isArchived && !isChildSession && weixinStatus?.active_session_id === session.sessionId && (
+                            <StatusPill
+                              className="openbitfun-nav-panel__inline-item-weixin-badge"
+                              tone="success"
+                              title={t('nav.sessions.weixinConnectedTooltip')}
+                              aria-label={t('nav.sessions.weixinConnectedTooltip')}
+                              data-testid="nav-session-weixin-badge"
+                              data-session-id={session.sessionId}
+                            >
+                              <MessageCircle className="openbitfun-nav-panel__inline-item-weixin-icon" aria-hidden />
+                              {t('nav.sessions.weixinBadge')}
+                            </StatusPill>
+                          )}
                         </span>
                     {session.importedSource ? (
                       <StatusPill className="openbitfun-nav-panel__inline-item-source-badge" tone="neutral"
@@ -1970,6 +2002,28 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
                           >
                             <span>{t('nav.scheduledJobs.open')}</span>
                           </MenuItem>
+                          {weixinLinked && !isArchived && !isChildSession && !isDispatched && !session.isTransient ? (() => {
+                            const isWeixinBound = weixinStatus?.active_session_id === session.sessionId;
+                            return (
+                              <MenuItem
+                                type="button"
+                                leading={bindingWeixinSessionId === session.sessionId
+                                  ? <Loader2 className="openbitfun-nav-panel__inline-toggle-spinner" aria-hidden />
+                                  : <Icon glyph={MessageCircle} size="sm" />}
+                                onClick={e => { void handleBindSessionToWeixin(e, session.sessionId, sessionTitle); }}
+                                disabled={isWeixinBound || bindingWeixinSessionId === session.sessionId}
+                                title={isWeixinBound ? t('nav.sessions.weixinConnectedTooltip') : undefined}
+                                data-testid="nav-session-menu-bind-weixin"
+                                data-session-id={session.sessionId}
+                              >
+                                <span>
+                                  {isWeixinBound
+                                    ? t('nav.sessions.weixinAlreadyBound')
+                                    : t('nav.sessions.bindWeixin')}
+                                </span>
+                              </MenuItem>
+                            );
+                          })() : null}
                           {worktreeIsolated && worktreeRootPath ? (
                             <MenuItem
                               type="button"
