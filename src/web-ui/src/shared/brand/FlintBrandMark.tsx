@@ -11,7 +11,7 @@ export interface FlintBrandMarkProps
   title?: string;
   /**
    * Visual treatment:
-   * - `app` (default): full white-porcelain & dark-charcoal dial application icon.
+   * - `app` (default): borderless dark-charcoal dial application icon with white F and spark.
    * - `glyph`: box-free transparent F + spark mark (light/dark adaptive) for compact badges/sidebars.
    */
   variant?: FlintBrandMarkVariant;
@@ -87,10 +87,9 @@ const FlintBrandMark: React.FC<FlintBrandMarkProps> = ({
     );
   }
 
-  const shellId = `flint-shell-${instanceId}`;
   const dialId = `flint-dial-${instanceId}`;
-  const topShadeId = `flint-top-shade-${instanceId}`;
   const warmthId = `flint-warmth-${instanceId}`;
+  const rimId = `flint-rim-${instanceId}`;
   const stemId = `flint-stem-${instanceId}`;
   const sparkId = `flint-spark-${instanceId}`;
   const dialClipId = `flint-dial-clip-${instanceId}`;
@@ -110,26 +109,21 @@ const FlintBrandMark: React.FC<FlintBrandMarkProps> = ({
     >
       {title ? <title>{title}</title> : null}
       <defs>
-        <linearGradient id={shellId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="56%" stopColor="#F3F4F6" />
-          <stop offset="100%" stopColor="#DBDDE3" />
-        </linearGradient>
         <linearGradient id={dialId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#272A30" />
-          <stop offset="52%" stopColor="#30343C" />
-          <stop offset="100%" stopColor="#1E2127" />
+          <stop offset="0%" stopColor="#2C3038" />
+          <stop offset="52%" stopColor="#24282F" />
+          <stop offset="100%" stopColor="#191C22" />
         </linearGradient>
-        <linearGradient id={topShadeId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#000000" stopOpacity="0.54" />
-          <stop offset="10%" stopColor="#000000" stopOpacity="0.16" />
-          <stop offset="22%" stopColor="#000000" stopOpacity="0" />
-        </linearGradient>
-        <radialGradient id={warmthId} cx="60%" cy="54%" r="38%">
-          <stop offset="0%" stopColor="#F97316" stopOpacity="0.28" />
-          <stop offset="55%" stopColor="#F97316" stopOpacity="0.05" />
+        <radialGradient id={warmthId} cx="60%" cy="54%" r="40%">
+          <stop offset="0%" stopColor="#F97316" stopOpacity="0.30" />
+          <stop offset="55%" stopColor="#F97316" stopOpacity="0.06" />
           <stop offset="100%" stopColor="#F97316" stopOpacity="0" />
         </radialGradient>
+        <linearGradient id={rimId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.22" />
+          <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.07" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.04" />
+        </linearGradient>
         <linearGradient id={stemId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" />
           <stop offset="72%" stopColor="#F3F5F7" />
@@ -141,20 +135,15 @@ const FlintBrandMark: React.FC<FlintBrandMarkProps> = ({
           <stop offset="100%" stopColor="#E02E1C" />
         </linearGradient>
         <clipPath id={dialClipId}>
-          <rect x="66" y="62" width="380" height="380" rx="84" />
+          <rect x="66" y="62" width="380" height="380" rx="92" />
         </clipPath>
       </defs>
-      <g transform="scale(0.25) translate(256 256) scale(1.09) translate(-256 -252)">
-        <rect x="36" y="32" width="440" height="440" rx="108" fill={`url(#${shellId})`} />
-        <rect x="38" y="34" width="436" height="436" rx="106" fill="none" stroke="#FFFFFF" strokeWidth="3" />
-        <rect x="36" y="32" width="440" height="440" rx="108" fill="none" stroke="#B7BDC6" strokeOpacity="0.55" strokeWidth="3" />
-        <rect x="66" y="62" width="380" height="380" rx="84" fill={`url(#${dialId})`} />
+      <g transform="scale(0.25) translate(256 256) scale(1.26) translate(-256 -252)">
+        <rect x="66" y="62" width="380" height="380" rx="92" fill={`url(#${dialId})`} />
         <g clipPath={`url(#${dialClipId})`}>
-          <rect x="66" y="62" width="380" height="380" fill={`url(#${topShadeId})`} />
           <rect x="66" y="62" width="380" height="380" fill={`url(#${warmthId})`} />
-          <rect x="66" y="64" width="380" height="380" rx="84" fill="none" stroke="#000000" strokeOpacity="0.45" strokeWidth="10" />
         </g>
-        <rect x="66" y="62" width="380" height="380" rx="84" fill="none" stroke="#FFFFFF" strokeOpacity="0.14" strokeWidth="2" />
+        <rect x="67.5" y="63.5" width="377" height="377" rx="90.5" fill="none" stroke={`url(#${rimId})`} strokeWidth="3" />
         <g opacity="0.26" transform="translate(0 9)">
           <path d={STEM_PATH} fill="#000000" />
         </g>

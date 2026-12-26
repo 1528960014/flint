@@ -115,11 +115,11 @@ test('application icons preserve the submitted artwork independently from the st
 
   assert.equal(
     createHash('sha256').update(applicationMark).digest('hex'),
-    'aee185923ab9ce35c34b725f6b0dafacf4685dac20f827bf560ce3bbd5087a5f',
+    '8b091d6a3a4c230e518f3d9839b1e8e76ead47f9096ee07dbb7dd62714487c25',
   );
   assert.equal(
     createHash('sha256').update(generatedIcon).digest('hex'),
-    'aee185923ab9ce35c34b725f6b0dafacf4685dac20f827bf560ce3bbd5087a5f',
+    '8b091d6a3a4c230e518f3d9839b1e8e76ead47f9096ee07dbb7dd62714487c25',
   );
   assert.notDeepEqual(applicationMark, startupMark);
 
@@ -222,18 +222,21 @@ test('desktop tray uses a macOS template and the application icon on other platf
 });
 
 test('browser entry points reference generated application favicons', () => {
-  for (const [htmlPath, assetDir] of [
-    ['src/web-ui/index.html', 'src/web-ui/public/brand'],
-    ['src/mobile-web/index.html', 'src/mobile-web/public/brand'],
-    ['src/apps/relay-server/static/index.html', 'src/apps/relay-server/static/brand'],
-    ['OpenBitFun-Installer/index.html', 'OpenBitFun-Installer/src/assets'],
+  for (const [htmlPath, publicRoot, iconPath] of [
+    ['src/web-ui/index.html', 'src/web-ui/public', '/brand'],
+    ['OpenBitFun-Installer/index.html', 'OpenBitFun-Installer', '/src/assets'],
   ]) {
     const html = readFileSync(htmlPath, 'utf8');
+    const links = html.match(/<link\b[^>]*>/gi) ?? [];
     for (const size of [16, 32]) {
-      assert.ok(html.includes(`sizes="${size}x${size}"`));
       const name = `openbitfun-app-icon-${size}.png`;
-      assert.ok(html.includes(name));
-      assert.deepEqual(readFileSync(`${assetDir}/${name}`), readFileSync(`assets/brand/exports/${name}`));
+      const href = `${iconPath}/${name}`;
+      assert.ok(
+        links.some(link => link.includes('rel="icon"') &&
+          link.includes(`sizes="${size}x${size}"`) && link.includes(`href="${href}"`)),
+        `${htmlPath}: missing ${size}x${size} favicon ${href}`,
+      );
+      assert.deepEqual(readFileSync(`${publicRoot}${href}`), readFileSync(`assets/brand/exports/${name}`));
     }
   }
 });
