@@ -25,14 +25,165 @@ use crate::types::{
     ActiveThreadEntry, ActiveThreadStatus, ApprovalItem, ApprovalKind, ApprovalStatus,
     AssistantProfileCard, ChiefConfig, ChiefDeliveryTarget, DelegationBinding, DelegationProgress,
     DelegationRecord,
-    DelegationStatus, DigestCategory, DigestTrack, GlobalPoolStats, GlobalTimelineEntry,
-    MissionArtifact, MissionKind, MissionRecord, MissionStatus, ProactiveAlert, ProactiveAlertKind,
-    ProactiveAlertStatus, TimelineEntryStatus, UpdateQueuedExecutionRequest, WorkerHandoff,
-    WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus,
-    WorkflowDraftStep, DEFAULT_CHIEF_ID, DEFAULT_STALL_THRESHOLD_SECS,
+    DelegationStatus, DigestCategory, DigestTrack, GitTreeSnapshot, GlobalPoolStats,
+    GlobalTimelineEntry, MissionArtifact, MissionKind, MissionRecord, MissionStatus,
+    MissionVerifyEvidence, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
+    TimelineEntryStatus, UpdateQueuedExecutionRequest, WorkerHandoff, WorkerMandate,
+    WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus, WorkflowDraftStep,
+    WriteScopeAudit, DEFAULT_CHIEF_ID, DEFAULT_SEND_BACK_LIMIT, DEFAULT_STALL_THRESHOLD_SECS,
+    DEFAULT_WORKFLOW_MAX_ROUNDS,
 };
 
-const SCHEMA_VERSION: i64 = 10;
+/// Generation-scoped delegation cleanup target so stale post-send-back cleanup
+/// never deletes or cancels a newer attempt reusing the same session (N21).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationCleanupTarget {
+    pub delegation_id: String,
+    pub session_id: String,
+    pub old_turn_id: Option<String>,
+    pub old_attempt_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttemptCleanupTarget {
+    pub mission_ids: Vec<String>,
+    pub worker_ids: Vec<String>,
+    pub delegation_sessions: Vec<(String, String, Option<String>)>,
+    pub delegation_generations: Vec<DelegationCleanupTarget>,
+    pub verify_job_ids: Vec<String>,
+}
+
+/// Transaction-level CAS preconditions for [`SuperAgentStore::execute_send_back_atomic`]
+/// so stale auto-reject callbacks (with or without `verifySpec`) can never double-bounce
+/// or trip the circuit breaker across generations (N02).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SendBackCasGuard<'a> {
+    pub expected_status: Option<DelegationStatus>,
+    /// `None` skips the check (explicit manual send-back);
+    /// `Some(None)` requires `missions.verify_attempt_id IS NULL`;
+    /// `Some(Some(tok))` requires exact match `missions.verify_attempt_id = tok`.
+    pub expected_verify_attempt: Option<Option<&'a str>>,
+    /// When `Some(tid)`, requires `delegations.turn_id = tid`.
+    pub expected_turn_id: Option<&'a str>,
+}
+
+/// Internal SQLite persistence wrapper for [`MissionVerifyEvidence`] so
+/// `command_index` and `attempt_id` remain durable for state-machine checks
+/// while the public RPC DTO matches the frozen contract without leaking them (N14).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedVerifyEvidence {
+    #[serde(flatten)]
+    evidence: MissionVerifyEvidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt_id: Option<String>,
+}
+
+fn encode_verify_evidence(evidence: &MissionVerifyEvidence) -> Result<String> {
+    let persisted = PersistedVerifyEvidence {
+        evidence: evidence.clone(),
+        command_index: evidence.command_index,
+        attempt_id: evidence.attempt_id.clone(),
+    };
+    Ok(serde_json::to_string(&persisted)?)
+}
+
+fn decode_verify_evidence(raw: &str) -> Option<MissionVerifyEvidence> {
+    let persisted: PersistedVerifyEvidence = serde_json::from_str(raw).ok()?;
+    let mut ev = persisted.evidence;
+    ev.command_index = persisted.command_index;
+    ev.attempt_id = persisted.attempt_id;
+    Some(ev)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DelegationWaitingBinding {
+    pub kind: Option<String>,
+    pub job_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub attempt_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RedoExpectedState {
+    pub expected_updated_at: String,
+    pub expected_status: MissionStatus,
+    pub expected_send_back_count: u32,
+    pub expected_workflow_round: u32,
+    pub expected_attempt_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum SendBackTxOutcome {
+    CircuitBroken {
+        review_mission: MissionRecord,
+        target_mission: MissionRecord,
+        edge_count: u32,
+        wf_round: u32,
+        message: String,
+        cleanup: AttemptCleanupTarget,
+    },
+    Bounced {
+        review_mission: MissionRecord,
+        target_mission: MissionRecord,
+        #[allow(dead_code)]
+        intermediate_mission_ids: Vec<String>,
+        next_send_back_count: u32,
+        next_workflow_round: u32,
+        edge_limit: u32,
+        max_rounds: u32,
+        cleanup: AttemptCleanupTarget,
+    },
+}
+
+const SCHEMA_VERSION: i64 = 13;
+
+const MIGRATE_V13: &str = "
+    ALTER TABLE missions ADD COLUMN manual_blocked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE missions ADD COLUMN redone_by_mission_id TEXT;
+    ALTER TABLE delegations ADD COLUMN waiting_kind TEXT;
+    ALTER TABLE delegations ADD COLUMN waiting_job_id TEXT;
+    ALTER TABLE delegations ADD COLUMN waiting_turn_id TEXT;
+    ALTER TABLE delegations ADD COLUMN waiting_attempt_id TEXT;
+    ALTER TABLE workflow_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS workflow_meta (
+        workflow_id TEXT PRIMARY KEY,
+        max_rounds INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    PRAGMA user_version = 13;
+";
+
+const MIGRATE_V12: &str = "
+    ALTER TABLE missions ADD COLUMN verify_attempt_id TEXT;
+    ALTER TABLE missions ADD COLUMN active_verify_job_id TEXT;
+    ALTER TABLE missions ADD COLUMN active_verify_cmd_index INTEGER;
+    ALTER TABLE worker_runs ADD COLUMN baseline_snapshot_json TEXT;
+    PRAGMA user_version = 12;
+";
+
+const MIGRATE_V11: &str = "
+    ALTER TABLE missions ADD COLUMN verify_spec_json TEXT;
+    ALTER TABLE missions ADD COLUMN verify_rounds_used INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE missions ADD COLUMN last_verify_evidence_json TEXT;
+    ALTER TABLE missions ADD COLUMN review_of_mission_id TEXT;
+    ALTER TABLE missions ADD COLUMN on_reject_mission_id TEXT;
+    ALTER TABLE missions ADD COLUMN send_back_limit INTEGER NOT NULL DEFAULT 2;
+    ALTER TABLE missions ADD COLUMN send_back_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE missions ADD COLUMN workflow_round INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE missions ADD COLUMN max_rounds INTEGER NOT NULL DEFAULT 4;
+    ALTER TABLE missions ADD COLUMN last_send_back_reason TEXT;
+    ALTER TABLE missions ADD COLUMN discard_reason TEXT;
+    ALTER TABLE missions ADD COLUMN redone_from_mission_id TEXT;
+    ALTER TABLE missions ADD COLUMN scope_audit_json TEXT;
+    ALTER TABLE missions ADD COLUMN baseline_snapshot_json TEXT;
+    ALTER TABLE workflow_drafts ADD COLUMN max_rounds INTEGER NOT NULL DEFAULT 4;
+    ALTER TABLE workflow_drafts ADD COLUMN frozen_at TEXT;
+    ALTER TABLE workflow_drafts ADD COLUMN plan_hash TEXT;
+    PRAGMA user_version = 11;
+";
 
 const MIGRATE_V10: &str = "
     ALTER TABLE workflow_drafts ADD COLUMN chief_delivery_json TEXT;
@@ -85,7 +236,17 @@ const MIGRATE_V5: &str = "
 
 const MISSION_COLUMNS: &str = "id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
     title, summary, kind, status, retry_count, max_retries, created_at, updated_at,
-    workflow_id, depends_on_json, artifacts_json";
+    workflow_id, depends_on_json, artifacts_json,
+    verify_spec_json, verify_rounds_used, last_verify_evidence_json,
+    review_of_mission_id, on_reject_mission_id,
+    send_back_limit, send_back_count, workflow_round, max_rounds,
+    last_send_back_reason, discard_reason, redone_from_mission_id,
+    scope_audit_json, baseline_snapshot_json,
+    verify_attempt_id, active_verify_job_id, active_verify_cmd_index";
+
+const WORKFLOW_DRAFT_COLUMNS: &str = "id, title, summary, source, status, workspace_path,
+    project_workspace_id, steps_json, launched_workflow_id, created_at, updated_at,
+    max_rounds, frozen_at, plan_hash";
 
 const MIGRATE_V4: &str = "
     CREATE TABLE delegations (
@@ -461,6 +622,15 @@ impl SuperAgentStore {
             if current < 10 {
                 tx.execute_batch(MIGRATE_V10)?;
             }
+            if current < 11 {
+                tx.execute_batch(MIGRATE_V11)?;
+            }
+            if current < 12 {
+                tx.execute_batch(MIGRATE_V12)?;
+            }
+            if current < 13 {
+                tx.execute_batch(MIGRATE_V13)?;
+            }
             tx.commit()?;
             if let Err(error) = db.execute_batch(TIMELINE_FTS_SQL) {
                 log::warn!(
@@ -600,18 +770,108 @@ impl SuperAgentStore {
         Ok(())
     }
 
+    fn resolve_or_init_workflow_max_rounds_on(
+        tx: &rusqlite::Transaction<'_>,
+        workflow_id: &str,
+        requested_max_rounds: u32,
+        now: &str,
+    ) -> Result<u32> {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT max_rounds FROM workflow_meta WHERE workflow_id = ?1",
+                [workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(cap) = existing {
+            return Ok(cap.clamp(1, 12) as u32);
+        }
+        // For pre-v13 legacy workflows, anchor on the earliest mission's cap (never MAX).
+        let legacy: Option<i64> = tx
+            .query_row(
+                "SELECT max_rounds FROM missions
+                 WHERE workflow_id = ?1 OR id = ?1
+                 ORDER BY created_at ASC, rowid ASC
+                 LIMIT 1",
+                [workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let cap = legacy
+            .unwrap_or_else(|| i64::from(requested_max_rounds.clamp(1, 12)))
+            .clamp(1, 12);
+        tx.execute(
+            "INSERT INTO workflow_meta (workflow_id, max_rounds, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(workflow_id) DO NOTHING",
+            params![workflow_id, cap, now],
+        )?;
+        Ok(cap as u32)
+    }
+
+    /// Reads the authoritative persisted `max_rounds` cap for a workflow (N07).
+    pub fn get_workflow_max_rounds(&self, workflow_id: &str) -> Result<Option<u32>> {
+        let db = self.connect()?;
+        let meta: Option<i64> = db
+            .query_row(
+                "SELECT max_rounds FROM workflow_meta WHERE workflow_id = ?1",
+                [workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(cap) = meta {
+            return Ok(Some(cap.clamp(1, 12) as u32));
+        }
+        let legacy: Option<i64> = db
+            .query_row(
+                "SELECT max_rounds FROM missions
+                 WHERE workflow_id = ?1 OR id = ?1
+                 ORDER BY created_at ASC, rowid ASC
+                 LIMIT 1",
+                [workflow_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(legacy.map(|c| c.clamp(1, 12) as u32))
+    }
+
     fn insert_mission_on(
         tx: &rusqlite::Transaction<'_>,
         mission: &MissionRecord,
         workers: &[WorkerRunRecord],
         delegation: Option<(&DelegationRecord, &WorkerMandate, &str)>,
     ) -> Result<()> {
+        let effective_max_rounds = if let Some(wf_id) = mission
+            .workflow_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Self::resolve_or_init_workflow_max_rounds_on(
+                tx,
+                wf_id,
+                mission.max_rounds,
+                &mission.updated_at,
+            )?
+        } else {
+            mission.max_rounds.clamp(1, 12)
+        };
         tx.execute(
             "INSERT INTO missions (
                 id, lead_assistant_id, delegated_by_chief, item_id, workspace_path,
                 title, summary, kind, status, retry_count, max_retries, created_at, updated_at,
-                workflow_id, depends_on_json, artifacts_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                workflow_id, depends_on_json, artifacts_json,
+                verify_spec_json, verify_rounds_used, last_verify_evidence_json,
+                review_of_mission_id, on_reject_mission_id,
+                send_back_limit, send_back_count, workflow_round, max_rounds,
+                last_send_back_reason, discard_reason, redone_from_mission_id,
+                scope_audit_json, baseline_snapshot_json,
+                verify_attempt_id, active_verify_job_id, active_verify_cmd_index
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
+                ?31, ?32, ?33
+             )",
             params![
                 mission.id,
                 mission.lead_assistant_id,
@@ -629,6 +889,39 @@ impl SuperAgentStore {
                 mission.workflow_id,
                 serde_json::to_string(&mission.depends_on_mission_ids)?,
                 serde_json::to_string(&mission.artifacts)?,
+                mission
+                    .verify_spec
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                i64::from(mission.verify_rounds_used),
+                mission
+                    .last_verify_evidence
+                    .as_ref()
+                    .map(encode_verify_evidence)
+                    .transpose()?,
+                mission.review_of_mission_id,
+                mission.on_reject_mission_id,
+                i64::from(mission.send_back_limit),
+                i64::from(mission.send_back_count),
+                i64::from(mission.workflow_round),
+                i64::from(effective_max_rounds),
+                mission.last_send_back_reason,
+                mission.discard_reason,
+                mission.redone_from_mission_id,
+                mission
+                    .scope_audit
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                mission
+                    .baseline_snapshot
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                mission.verify_attempt_id,
+                mission.active_verify_job_id,
+                mission.active_verify_cmd_index.map(|i| i as i64),
             ],
         )?;
         for worker in workers {
@@ -677,7 +970,7 @@ impl SuperAgentStore {
             .optional()?)
     }
 
-    pub(super) fn delegation_mandate(&self, mission_id: &str) -> Result<Option<WorkerMandate>> {
+    pub fn delegation_mandate(&self, mission_id: &str) -> Result<Option<WorkerMandate>> {
         let value: Option<String> = self
             .connect()?
             .query_row(
@@ -692,7 +985,9 @@ impl SuperAgentStore {
     pub fn bind_delegation(&self, id: &str, binding: DelegationBinding<'_>) -> Result<bool> {
         let updated = self.connect()?.execute(
             "UPDATE delegations SET target_workspace_id = ?1, project_workspace_id = ?2,
-                 session_id = ?3, turn_id = ?4, engine = ?5, reused_session = ?6, updated_at = ?7
+                 session_id = ?3, turn_id = ?4, engine = ?5, reused_session = ?6,
+                 waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                 waiting_attempt_id = NULL, updated_at = ?7
              WHERE delegation_id = ?8 AND status = 'starting' AND session_id IS NULL",
             params![
                 binding.target_workspace_id,
@@ -706,6 +1001,43 @@ impl SuperAgentStore {
             ],
         )?;
         Ok(updated == 1)
+    }
+
+    /// Reads the persisted waiting ownership metadata for a delegation (N01).
+    pub fn get_delegation_waiting_binding(
+        &self,
+        id: &str,
+    ) -> Result<Option<DelegationWaitingBinding>> {
+        let row = self
+            .connect()?
+            .query_row(
+                "SELECT waiting_kind, waiting_job_id, waiting_turn_id, waiting_attempt_id
+                 FROM delegations WHERE delegation_id = ?1",
+                [id],
+                |r| {
+                    Ok(DelegationWaitingBinding {
+                        kind: r.get(0)?,
+                        job_id: r.get(1)?,
+                        turn_id: r.get(2)?,
+                        attempt_id: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Atomically checks if a mission is marked `manual_blocked` (circuit-broken) (N06).
+    pub fn is_mission_manual_blocked(&self, mission_id: &str) -> Result<bool> {
+        let blocked: Option<i64> = self
+            .connect()?
+            .query_row(
+                "SELECT manual_blocked FROM missions WHERE id = ?1",
+                [mission_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(blocked.unwrap_or(0) != 0)
     }
 
     /// Race the claim atomically: once the executor has its mandate, it is immutable.
@@ -779,23 +1111,88 @@ impl SuperAgentStore {
         status: DelegationStatus,
         report: Option<&str>,
     ) -> Result<bool> {
+        self.transition_delegation_cas(id, status, report, None, None)
+    }
+
+    /// Atomically transitions a delegation with optional expected `status` and
+    /// `missions.verify_attempt_id` CAS guards so stale callbacks can never cross
+    /// into a new attempt after a send-back or redo (N02).
+    pub fn transition_delegation_cas(
+        &self,
+        id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+        expected_status: Option<DelegationStatus>,
+        expected_verify_attempt_id: Option<&str>,
+    ) -> Result<bool> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = now_rfc3339();
-        let mission: Option<String> = tx.query_row(
-            "UPDATE delegations SET status = ?1, last_report = COALESCE(?2, last_report), updated_at = ?3
-             WHERE delegation_id = ?4 AND status IN ('starting', 'running', 'waiting') AND status != ?1
-                 AND (?1 NOT IN ('running', 'waiting', 'completed') OR session_id IS NOT NULL)
-             RETURNING mission_id",
-            params![status.as_str(), report, now, id], |row| row.get(0),
-        ).optional()?;
-        if let Some(mission_id) = mission.as_ref() {
-            tx.execute("UPDATE missions SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status != 'cancelled'",
-                params![status.mission_status().as_str(), now, mission_id])?;
-            Self::refresh_mission_on(&tx, mission_id)?;
+        let row: Option<(String, String, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT d.mission_id, d.status, d.session_id, m.verify_attempt_id
+                 FROM delegations d
+                 JOIN missions m ON m.id = d.mission_id
+                 WHERE d.delegation_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((mission_id, cur_status, cur_session, cur_attempt)) = row else {
+            return Ok(false);
+        };
+        if !matches!(cur_status.as_str(), "starting" | "running" | "waiting")
+            || cur_status == status.as_str()
+        {
+            return Ok(false);
         }
+        if let Some(exp) = expected_status {
+            if cur_status != exp.as_str() {
+                return Ok(false);
+            }
+        }
+        if let Some(exp_attempt) = expected_verify_attempt_id {
+            if cur_attempt.as_deref() != Some(exp_attempt) {
+                return Ok(false);
+            }
+        }
+        if matches!(
+            status,
+            DelegationStatus::Running | DelegationStatus::Waiting | DelegationStatus::Completed
+        ) && cur_session.is_none()
+        {
+            return Ok(false);
+        }
+        let now = now_rfc3339();
+        let clear_waiting = status != DelegationStatus::Waiting;
+        let changed = if clear_waiting {
+            tx.execute(
+                "UPDATE delegations
+                 SET status = ?1, last_report = COALESCE(?2, last_report),
+                     waiting_kind = NULL, waiting_job_id = NULL,
+                     waiting_turn_id = NULL, waiting_attempt_id = NULL,
+                     updated_at = ?3
+                 WHERE delegation_id = ?4 AND status = ?5",
+                params![status.as_str(), report, now, id, cur_status],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE delegations
+                 SET status = ?1, last_report = COALESCE(?2, last_report), updated_at = ?3
+                 WHERE delegation_id = ?4 AND status = ?5",
+                params![status.as_str(), report, now, id, cur_status],
+            )?
+        };
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE missions SET status = ?1, updated_at = ?2
+             WHERE id = ?3 AND status != 'cancelled' AND manual_blocked = 0",
+            params![status.mission_status().as_str(), now, mission_id],
+        )?;
+        Self::refresh_mission_on(&tx, &mission_id)?;
         tx.commit()?;
-        Ok(mission.is_some())
+        Ok(true)
     }
 
     /// Parks a delegation in `waiting` while its bound session still runs
@@ -803,27 +1200,116 @@ impl SuperAgentStore {
     /// this also refreshes an already-`waiting` row so repeated defers can
     /// update the waiting report, and it keeps the mission mapped to `running`.
     pub fn defer_delegation_to_waiting(&self, id: &str, report: &str) -> Result<bool> {
+        self.defer_delegation_to_waiting_with_binding(id, report, Some("wake"), None, None)
+    }
+
+    /// Parks a delegation in `waiting` with explicit waiting ownership metadata
+    /// (`waiting_kind`, `waiting_job_id`, `waiting_attempt_id`) so wake callbacks
+    /// and verify callbacks never interfere with each other (N01).
+    pub fn defer_delegation_to_waiting_with_binding(
+        &self,
+        id: &str,
+        report: &str,
+        waiting_kind: Option<&str>,
+        waiting_job_ids: Option<&[String]>,
+        waiting_attempt_id: Option<&str>,
+    ) -> Result<bool> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_rfc3339();
-        let mission: Option<String> = tx.query_row(
-            "UPDATE delegations SET status = 'waiting', last_report = ?2, updated_at = ?3
-             WHERE delegation_id = ?4 AND status IN ('starting', 'running', 'waiting')
-                 AND session_id IS NOT NULL
-             RETURNING mission_id",
-            params!["waiting", report, now, id],
-            |row| row.get(0),
-        )
-        .optional()?;
+        let job_id_val = waiting_job_ids.and_then(|ids| {
+            if ids.is_empty() {
+                None
+            } else if ids.len() == 1 {
+                Some(ids[0].clone())
+            } else {
+                serde_json::to_string(ids).ok()
+            }
+        });
+        let mission: Option<String> = tx
+            .query_row(
+                "UPDATE delegations
+                 SET status = 'waiting', last_report = ?1,
+                     waiting_kind = COALESCE(?2, waiting_kind),
+                     waiting_job_id = COALESCE(?3, waiting_job_id),
+                     waiting_turn_id = COALESCE(turn_id, waiting_turn_id),
+                     waiting_attempt_id = COALESCE(?4, waiting_attempt_id),
+                     updated_at = ?5
+                 WHERE delegation_id = ?6 AND status IN ('starting', 'running', 'waiting')
+                     AND session_id IS NOT NULL
+                 RETURNING mission_id",
+                params![report, waiting_kind, job_id_val, waiting_attempt_id, now, id],
+                |row| row.get(0),
+            )
+            .optional()?;
         if let Some(mission_id) = mission.as_ref() {
             tx.execute(
-                "UPDATE missions SET status = 'running', updated_at = ?1 WHERE id = ?2 AND status != 'cancelled'",
+                "UPDATE missions SET status = 'running', updated_at = ?1
+                 WHERE id = ?2 AND status != 'cancelled' AND manual_blocked = 0",
                 params![now, mission_id],
             )?;
             Self::refresh_mission_on(&tx, mission_id)?;
         }
         tx.commit()?;
         Ok(mission.is_some())
+    }
+
+    /// Resumes ONLY a delegation parked specifically for a wake job matching
+    /// `(session_id, job_id)` — never touches verify-gate waiting delegations (N01).
+    pub fn resume_wake_delegation_cas(
+        &self,
+        delegation_id: &str,
+        session_id: &str,
+        job_id: &str,
+    ) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT d.mission_id, d.waiting_kind, d.waiting_job_id, m.active_verify_job_id
+                 FROM delegations d
+                 JOIN missions m ON m.id = d.mission_id
+                 WHERE d.delegation_id = ?1
+                   AND d.status = 'waiting'
+                   AND d.session_id = ?2",
+                params![delegation_id, session_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((mission_id, waiting_kind, waiting_job_id, active_verify_job)) = row else {
+            return Ok(false);
+        };
+        if active_verify_job.is_some() || waiting_kind.as_deref() != Some("wake") {
+            return Ok(false);
+        }
+        if let Some(bound_jobs) = waiting_job_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let matches_job = if bound_jobs.trim_start().starts_with('[') {
+                serde_json::from_str::<Vec<String>>(bound_jobs)
+                    .is_ok_and(|ids| ids.iter().any(|id| id == job_id))
+            } else {
+                bound_jobs == job_id
+            };
+            if !matches_job {
+                return Ok(false);
+            }
+        }
+        let now = now_rfc3339();
+        let changed = tx.execute(
+            "UPDATE delegations
+             SET status = 'running', updated_at = ?1
+             WHERE delegation_id = ?2 AND status = 'waiting' AND waiting_kind = 'wake'",
+            params![now, delegation_id],
+        )?;
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE missions SET status = 'running', updated_at = ?1
+             WHERE id = ?2 AND status != 'cancelled' AND manual_blocked = 0",
+            params![now, mission_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub(super) fn claim_runnable_delegations(
@@ -838,6 +1324,7 @@ impl SuperAgentStore {
                  FROM delegations d
                  JOIN missions m ON m.id = d.mission_id
                  WHERE d.status = 'queued'
+                   AND m.manual_blocked = 0
                    AND m.status NOT IN ('completed', 'failed', 'cancelled')
                    AND NOT EXISTS (
                      SELECT 1 FROM json_each(m.depends_on_json) dep
@@ -885,13 +1372,36 @@ impl SuperAgentStore {
 
     /// Recursively cancels any `planned` downstream missions that depend on a failed or cancelled
     /// upstream mission so queued chained delegations/workers never hang indefinitely.
+    ///
+    /// When `expected_upstream_attempt_id` is `Some(expected)`, the transaction verifies that
+    /// the upstream mission is STILL in `('failed', 'cancelled')` AND still on the exact
+    /// attempt (`IS ?expected`, NULL-safe); otherwise it returns an empty list as a stale no-op (N22).
     pub(super) fn cascade_blocked_downstream_missions(
         &self,
         upstream_mission_id: &str,
         reason: &str,
+        expected_upstream_attempt_id: Option<Option<&str>>,
     ) -> Result<Vec<MissionRecord>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let upstream_row: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT status, verify_attempt_id FROM missions WHERE id = ?1",
+                [upstream_mission_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((upstream_status, upstream_attempt_id)) = upstream_row else {
+            return Ok(Vec::new());
+        };
+        if !matches!(upstream_status.as_str(), "failed" | "cancelled") {
+            return Ok(Vec::new());
+        }
+        if let Some(exp_attempt) = expected_upstream_attempt_id {
+            if upstream_attempt_id.as_deref() != exp_attempt {
+                return Ok(Vec::new());
+            }
+        }
         let now = now_rfc3339();
         let report_text = if reason.trim().is_empty() {
             "Upstream mission did not complete; downstream relay cancelled automatically"
@@ -990,6 +1500,1109 @@ impl SuperAgentStore {
         }
         tx.commit()?;
         Ok(mission)
+    }
+
+    pub fn set_mission_baseline_snapshot(
+        &self,
+        mission_id: &str,
+        snapshot: &GitTreeSnapshot,
+    ) -> Result<()> {
+        let json = serde_json::to_string(snapshot)?;
+        self.connect()?.execute(
+            "UPDATE missions SET baseline_snapshot_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, now_rfc3339(), mission_id],
+        )?;
+        Ok(())
+    }
+
+    /// Invalidates any pre-existing mission baseline snapshot before recapturing
+    /// a fresh attempt baseline so a capture/persist failure never silently reuses
+    /// a stale snapshot (P1-05).
+    pub fn clear_mission_baseline_snapshot(&self, mission_id: &str) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE missions SET baseline_snapshot_json = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now_rfc3339(), mission_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_worker_baseline_snapshot(
+        &self,
+        worker_id: &str,
+    ) -> Result<Option<GitTreeSnapshot>> {
+        let raw: Option<String> = self
+            .connect()?
+            .query_row(
+                "SELECT baseline_snapshot_json FROM worker_runs WHERE id = ?1",
+                params![worker_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// Stores the per-worker/attempt baseline snapshot only if not yet recorded so
+    /// restarts/resumes preserve the original attempt baseline.
+    pub fn set_worker_baseline_snapshot_if_empty(
+        &self,
+        worker_id: &str,
+        snapshot: &GitTreeSnapshot,
+    ) -> Result<bool> {
+        let json = serde_json::to_string(snapshot)?;
+        let changed = self.connect()?.execute(
+            "UPDATE worker_runs SET baseline_snapshot_json = ?1, updated_at = ?2
+             WHERE id = ?3 AND (baseline_snapshot_json IS NULL OR baseline_snapshot_json = '')",
+            params![json, now_rfc3339(), worker_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn set_mission_scope_audit(&self, mission_id: &str, audit: &WriteScopeAudit) -> Result<()> {
+        let json = serde_json::to_string(audit)?;
+        self.connect()?.execute(
+            "UPDATE missions SET scope_audit_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, now_rfc3339(), mission_id],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically binds a verification-gate attempt token on an active mission
+    /// and parks its delegation in `waiting` before launching check commands.
+    pub fn prepare_verify_attempt(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        attempt_id: &str,
+        waiting_report: &str,
+    ) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let dlg_updated = tx.execute(
+            "UPDATE delegations
+             SET status = 'waiting', last_report = ?1,
+                 waiting_kind = 'verify', waiting_job_id = NULL,
+                 waiting_turn_id = turn_id, waiting_attempt_id = ?2,
+                 updated_at = ?3
+             WHERE delegation_id = ?4 AND mission_id = ?5
+               AND status IN ('starting', 'running', 'waiting')
+               AND session_id IS NOT NULL",
+            params![waiting_report, attempt_id, now, delegation_id, mission_id],
+        )?;
+        if dlg_updated != 1 {
+            return Ok(false);
+        }
+        let msn_updated = tx.execute(
+            "UPDATE missions SET status = 'running', verify_attempt_id = ?1,
+                    active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?2
+             WHERE id = ?3 AND status NOT IN ('cancelled', 'failed', 'completed') AND manual_blocked = 0",
+            params![attempt_id, now, mission_id],
+        )?;
+        if msn_updated != 1 {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Records the currently running verification-gate command index and optional
+    /// pre-reserved background job ID atomically BEFORE spawning the process so
+    /// early callbacks, redo, and cancel always observe ownership (P1-10 + N01).
+    pub fn register_active_verify_command(
+        &self,
+        mission_id: &str,
+        attempt_id: &str,
+        cmd_index: usize,
+        job_id: Option<&str>,
+    ) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let changed = tx.execute(
+            "UPDATE missions SET active_verify_cmd_index = ?1, active_verify_job_id = ?2, updated_at = ?3
+             WHERE id = ?4 AND verify_attempt_id = ?5
+               AND status NOT IN ('cancelled', 'failed', 'completed') AND manual_blocked = 0",
+            params![cmd_index as i64, job_id, now, mission_id, attempt_id],
+        )?;
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE delegations
+             SET waiting_kind = 'verify', waiting_job_id = ?1,
+                 waiting_attempt_id = ?2, updated_at = ?3
+             WHERE mission_id = ?4 AND status = 'waiting' AND waiting_attempt_id = ?2",
+            params![job_id, attempt_id, now, mission_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Clears ownership of an actively cancelled verify-gate job and lands the
+    /// delegation in recoverable `interrupted` state (never stranded in `waiting`) (P1-10).
+    pub fn cancel_active_verify_command(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        expected_attempt_id: Option<&str>,
+        expected_job_id: Option<&str>,
+        expected_cmd_index: Option<usize>,
+        reason: &str,
+    ) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT status, verify_attempt_id, active_verify_job_id, active_verify_cmd_index
+                 FROM missions WHERE id = ?1",
+                params![mission_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((mission_status, cur_attempt, cur_job, cur_cmd_idx)) = row else {
+            return Ok(false);
+        };
+        if matches!(mission_status.as_str(), "cancelled" | "failed" | "completed") {
+            return Ok(false);
+        }
+        let dlg_status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM delegations WHERE delegation_id = ?1 AND mission_id = ?2",
+                params![delegation_id, mission_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dlg_status.as_deref() != Some("waiting") {
+            return Ok(false);
+        }
+        if let Some(exp_attempt) = expected_attempt_id {
+            if cur_attempt.as_deref() != Some(exp_attempt) {
+                return Ok(false);
+            }
+        }
+        if let Some(exp_job) = expected_job_id {
+            if cur_job.as_deref() != Some(exp_job) {
+                return Ok(false);
+            }
+        }
+        if let Some(exp_idx) = expected_cmd_index {
+            if cur_cmd_idx != Some(exp_idx as i64) {
+                return Ok(false);
+            }
+        }
+        let now = now_rfc3339();
+        let next_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+        tx.execute(
+            "UPDATE missions
+             SET verify_attempt_id = ?1, active_verify_job_id = NULL,
+                 active_verify_cmd_index = NULL, updated_at = ?2
+             WHERE id = ?3",
+            params![next_attempt, now, mission_id],
+        )?;
+        tx.execute(
+            "UPDATE delegations
+             SET status = 'interrupted', last_report = ?1,
+                 waiting_kind = NULL, waiting_job_id = NULL,
+                 waiting_turn_id = NULL, waiting_attempt_id = NULL,
+                 updated_at = ?2
+             WHERE delegation_id = ?3 AND status = 'waiting'",
+            params![reason, now, delegation_id],
+        )?;
+        Self::refresh_mission_on(&tx, mission_id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Collects all owned verify-gate job IDs currently registered on the given missions (P1-10).
+    pub fn active_verify_job_ids_for_missions(
+        &self,
+        mission_ids: &[String],
+    ) -> Result<Vec<String>> {
+        if mission_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.connect()?;
+        let mut out = Vec::new();
+        for mid in mission_ids {
+            if let Some(job_id) = db
+                .query_row(
+                    "SELECT active_verify_job_id FROM missions WHERE id = ?1",
+                    [mid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+            {
+                if !out.contains(&job_id) {
+                    out.push(job_id);
+                }
+            }
+            if let Some(dlg_job_id) = db
+                .query_row(
+                    "SELECT waiting_job_id FROM delegations WHERE mission_id = ?1 AND waiting_kind = 'verify'",
+                    [mid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+            {
+                if !out.contains(&dlg_job_id) {
+                    out.push(dlg_job_id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Atomically validates verify-job ownership (`attempt_id`, `job_id`,
+    /// `cmd_index`, and active `waiting` state) and persists the evidence once.
+    /// Returns `Ok(false)` for stale, cancelled, superseded, or duplicate callbacks.
+    pub fn consume_verify_result_atomic(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        expected_attempt_id: Option<&str>,
+        expected_job_id: Option<&str>,
+        expected_cmd_index: Option<usize>,
+        evidence: &MissionVerifyEvidence,
+        next_rounds_used: Option<u32>,
+    ) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT status, verify_attempt_id, active_verify_job_id, active_verify_cmd_index
+                 FROM missions WHERE id = ?1",
+                params![mission_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((mission_status, cur_attempt, cur_job, cur_cmd_idx)) = row else {
+            return Ok(false);
+        };
+        if matches!(mission_status.as_str(), "cancelled" | "failed" | "completed") {
+            return Ok(false);
+        }
+        let dlg_status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM delegations WHERE delegation_id = ?1 AND mission_id = ?2",
+                params![delegation_id, mission_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dlg_status.as_deref() != Some("waiting") {
+            return Ok(false);
+        }
+        if let Some(exp_attempt) = expected_attempt_id {
+            if cur_attempt.as_deref() != Some(exp_attempt) {
+                return Ok(false);
+            }
+        }
+        if let Some(exp_job) = expected_job_id {
+            if cur_job.as_deref() != Some(exp_job) {
+                return Ok(false);
+            }
+        }
+        if let Some(exp_idx) = expected_cmd_index {
+            if cur_cmd_idx != Some(exp_idx as i64) {
+                return Ok(false);
+            }
+        }
+        let json = encode_verify_evidence(evidence)?;
+        let now = now_rfc3339();
+        let changed = if let Some(rounds) = next_rounds_used {
+            tx.execute(
+                "UPDATE missions SET last_verify_evidence_json = ?1, verify_rounds_used = ?2,
+                        active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?3
+                 WHERE id = ?4 AND status NOT IN ('cancelled', 'failed', 'completed') AND manual_blocked = 0",
+                params![json, i64::from(rounds), now, mission_id],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE missions SET last_verify_evidence_json = ?1,
+                        active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?2
+                 WHERE id = ?3 AND status NOT IN ('cancelled', 'failed', 'completed') AND manual_blocked = 0",
+                params![json, now, mission_id],
+            )?
+        };
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn set_mission_verify_evidence(
+        &self,
+        mission_id: &str,
+        evidence: &MissionVerifyEvidence,
+        verify_rounds_used: Option<u32>,
+    ) -> Result<()> {
+        let json = encode_verify_evidence(evidence)?;
+        let now = now_rfc3339();
+        if let Some(rounds) = verify_rounds_used {
+            self.connect()?.execute(
+                "UPDATE missions SET last_verify_evidence_json = ?1, verify_rounds_used = ?2, updated_at = ?3 WHERE id = ?4",
+                params![json, i64::from(rounds), now, mission_id],
+            )?;
+        } else {
+            self.connect()?.execute(
+                "UPDATE missions SET last_verify_evidence_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![json, now, mission_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn set_mission_needs_approval_with_reason(
+        &self,
+        mission_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        tx.execute(
+            "UPDATE missions SET status = 'needs_approval', manual_blocked = 1, last_send_back_reason = ?1,
+                    active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?2
+             WHERE id = ?3 AND status != 'cancelled'",
+            params![reason, now, mission_id],
+        )?;
+        // Keep delegation non-completed so restart reconciliation never flips
+        // a circuit-broken review mission back to `completed`.
+        tx.execute(
+            "UPDATE delegations SET status = 'interrupted', last_report = ?1,
+                    waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                    waiting_attempt_id = NULL, updated_at = ?2
+             WHERE mission_id = ?3 AND status != 'cancelled'",
+            params![reason, now, mission_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically discards `old_mission_id` (recording `discard_reason`), guards
+    /// against duplicate/concurrent redos via authoritative `redone_by_mission_id`
+    /// and CAS on `expected`, re-reads authoritative dependencies/bindings/counters
+    /// inside the write transaction (P1-16), preserves stable `workflow_id` when
+    /// replacing a dynamic chain root (N08), inserts the replacement strictly as
+    /// `planned`/`queued` so scheduling always runs through the unified runnable
+    /// predicate, and rebinds waiting downstream `planned` missions.
+    pub(super) fn redo_mission_atomic(
+        &self,
+        old_mission_id: &str,
+        discard_reason: &str,
+        expected: &RedoExpectedState,
+        new_mission: &mut MissionRecord,
+        new_workers: &[WorkerRunRecord],
+        new_delegation: Option<(&mut DelegationRecord, &WorkerMandate, &str)>,
+    ) -> Result<AttemptCleanupTarget> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approval_queue WHERE mission_id = ?1
+             AND status IN ('applying', 'needs_review'))",
+            [old_mission_id],
+            |row| row.get(0),
+        )?;
+        if busy {
+            bail!("Cannot redo mission {old_mission_id} while an approval is applying or needs manual review");
+        }
+        let old_mission: MissionRecord = tx
+            .query_row(
+                &format!("SELECT {MISSION_COLUMNS} FROM missions WHERE id = ?1"),
+                [old_mission_id],
+                read_mission,
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("Mission not found: {old_mission_id}"))?;
+        let already_replaced: Option<String> = tx
+            .query_row(
+                "SELECT redone_by_mission_id FROM missions WHERE id = ?1",
+                [old_mission_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if already_replaced.is_some() {
+            bail!("Mission {old_mission_id} has already been redone");
+        }
+        if old_mission.status == MissionStatus::Cancelled {
+            bail!("Mission {old_mission_id} is already cancelled and cannot be redone");
+        }
+        // CAS against the snapshot read before constructing the redo replacement (P1-16).
+        if old_mission.updated_at != expected.expected_updated_at
+            || old_mission.status != expected.expected_status
+            || old_mission.send_back_count != expected.expected_send_back_count
+            || old_mission.workflow_round != expected.expected_workflow_round
+            || old_mission.verify_attempt_id != expected.expected_attempt_id
+        {
+            bail!("Mission {old_mission_id} changed concurrently and cannot be redone with stale state");
+        }
+
+        // Check whether any downstream mission treats this mission as a dynamic chain root (N08).
+        let has_dynamic_dependents: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM missions m
+                WHERE m.id != ?1 AND (
+                    m.workflow_id = ?1
+                    OR m.review_of_mission_id = ?1
+                    OR m.on_reject_mission_id = ?1
+                    OR EXISTS (SELECT 1 FROM json_each(m.depends_on_json) WHERE value = ?1)
+                )
+            )",
+            [old_mission_id],
+            |r| r.get(0),
+        )?;
+        let stable_workflow_id = old_mission
+            .workflow_id
+            .clone()
+            .or_else(|| has_dynamic_dependents.then(|| old_mission_id.to_owned()));
+
+        // Re-apply authoritative bindings, edges, and counters read inside the write tx (P1-16).
+        new_mission.workflow_id = stable_workflow_id.clone();
+        new_mission.depends_on_mission_ids = old_mission.depends_on_mission_ids.clone();
+        new_mission.review_of_mission_id = old_mission.review_of_mission_id.clone();
+        new_mission.on_reject_mission_id = old_mission.on_reject_mission_id.clone();
+        new_mission.send_back_limit = old_mission.send_back_limit;
+        new_mission.send_back_count = old_mission.send_back_count;
+        new_mission.workflow_round = old_mission.workflow_round;
+        new_mission.max_rounds = old_mission.max_rounds;
+        new_mission.last_send_back_reason = old_mission.last_send_back_reason.clone();
+        // Always enter as Planned/Queued so scheduling runs through the unified runnable gate.
+        new_mission.status = MissionStatus::Planned;
+
+        let mut cleanup = AttemptCleanupTarget::default();
+        cleanup.mission_ids.push(old_mission_id.to_owned());
+        if let Some(job_id) = old_mission.active_verify_job_id.clone().filter(|s| !s.trim().is_empty()) {
+            cleanup.verify_job_ids.push(job_id);
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM worker_runs WHERE mission_id = ?1 AND superseded_by IS NULL",
+            )?;
+            let rows = stmt.query_map([old_mission_id], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                cleanup.worker_ids.push(row?);
+            }
+        }
+        {
+            let mut stmt = tx.prepare(
+                "SELECT delegation_id, session_id, turn_id, waiting_job_id FROM delegations WHERE mission_id = ?1",
+            )?;
+            let rows = stmt.query_map([old_mission_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (dlg_id, sid, tid, wjob) = row?;
+                if let Some(session_id) = sid.filter(|s| !s.trim().is_empty()) {
+                    cleanup.delegation_generations.push(DelegationCleanupTarget {
+                        delegation_id: dlg_id.clone(),
+                        session_id: session_id.clone(),
+                        old_turn_id: tid.clone(),
+                        old_attempt_id: old_mission.verify_attempt_id.clone(),
+                    });
+                    cleanup.delegation_sessions.push((dlg_id, session_id, tid));
+                }
+                if let Some(job_id) = wjob.filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with('[')) {
+                    if !cleanup.verify_job_ids.contains(&job_id) {
+                        cleanup.verify_job_ids.push(job_id);
+                    }
+                }
+            }
+        }
+
+        let now = now_rfc3339();
+        let next_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+        let updated_old = tx.execute(
+            "UPDATE missions SET status = 'cancelled', discard_reason = ?1,
+                    workflow_id = COALESCE(workflow_id, ?2),
+                    redone_by_mission_id = ?3,
+                    verify_attempt_id = ?4, active_verify_job_id = NULL,
+                    active_verify_cmd_index = NULL, updated_at = ?5
+             WHERE id = ?6 AND status != 'cancelled' AND redone_by_mission_id IS NULL",
+            params![
+                discard_reason,
+                stable_workflow_id,
+                new_mission.id,
+                next_attempt,
+                now,
+                old_mission_id
+            ],
+        )?;
+        if updated_old != 1 {
+            bail!("Mission {old_mission_id} changed concurrently and cannot be redone");
+        }
+        tx.execute(
+            "UPDATE approval_queue SET status = 'superseded', decision_note = ?1, resolved_at = ?2
+             WHERE mission_id = ?3 AND status = 'pending'",
+            params![format!("Redone: {discard_reason}"), now, old_mission_id],
+        )?;
+        tx.execute(
+            "UPDATE worker_runs SET status = 'stopped', finished_at = ?1, updated_at = ?1
+             WHERE mission_id = ?2 AND superseded_by IS NULL
+               AND (status NOT IN ('merged', 'completed', 'failed', 'stopped') OR runtime_live = 1)",
+            params![now, old_mission_id],
+        )?;
+        tx.execute(
+            "UPDATE delegations SET status = 'cancelled',
+                    waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                    waiting_attempt_id = NULL,
+                    updated_at = ?1, last_report = ?2
+             WHERE mission_id = ?3 AND status IN ('queued', 'starting', 'running', 'waiting', 'interrupted')",
+            params![now, format!("Discarded for redo: {discard_reason}"), old_mission_id],
+        )?;
+
+        let dlg_for_insert = match new_delegation {
+            Some((dlg, mandate, epoch)) => {
+                dlg.status = DelegationStatus::Queued;
+                Some((&*dlg, mandate, epoch))
+            }
+            None => None,
+        };
+        Self::insert_mission_on(&tx, new_mission, new_workers, dlg_for_insert)?;
+
+        // Rebind planned downstream missions referencing the discarded mission ID
+        // and ensure they share the stable workflow_id (N08).
+        tx.execute(
+            "UPDATE missions AS m SET depends_on_json = (
+                 SELECT json_group_array(CASE WHEN d.value = ?1 THEN ?2 ELSE d.value END)
+                 FROM json_each(m.depends_on_json) d
+             ), workflow_id = COALESCE(m.workflow_id, ?3), updated_at = ?4
+             WHERE m.status = 'planned'
+               AND m.id != ?1 AND m.id != ?2
+               AND EXISTS (SELECT 1 FROM json_each(m.depends_on_json) WHERE value = ?1)",
+            params![old_mission_id, new_mission.id, stable_workflow_id, now],
+        )?;
+        tx.execute(
+            "UPDATE missions SET review_of_mission_id = ?2, workflow_id = COALESCE(workflow_id, ?3), updated_at = ?4
+             WHERE status = 'planned' AND review_of_mission_id = ?1 AND id != ?1 AND id != ?2",
+            params![old_mission_id, new_mission.id, stable_workflow_id, now],
+        )?;
+        tx.execute(
+            "UPDATE missions SET on_reject_mission_id = ?2, workflow_id = COALESCE(workflow_id, ?3), updated_at = ?4
+             WHERE status = 'planned' AND on_reject_mission_id = ?1 AND id != ?1 AND id != ?2",
+            params![old_mission_id, new_mission.id, stable_workflow_id, now],
+        )?;
+
+        tx.commit()?;
+        Ok(cleanup)
+    }
+
+    /// Fully atomic send-back executed inside a single `BEGIN IMMEDIATE` write
+    /// transaction:
+    /// - Optionally enforces CAS (`expected_status`, `expected_verify_attempt_id`)
+    ///   on the review mission/delegation BEFORE mutating counts or states (N02),
+    ///   returning `Ok(None)` with zero side effects when stale.
+    /// - Re-reads review/target bindings, statuses, and workflow round counts
+    /// - Validates same `workflow_id`, true upstream ancestry, and restartable targets
+    /// - Trips dual circuit breakers atomically (setting BOTH mission to `needs_approval`
+    ///   and delegation to `interrupted` so restarts never misread it as `completed`)
+    /// - Otherwise resets target, review, AND all intermediate nodes along `target -> ... -> review`,
+    ///   clears their `last_verify_evidence_json` / `verify_rounds_used` / active verify jobs,
+    ///   rotates `verify_attempt_id`, and returns exact cleanup targets for post-commit teardown.
+    pub(super) fn execute_send_back_atomic(
+        &self,
+        review_mission_id: &str,
+        reason: &str,
+        completion_report: Option<&str>,
+        cas: SendBackCasGuard<'_>,
+    ) -> Result<Option<SendBackTxOutcome>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+
+        let review = tx
+            .query_row(
+                &format!("SELECT {MISSION_COLUMNS} FROM missions WHERE id = ?1"),
+                [review_mission_id],
+                read_mission,
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("Mission not found: {review_mission_id}"))?;
+        // N02: Verify expected attempt token (NULL-safe), delegation status, and turn_id
+        // INSIDE the write transaction so a concurrent manual send-back cannot cause
+        // double-bounce or spurious circuit-breaker tripping across generations.
+        if let Some(exp_attempt) = cas.expected_verify_attempt {
+            if review.verify_attempt_id.as_deref() != exp_attempt {
+                return Ok(None);
+            }
+        }
+        if cas.expected_status.is_some() || cas.expected_turn_id.is_some() {
+            let dlg_row: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT status, turn_id FROM delegations WHERE mission_id = ?1",
+                    [review_mission_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((cur_dlg_status, cur_dlg_turn_id)) = dlg_row else {
+                return Ok(None);
+            };
+            if let Some(exp_status) = cas.expected_status {
+                if cur_dlg_status != exp_status.as_str() {
+                    return Ok(None);
+                }
+            }
+            if let Some(exp_turn) = cas.expected_turn_id {
+                if cur_dlg_turn_id.as_deref() != Some(exp_turn) {
+                    return Ok(None);
+                }
+            }
+        }
+        let check_attempt = i64::from(cas.expected_verify_attempt.is_some());
+        let expected_attempt_val = cas.expected_verify_attempt.flatten();
+        if review.status == MissionStatus::Cancelled {
+            bail!("Review mission {review_mission_id} is cancelled and cannot send back");
+        }
+        let review_replaced: Option<String> = tx
+            .query_row(
+                "SELECT redone_by_mission_id FROM missions WHERE id = ?1",
+                [review_mission_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if review_replaced.is_some() {
+            bail!("Review mission {review_mission_id} has been replaced by a redo");
+        }
+        let target_mission_id = review
+            .on_reject_mission_id
+            .clone()
+            .or_else(|| review.review_of_mission_id.clone())
+            .ok_or_else(|| {
+                anyhow!("Mission {review_mission_id} has no onRejectMissionId or reviewOfMissionId configured")
+            })?;
+        let target = tx
+            .query_row(
+                &format!("SELECT {MISSION_COLUMNS} FROM missions WHERE id = ?1"),
+                [&target_mission_id],
+                read_mission,
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("Bounce-back target mission not found: {target_mission_id}"))?;
+        if target.status == MissionStatus::Cancelled {
+            bail!("Bounce-back target mission {target_mission_id} is cancelled");
+        }
+        let target_replaced: Option<String> = tx
+            .query_row(
+                "SELECT redone_by_mission_id FROM missions WHERE id = ?1",
+                [&target_mission_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if target_replaced.is_some() {
+            bail!("Bounce-back target mission {target_mission_id} has been replaced by a redo");
+        }
+        let wf_id = match (review.workflow_id.as_deref(), target.workflow_id.as_deref()) {
+            (Some(rw), Some(tw)) if !rw.trim().is_empty() && rw == tw => rw.to_owned(),
+            // N18: Dynamic root dispatch (A -> B -> R where A has workflow_id = None and
+            // descendants inherited A.id). Let the full DAG ancestor traversal below prove
+            // true upstream ancestry instead of requiring direct dependency on A.
+            (Some(rw), None) if !rw.trim().is_empty() && rw == target.id => rw.to_owned(),
+            _ => bail!(
+                "Cannot send back across workflows: review '{}' ({:?}) -> target '{}' ({:?})",
+                review.id,
+                review.workflow_id,
+                target.id,
+                target.workflow_id
+            ),
+        };
+
+        // Load workflow DAG to prove true upstream ancestry AND find all intermediate nodes.
+        let wf_missions: Vec<MissionRecord> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {MISSION_COLUMNS} FROM missions WHERE workflow_id = ?1 OR id = ?1"
+            ))?;
+            let rows = stmt.query_map([&wf_id], read_mission)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut by_id: HashMap<String, &MissionRecord> = HashMap::new();
+        let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
+        let mut wf_max_seen_round: u32 = review.workflow_round.max(target.workflow_round);
+        for m in &wf_missions {
+            wf_max_seen_round = wf_max_seen_round.max(m.workflow_round);
+            by_id.insert(m.id.clone(), m);
+            for dep in &m.depends_on_mission_ids {
+                children_map
+                    .entry(dep.clone())
+                    .or_default()
+                    .push(m.id.clone());
+            }
+        }
+        // Single source of truth for workflow total round cap (N07): never MAX across appended nodes.
+        let wf_max_rounds_cap = Self::resolve_or_init_workflow_max_rounds_on(
+            &tx,
+            &wf_id,
+            target.max_rounds.min(review.max_rounds),
+            &now,
+        )?;
+        // Ancestors of review (walking backward from review).
+        let mut ancestors: HashSet<String> = HashSet::new();
+        let mut stack = review.depends_on_mission_ids.clone();
+        while let Some(node) = stack.pop() {
+            if ancestors.insert(node.clone()) {
+                if let Some(m) = by_id.get(&node) {
+                    for dep in &m.depends_on_mission_ids {
+                        stack.push(dep.clone());
+                    }
+                }
+            }
+        }
+        if !ancestors.contains(&target_mission_id) {
+            bail!(
+                "Bounce-back target '{target_mission_id}' is not an upstream ancestor of review mission '{review_mission_id}' in workflow '{wf_id}'"
+            );
+        }
+        // Descendants of target (walking forward from target).
+        let mut descendants: HashSet<String> = HashSet::new();
+        let mut fstack = children_map
+            .get(&target_mission_id)
+            .cloned()
+            .unwrap_or_default();
+        while let Some(node) = fstack.pop() {
+            if descendants.insert(node.clone()) {
+                if let Some(kids) = children_map.get(&node) {
+                    for k in kids {
+                        fstack.push(k.clone());
+                    }
+                }
+            }
+        }
+        let mut intermediate_ids: Vec<String> = descendants
+            .intersection(&ancestors)
+            .filter(|id| *id != &target_mission_id && *id != review_mission_id)
+            .cloned()
+            .collect();
+        intermediate_ids.sort();
+
+        let edge_count = review.send_back_count;
+        let edge_limit = review.send_back_limit;
+        let wf_round = wf_max_seen_round;
+        let max_rounds = wf_max_rounds_cap.clamp(1, 12);
+
+        if edge_count >= edge_limit || wf_round >= max_rounds {
+            let reason_label = if edge_count >= edge_limit {
+                format!("per-edge send-back limit reached ({edge_count}/{edge_limit})")
+            } else {
+                format!("workflow round limit reached ({wf_round}/{max_rounds})")
+            };
+            let msg = format!(
+                "Send-back circuit breaker tripped for '{}': {reason_label}. Last reason: {reason}",
+                review.title
+            );
+            let mut cleanup = AttemptCleanupTarget::default();
+            cleanup.mission_ids.push(review_mission_id.to_owned());
+            if let Some(job_id) = review.active_verify_job_id.clone().filter(|s| !s.is_empty()) {
+                cleanup.verify_job_ids.push(job_id);
+            }
+            // Capture FULL old-generation runtime ownership before tripping circuit breaker (N12).
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM worker_runs WHERE mission_id = ?1 AND superseded_by IS NULL",
+                )?;
+                let rows = stmt.query_map([review_mission_id], |r| r.get::<_, String>(0))?;
+                for row in rows {
+                    cleanup.worker_ids.push(row?);
+                }
+            }
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT delegation_id, session_id, turn_id, waiting_job_id
+                     FROM delegations WHERE mission_id = ?1",
+                )?;
+                let rows = stmt.query_map([review_mission_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (dlg_id, sid, tid, wjob) = row?;
+                    if let Some(session_id) = sid.filter(|s| !s.trim().is_empty()) {
+                        cleanup.delegation_generations.push(DelegationCleanupTarget {
+                            delegation_id: dlg_id.clone(),
+                            session_id: session_id.clone(),
+                            old_turn_id: tid.clone(),
+                            old_attempt_id: review.verify_attempt_id.clone(),
+                        });
+                        cleanup.delegation_sessions.push((dlg_id, session_id, tid));
+                    }
+                    if let Some(job_id) = wjob.filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with('[')) {
+                        if !cleanup.verify_job_ids.contains(&job_id) {
+                            cleanup.verify_job_ids.push(job_id);
+                        }
+                    }
+                }
+            }
+            let report_to_save = completion_report
+                .map(|r| format!("{msg}\n\n{r}"))
+                .unwrap_or_else(|| msg.clone());
+            let next_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+            // Persist `manual_blocked = 1` so restart reconciliation / worker refresh
+            // never flips a circuit-broken review mission back to `completed` (N06).
+            let updated_m = tx.execute(
+                "UPDATE missions SET status = 'needs_approval', manual_blocked = 1,
+                        last_send_back_reason = ?1, verify_attempt_id = ?2,
+                        active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?3
+                 WHERE id = ?4 AND status != 'cancelled' AND send_back_count = ?5
+                   AND (?6 = 0 OR verify_attempt_id IS ?7)",
+                params![
+                    msg,
+                    next_attempt,
+                    now,
+                    review_mission_id,
+                    i64::from(edge_count),
+                    check_attempt,
+                    expected_attempt_val,
+                ],
+            )?;
+            if updated_m != 1 {
+                return Ok(None);
+            }
+            let updated_d = tx.execute(
+                "UPDATE delegations SET status = 'interrupted', last_report = ?1,
+                        waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                        waiting_attempt_id = NULL, updated_at = ?2
+                 WHERE mission_id = ?3 AND status != 'cancelled'
+                   AND (?4 IS NULL OR status = ?4)
+                   AND (?5 IS NULL OR turn_id = ?5)",
+                params![
+                    report_to_save,
+                    now,
+                    review_mission_id,
+                    cas.expected_status.map(DelegationStatus::as_str),
+                    cas.expected_turn_id,
+                ],
+            )?;
+            if updated_d != 1 && (cas.expected_status.is_some() || cas.expected_turn_id.is_some()) {
+                return Ok(None);
+            }
+            tx.commit()?;
+            return Ok(Some(SendBackTxOutcome::CircuitBroken {
+                review_mission: review,
+                target_mission: target,
+                edge_count,
+                wf_round,
+                message: msg,
+                cleanup,
+            }));
+        }
+
+        // Verify all affected nodes (target, intermediates, review) have a delegation
+        // so we never leave a worker-only mission stuck in `planned` with no runnable unit.
+        let mut affected_ids = Vec::with_capacity(2 + intermediate_ids.len());
+        affected_ids.push(target_mission_id.clone());
+        affected_ids.extend(intermediate_ids.iter().cloned());
+        affected_ids.push(review_mission_id.to_owned());
+
+        let mut cleanup = AttemptCleanupTarget::default();
+        for aid in &affected_ids {
+            let m = by_id
+                .get(aid)
+                .ok_or_else(|| anyhow!("Affected mission missing: {aid}"))?;
+            if m.status == MissionStatus::Cancelled {
+                bail!("Cannot send back: affected mission {aid} is cancelled");
+            }
+            let dlg_row: Option<(String, Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT delegation_id, session_id, turn_id FROM delegations WHERE mission_id = ?1",
+                    [aid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((dlg_id, sid, tid)) = dlg_row else {
+                bail!(
+                    "Cannot send back: mission '{}' ({aid}) has no delegation execution unit to rerun",
+                    m.title
+                );
+            };
+            cleanup.mission_ids.push(aid.clone());
+            if let Some(session_id) = sid.filter(|s| !s.trim().is_empty()) {
+                cleanup.delegation_generations.push(DelegationCleanupTarget {
+                    delegation_id: dlg_id.clone(),
+                    session_id: session_id.clone(),
+                    old_turn_id: tid.clone(),
+                    old_attempt_id: m.verify_attempt_id.clone(),
+                });
+                cleanup.delegation_sessions.push((dlg_id, session_id, tid));
+            }
+            if let Some(job_id) = m.active_verify_job_id.clone().filter(|s| !s.is_empty()) {
+                cleanup.verify_job_ids.push(job_id);
+            }
+        }
+
+        let next_send_back_count = edge_count + 1;
+        let next_workflow_round = wf_round + 1;
+        let review_note = format!(
+            "[Sent back to {target_mission_id} (edge bounce #{next_send_back_count}, round {next_workflow_round}/{max_rounds})]: {reason}"
+        );
+        let intermediate_note = format!(
+            "[Invalidated by review send-back {review_mission_id} -> {target_mission_id} (round {next_workflow_round}/{max_rounds})]: waiting for upstream rerun"
+        );
+        let target_feedback = format!(
+            "## Review Sent Back (Round {next_workflow_round}/{max_rounds})\nReason: {reason}"
+        );
+
+        // Update workflow-wide round counter (including dynamic root whose workflow_id is NULL).
+        tx.execute(
+            "UPDATE missions SET workflow_round = MAX(workflow_round, ?1), updated_at = ?2 WHERE workflow_id = ?3 OR id = ?3",
+            params![i64::from(next_workflow_round), now, wf_id],
+        )?;
+
+        // Reset review mission + clear verify evidence + rotate attempt token.
+        let rev_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+        let rev_updated = tx.execute(
+            "UPDATE missions SET status = 'planned', send_back_count = ?1, workflow_round = ?2,
+                    last_send_back_reason = ?3, last_verify_evidence_json = NULL,
+                    verify_rounds_used = 0, verify_attempt_id = ?4,
+                    active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?5
+             WHERE id = ?6 AND status != 'cancelled' AND send_back_count = ?7
+               AND (?8 = 0 OR verify_attempt_id IS ?9)",
+            params![
+                i64::from(next_send_back_count),
+                i64::from(next_workflow_round),
+                reason,
+                rev_attempt,
+                now,
+                review_mission_id,
+                i64::from(edge_count),
+                check_attempt,
+                expected_attempt_val,
+            ],
+        )?;
+        if rev_updated != 1 {
+            return Ok(None);
+        }
+        let rev_dlg_updated = tx.execute(
+            "UPDATE delegations SET status = 'queued', session_id = NULL, turn_id = NULL,
+                    waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                    waiting_attempt_id = NULL,
+                    last_report = ?1, updated_at = ?2
+             WHERE mission_id = ?3 AND status != 'cancelled'
+               AND (?4 IS NULL OR status = ?4)
+               AND (?5 IS NULL OR turn_id = ?5)",
+            params![
+                review_note,
+                now,
+                review_mission_id,
+                cas.expected_status.map(DelegationStatus::as_str),
+                cas.expected_turn_id,
+            ],
+        )?;
+        if rev_dlg_updated != 1 {
+            if cas.expected_status.is_some() || cas.expected_turn_id.is_some() {
+                return Ok(None);
+            }
+            bail!("Review delegation for {review_mission_id} could not be requeued");
+        }
+
+        // Reset all intermediate dependency nodes between target and review.
+        for mid in &intermediate_ids {
+            let int_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+            let int_updated = tx.execute(
+                "UPDATE missions SET status = 'planned', workflow_round = ?1,
+                        last_verify_evidence_json = NULL, verify_rounds_used = 0,
+                        verify_attempt_id = ?2, active_verify_job_id = NULL,
+                        active_verify_cmd_index = NULL, updated_at = ?3
+                 WHERE id = ?4 AND status != 'cancelled'",
+                params![i64::from(next_workflow_round), int_attempt, now, mid],
+            )?;
+            if int_updated != 1 {
+                bail!("Intermediate mission {mid} modified concurrently during send-back");
+            }
+            let int_dlg_updated = tx.execute(
+                "UPDATE delegations SET status = 'queued', session_id = NULL, turn_id = NULL,
+                        waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                        waiting_attempt_id = NULL,
+                        last_report = ?1, updated_at = ?2
+                 WHERE mission_id = ?3 AND status != 'cancelled'",
+                params![intermediate_note, now, mid],
+            )?;
+            if int_dlg_updated != 1 {
+                bail!("Intermediate delegation for {mid} could not be requeued");
+            }
+        }
+
+        // Reset target mission + clear verify evidence + rotate attempt token + inject feedback.
+        let tgt_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+        let updated_summary = prepend_section(&target_feedback, &target.summary);
+        let tgt_updated = tx.execute(
+            "UPDATE missions SET status = 'planned', workflow_round = ?1,
+                    last_send_back_reason = ?2, summary = ?3,
+                    last_verify_evidence_json = NULL, verify_rounds_used = 0,
+                    verify_attempt_id = ?4, active_verify_job_id = NULL,
+                    active_verify_cmd_index = NULL, updated_at = ?5
+             WHERE id = ?6 AND status != 'cancelled'",
+            params![
+                i64::from(next_workflow_round),
+                reason,
+                updated_summary,
+                tgt_attempt,
+                now,
+                target_mission_id
+            ],
+        )?;
+        if tgt_updated != 1 {
+            bail!("Target mission {target_mission_id} modified concurrently during send-back");
+        }
+        let (delegation_id, mandate_raw): (String, String) = tx.query_row(
+            "SELECT delegation_id, mandate_json FROM delegations WHERE mission_id = ?1",
+            [&target_mission_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut next_mandate_json = mandate_raw.clone();
+        if let Ok(mut value) = serde_json::from_str::<Value>(&mandate_raw) {
+            if let Some(obj) = value.as_object_mut() {
+                let old_ms = obj
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                obj.insert(
+                    "summary".to_owned(),
+                    Value::String(prepend_section(&target_feedback, &old_ms)),
+                );
+                if let Ok(serialized) = serde_json::to_string(&value) {
+                    next_mandate_json = serialized;
+                }
+            }
+        }
+        let tgt_dlg_updated = tx.execute(
+            "UPDATE delegations SET status = 'queued', session_id = NULL, turn_id = NULL,
+                    waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                    waiting_attempt_id = NULL,
+                    last_report = NULL, summary = ?1, mandate_json = ?2, updated_at = ?3
+             WHERE delegation_id = ?4 AND status != 'cancelled'",
+            params![updated_summary, next_mandate_json, now, delegation_id],
+        )?;
+        if tgt_dlg_updated != 1 {
+            bail!("Target delegation for {target_mission_id} could not be requeued");
+        }
+
+        tx.commit()?;
+        Ok(Some(SendBackTxOutcome::Bounced {
+            review_mission: review,
+            target_mission: target,
+            intermediate_mission_ids: intermediate_ids,
+            next_send_back_count,
+            next_workflow_round,
+            edge_limit,
+            max_rounds,
+            cleanup,
+        }))
     }
 
     pub(super) fn claim_runnable_workers(
@@ -1290,6 +2903,19 @@ impl SuperAgentStore {
     }
 
     fn refresh_mission_on(db: &Connection, mission_id: &str) -> Result<()> {
+        // Never overwrite a cancelled or manually/circuit-breaker blocked mission (N06).
+        let locked: Option<(String, i64)> = db
+            .query_row(
+                "SELECT status, manual_blocked FROM missions WHERE id = ?1",
+                [mission_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((st, manual_blocked)) = locked {
+            if st == "cancelled" || manual_blocked != 0 {
+                return Ok(());
+            }
+        }
         let mut stmt = db
             .prepare("SELECT id, status, depends_on_json FROM worker_runs WHERE mission_id = ?1 AND superseded_by IS NULL")?;
         let mut workers = stmt
@@ -1323,7 +2949,8 @@ impl SuperAgentStore {
             if let Some(status) = next_status {
                 let now = now_rfc3339();
                 db.execute(
-                    "UPDATE missions SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status != 'cancelled' AND status != ?1",
+                    "UPDATE missions SET status = ?1, updated_at = ?2
+                     WHERE id = ?3 AND status NOT IN ('cancelled', 'needs_approval') AND status != ?1",
                     params![status.as_str(), now, mission_id],
                 )?;
             }
@@ -1550,6 +3177,21 @@ impl SuperAgentStore {
         retry: &WorkerRunRecord,
     ) -> Result<()> {
         insert_worker_tx(tx, retry)?;
+        // P1-06: When resuming on an existing isolated worktree checkout, inherit
+        // the original attempt's trusted baseline snapshot inside the same tx so
+        // post-resume approval never resets the baseline to a tampered HEAD.
+        if retry.uses_worktree && retry.worktree_path.is_some() {
+            tx.execute(
+                "UPDATE worker_runs
+                 SET baseline_snapshot_json = (
+                     SELECT old_w.baseline_snapshot_json
+                     FROM worker_runs old_w
+                     WHERE old_w.id = ?1 AND old_w.worktree_path = ?3
+                 )
+                 WHERE id = ?2",
+                params![old_id, retry.id, retry.worktree_path],
+            )?;
+        }
         tx.execute("UPDATE worker_runs SET status = 'stopped', superseded_by = ?1, updated_at = ?2, finished_at = ?2 WHERE id = ?3",
             params![retry.id, retry.updated_at, old_id])?;
         tx.execute(
@@ -1645,6 +3287,20 @@ impl SuperAgentStore {
         worker_id: Option<&str>,
         reason: Option<&str>,
     ) -> Result<Vec<String>> {
+        Ok(self
+            .cancel_with_reason_detailed(mission_id, worker_id, reason)?
+            .0)
+    }
+
+    /// Cancels a mission (or single worker) inside a single `BEGIN IMMEDIATE`
+    /// transaction and returns `(cancelled_worker_and_delegation_ids, cancelled_verify_job_ids)`
+    /// captured BEFORE clearing `active_verify_job_id` / `waiting_job_id` (P1-10).
+    pub(super) fn cancel_with_reason_detailed(
+        &self,
+        mission_id: &str,
+        worker_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let busy: bool = tx.query_row(
@@ -1663,13 +3319,49 @@ impl SuperAgentStore {
         )? {
             bail!("Mission not found: {mission_id}");
         }
+        let mut verify_job_ids: Vec<String> = Vec::new();
+        if worker_id.is_none() {
+            if let Some(job_id) = tx
+                .query_row(
+                    "SELECT active_verify_job_id FROM missions WHERE id = ?1",
+                    [mission_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+            {
+                verify_job_ids.push(job_id);
+            }
+            let mut stmt = tx.prepare(
+                "SELECT waiting_job_id FROM delegations WHERE mission_id = ?1 AND waiting_kind = 'verify'",
+            )?;
+            let rows = stmt.query_map([mission_id], |r| r.get::<_, Option<String>>(0))?;
+            for row in rows {
+                if let Some(jid) = row?
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                {
+                    if !verify_job_ids.contains(&jid) {
+                        verify_job_ids.push(jid);
+                    }
+                }
+            }
+        }
         let now = now_rfc3339();
         let report_note = reason
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Mission cancelled");
         if worker_id.is_none() {
-            tx.execute("UPDATE missions SET status = 'cancelled', updated_at = ?1 WHERE id = ?2 AND status NOT IN ('completed', 'failed', 'cancelled')", params![now, mission_id])?;
+            let next_attempt = format!("att_{}", uuid::Uuid::new_v4().simple());
+            tx.execute(
+                "UPDATE missions SET status = 'cancelled', verify_attempt_id = ?1,
+                        active_verify_job_id = NULL, active_verify_cmd_index = NULL, updated_at = ?2
+                 WHERE id = ?3 AND status NOT IN ('completed', 'failed', 'cancelled')",
+                params![next_attempt, now, mission_id],
+            )?;
         }
         tx.execute(
             "UPDATE approval_queue SET status = 'superseded', decision_note = ?1, resolved_at = ?2
@@ -1692,7 +3384,9 @@ impl SuperAgentStore {
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
         if worker_id.is_none() {
-            let mut stmt = tx.prepare("UPDATE delegations SET status = 'cancelled', updated_at = ?1, last_report = ?2
+            let mut stmt = tx.prepare("UPDATE delegations SET status = 'cancelled',
+                    waiting_kind = NULL, waiting_job_id = NULL, waiting_turn_id = NULL,
+                    waiting_attempt_id = NULL, updated_at = ?1, last_report = ?2
                 WHERE mission_id = ?3 AND status IN ('queued', 'starting', 'running', 'waiting', 'interrupted') RETURNING delegation_id")?;
             let rows = stmt.query_map(params![now, report_note, mission_id], |row| {
                 row.get::<_, String>(0)
@@ -1701,7 +3395,7 @@ impl SuperAgentStore {
         }
         Self::refresh_mission_on(&tx, mission_id)?;
         tx.commit()?;
-        Ok(ids)
+        Ok((ids, verify_job_ids))
     }
 
     fn insert_approval_on(db: &Connection, item: &ApprovalItem) -> Result<()> {
@@ -2505,8 +4199,9 @@ impl SuperAgentStore {
         let changed = db.execute(
             "INSERT INTO workflow_drafts (
                 id, title, summary, source, status, workspace_path, project_workspace_id,
-                steps_json, launched_workflow_id, created_at, updated_at, chief_delivery_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                steps_json, launched_workflow_id, created_at, updated_at, chief_delivery_json,
+                max_rounds, frozen_at, plan_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 summary = excluded.summary,
@@ -2517,12 +4212,17 @@ impl SuperAgentStore {
                 steps_json = excluded.steps_json,
                 launched_workflow_id = excluded.launched_workflow_id,
                 updated_at = excluded.updated_at,
+                max_rounds = excluded.max_rounds,
+                frozen_at = excluded.frozen_at,
+                plan_hash = excluded.plan_hash,
+                revision = workflow_drafts.revision + 1,
                 chief_delivery_json = CASE WHEN workflow_drafts.status = 'draft'
                     THEN COALESCE(excluded.chief_delivery_json, workflow_drafts.chief_delivery_json)
                     ELSE excluded.chief_delivery_json END
-             WHERE workflow_drafts.status != 'draft' OR workflow_drafts.chief_delivery_json IS NULL
-                OR excluded.chief_delivery_json IS NULL
-                OR workflow_drafts.chief_delivery_json = excluded.chief_delivery_json",
+             WHERE workflow_drafts.status != 'frozen'
+                AND (workflow_drafts.status != 'draft' OR workflow_drafts.chief_delivery_json IS NULL
+                     OR excluded.chief_delivery_json IS NULL
+                     OR workflow_drafts.chief_delivery_json = excluded.chief_delivery_json)",
             params![
                 draft.id,
                 draft.title,
@@ -2536,17 +4236,108 @@ impl SuperAgentStore {
                 draft.created_at,
                 draft.updated_at,
                 target.map(serde_json::to_string).transpose()?,
+                i64::from(draft.max_rounds.clamp(1, 12)),
+                draft.frozen_at,
+                draft.plan_hash,
             ],
         )?;
         if changed == 0 {
+            let status: Option<String> = db
+                .query_row(
+                    "SELECT status FROM workflow_drafts WHERE id = ?1",
+                    [&draft.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if status.as_deref() == Some("frozen") {
+                bail!("Workflow draft {} is frozen; unfreeze it before editing", draft.id);
+            }
             bail!("Cannot rebind an active workflow draft to another Chief session");
         }
         Ok(())
     }
 
+    pub fn get_workflow_draft_with_revision(
+        &self,
+        draft_id: &str,
+    ) -> Result<Option<(WorkflowDraftRecord, i64)>> {
+        let db = self.connect()?;
+        db.query_row(
+            &format!(
+                "SELECT {WORKFLOW_DRAFT_COLUMNS}, revision FROM workflow_drafts WHERE id = ?1"
+            ),
+            params![draft_id],
+            |row| Ok((read_workflow_draft(row)?, row.get::<_, i64>(14)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn set_workflow_draft_frozen(
+        &self,
+        draft_id: &str,
+        expected_updated_at: &str,
+        status: WorkflowDraftStatus,
+        frozen_at: Option<&str>,
+        plan_hash: Option<&str>,
+    ) -> Result<WorkflowDraftRecord> {
+        self.set_workflow_draft_frozen_with_revision(
+            draft_id,
+            Some(expected_updated_at),
+            None,
+            status,
+            frozen_at,
+            plan_hash,
+        )
+    }
+
+    pub(super) fn set_workflow_draft_frozen_with_revision(
+        &self,
+        draft_id: &str,
+        expected_updated_at: Option<&str>,
+        expected_revision: Option<i64>,
+        status: WorkflowDraftStatus,
+        frozen_at: Option<&str>,
+        plan_hash: Option<&str>,
+    ) -> Result<WorkflowDraftRecord> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_rfc3339();
+        let updated = tx
+            .query_row(
+                &format!(
+                    "UPDATE workflow_drafts
+                     SET status = ?1, frozen_at = ?2, plan_hash = ?3, updated_at = ?4,
+                         revision = revision + 1
+                     WHERE id = ?5 AND status IN ('draft', 'frozen')
+                       AND (?6 IS NULL OR updated_at = ?6)
+                       AND (?7 IS NULL OR revision = ?7)
+                     RETURNING {WORKFLOW_DRAFT_COLUMNS}"
+                ),
+                params![
+                    status.as_str(),
+                    frozen_at,
+                    plan_hash,
+                    now,
+                    draft_id,
+                    expected_updated_at,
+                    expected_revision,
+                ],
+                read_workflow_draft,
+            )
+            .optional()?;
+        let record = updated.ok_or_else(|| {
+            anyhow!("Workflow draft {draft_id} changed concurrently, was not found, or is already closed")
+        })?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     pub(super) fn launch_workflow_batch(
         &self,
         mut draft: WorkflowDraftRecord,
+        expected_revision: Option<i64>,
         workflow_id: &str,
         batch: &mut [(MissionRecord, DelegationRecord, WorkerMandate)],
         epoch: &str,
@@ -2557,10 +4348,13 @@ impl SuperAgentStore {
         let raw: Option<String> = tx
             .query_row(
                 "UPDATE workflow_drafts
-                 SET status = 'launched', launched_workflow_id = ?1, updated_at = ?2
-                 WHERE id = ?3 AND status = 'draft' AND updated_at = ?4
+                 SET status = 'launched', launched_workflow_id = ?1, updated_at = ?2,
+                     revision = revision + 1
+                 WHERE id = ?3 AND status IN ('draft', 'frozen')
+                   AND updated_at = ?4
+                   AND (?5 IS NULL OR revision = ?5)
                  RETURNING chief_delivery_json",
-                params![workflow_id, now, draft.id, draft.updated_at],
+                params![workflow_id, now, draft.id, draft.updated_at, expected_revision],
                 |row| row.get(0),
             )
             .optional()?
@@ -2580,14 +4374,30 @@ impl SuperAgentStore {
     pub fn get_workflow_draft(&self, draft_id: &str) -> Result<Option<WorkflowDraftRecord>> {
         let db = self.connect()?;
         db.query_row(
-            "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
-                    steps_json, launched_workflow_id, created_at, updated_at
-             FROM workflow_drafts WHERE id = ?1",
+            &format!("SELECT {WORKFLOW_DRAFT_COLUMNS} FROM workflow_drafts WHERE id = ?1"),
             params![draft_id],
             read_workflow_draft,
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    /// Returns active (`draft` or `frozen`) workflow drafts filtered in SQL
+    /// before pagination so older active plans are never hidden by 64+ historical
+    /// `launched`/`discarded` drafts.
+    pub fn list_active_workflow_drafts(&self) -> Result<Vec<WorkflowDraftRecord>> {
+        let db = self.connect()?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT {WORKFLOW_DRAFT_COLUMNS} FROM workflow_drafts
+             WHERE status IN ('draft', 'frozen')
+             ORDER BY updated_at DESC LIMIT 64"
+        ))?;
+        let rows = stmt.query_map([], read_workflow_draft)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn list_workflow_drafts(
@@ -2597,21 +4407,17 @@ impl SuperAgentStore {
         let db = self.connect()?;
         let mut out = Vec::new();
         if let Some(filter) = status {
-            let mut stmt = db.prepare(
-                "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
-                        steps_json, launched_workflow_id, created_at, updated_at
-                 FROM workflow_drafts WHERE status = ?1 ORDER BY updated_at DESC LIMIT 64",
-            )?;
+            let mut stmt = db.prepare(&format!(
+                "SELECT {WORKFLOW_DRAFT_COLUMNS} FROM workflow_drafts WHERE status = ?1 ORDER BY updated_at DESC LIMIT 64"
+            ))?;
             let rows = stmt.query_map(params![filter.as_str()], read_workflow_draft)?;
             for row in rows {
                 out.push(row?);
             }
         } else {
-            let mut stmt = db.prepare(
-                "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
-                        steps_json, launched_workflow_id, created_at, updated_at
-                 FROM workflow_drafts ORDER BY updated_at DESC LIMIT 64",
-            )?;
+            let mut stmt = db.prepare(&format!(
+                "SELECT {WORKFLOW_DRAFT_COLUMNS} FROM workflow_drafts ORDER BY updated_at DESC LIMIT 64"
+            ))?;
             let rows = stmt.query_map([], read_workflow_draft)?;
             for row in rows {
                 out.push(row?);
@@ -2637,9 +4443,7 @@ impl SuperAgentStore {
             return Ok(None);
         }
         db.query_row(
-            "SELECT id, title, summary, source, status, workspace_path, project_workspace_id,
-                    steps_json, launched_workflow_id, created_at, updated_at
-             FROM workflow_drafts WHERE id = ?1",
+            &format!("SELECT {WORKFLOW_DRAFT_COLUMNS} FROM workflow_drafts WHERE id = ?1"),
             params![draft_id],
             read_workflow_draft,
         )
@@ -2657,9 +4461,22 @@ impl SuperAgentStore {
     }
 }
 
+fn prepend_section(header: &str, body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        header.to_owned()
+    } else {
+        format!("{header}\n\n{trimmed}")
+    }
+}
+
 fn read_workflow_draft(row: &Row<'_>) -> rusqlite::Result<WorkflowDraftRecord> {
     let steps_raw: String = row.get(7)?;
     let steps: Vec<WorkflowDraftStep> = serde_json::from_str(&steps_raw).unwrap_or_default();
+    let max_rounds = row
+        .get::<_, Option<i64>>(11)?
+        .unwrap_or(i64::from(DEFAULT_WORKFLOW_MAX_ROUNDS))
+        .clamp(1, 12) as u32;
     Ok(WorkflowDraftRecord {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -2672,6 +4489,9 @@ fn read_workflow_draft(row: &Row<'_>) -> rusqlite::Result<WorkflowDraftRecord> {
         launched_workflow_id: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        max_rounds,
+        frozen_at: row.get(12)?,
+        plan_hash: row.get(13)?,
     })
 }
 
@@ -2768,6 +4588,10 @@ fn parse_delegation_json<T: serde::de::DeserializeOwned>(
 fn read_mission(row: &Row<'_>) -> rusqlite::Result<MissionRecord> {
     let depends_raw: String = row.get(14)?;
     let artifacts_raw: String = row.get(15)?;
+    let verify_spec_raw: Option<String> = row.get(16)?;
+    let last_verify_raw: Option<String> = row.get(18)?;
+    let scope_audit_raw: Option<String> = row.get(28)?;
+    let baseline_raw: Option<String> = row.get(29)?;
     Ok(MissionRecord {
         id: row.get(0)?,
         lead_assistant_id: row.get(1)?,
@@ -2785,6 +4609,31 @@ fn read_mission(row: &Row<'_>) -> rusqlite::Result<MissionRecord> {
         workflow_id: row.get(13)?,
         depends_on_mission_ids: serde_json::from_str(&depends_raw).unwrap_or_default(),
         artifacts: serde_json::from_str(&artifacts_raw).unwrap_or_default(),
+        verify_spec: verify_spec_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        verify_rounds_used: row.get::<_, Option<i64>>(17)?.unwrap_or(0).max(0) as u32,
+        last_verify_evidence: last_verify_raw.and_then(|s| decode_verify_evidence(&s)),
+        review_of_mission_id: row.get(19)?,
+        on_reject_mission_id: row.get(20)?,
+        send_back_limit: row
+            .get::<_, Option<i64>>(21)?
+            .unwrap_or(i64::from(DEFAULT_SEND_BACK_LIMIT))
+            .clamp(0, 5) as u32,
+        send_back_count: row.get::<_, Option<i64>>(22)?.unwrap_or(0).max(0) as u32,
+        workflow_round: row.get::<_, Option<i64>>(23)?.unwrap_or(0).max(0) as u32,
+        max_rounds: row
+            .get::<_, Option<i64>>(24)?
+            .unwrap_or(i64::from(DEFAULT_WORKFLOW_MAX_ROUNDS))
+            .clamp(1, 12) as u32,
+        last_send_back_reason: row.get(25)?,
+        discard_reason: row.get(26)?,
+        redone_from_mission_id: row.get(27)?,
+        scope_audit: scope_audit_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        baseline_snapshot: baseline_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        verify_attempt_id: row.get(30)?,
+        active_verify_job_id: row.get(31)?,
+        active_verify_cmd_index: row
+            .get::<_, Option<i64>>(32)?
+            .and_then(|i| usize::try_from(i).ok()),
     })
 }
 

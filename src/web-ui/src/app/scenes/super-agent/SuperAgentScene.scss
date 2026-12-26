@@ -1943,8 +1943,8 @@
   padding: 0 5px;
   border-radius: 4px;
   font-size: var(--openbitfun-type-micro-font-size);
-  color: var(--openbitfun-color-status-warning-fg, #d97706);
-  background: color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 14%, transparent);
+  color: var(--openbitfun-color-status-warning-content);
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 14%, transparent);
 }
 
 .sa2-preview-rail-footer {
@@ -1982,8 +1982,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 7px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 30%, transparent);
-  background: color-mix(in srgb, var(--openbitfun-color-status-warning-fg, #d97706) 10%, var(--openbitfun-color-surface-scene));
+  border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-status-warning-content) 30%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 10%, var(--openbitfun-color-surface-scene));
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-body-xs-font-size);
 }
@@ -1996,7 +1996,7 @@
 
   svg {
     flex: 0 0 auto;
-    color: var(--openbitfun-color-status-warning-fg, #d97706);
+    color: var(--openbitfun-color-status-warning-content);
   }
 }
 
@@ -4507,4 +4507,134 @@
     border-color: var(--openbitfun-color-accent-default);
     color: var(--openbitfun-color-accent-default);
   }
+}
+
+/* Wave 1: reject-loop back-arrows, node badges, frozen plan. */
+.sa2-mc-edge--reject {
+  stroke: var(--openbitfun-color-status-warning-content);
+  stroke-dasharray: 5 4;
+  stroke-width: 1.8;
+}
+
+.sa2-mc-edge-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-status-warning-content);
+  background: var(--openbitfun-color-surface-raised);
+  color: var(--openbitfun-color-status-warning-content);
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.sa2-mc-node-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--flint-hairline-elevated);
+  background: var(--openbitfun-color-surface-panel);
+  color: var(--openbitfun-color-content-muted);
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-weight: 600;
+  white-space: nowrap;
+
+  &--warn {
+    border-color: var(--openbitfun-color-status-warning-content);
+    color: var(--openbitfun-color-status-warning-content);
+  }
+
+  &--danger {
+    border-color: var(--openbitfun-color-status-danger-content);
+    color: var(--openbitfun-color-status-danger-content);
+  }
+
+  &--ok {
+    border-color: var(--openbitfun-color-status-success-content);
+    color: var(--openbitfun-color-status-success-content);
+  }
+}
+
+.sa2-mc-frozen-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--openbitfun-color-status-warning-content);
+  color: var(--openbitfun-color-status-warning-content);
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sa2-mc-draft-field--rounds {
+  flex: 0 0 auto;
+}
+
+.sa2-mc-input--number {
+  width: 72px;
+}
+
+.sa2-mc-inspector__wave1 {
+  border-top: 1px solid var(--flint-hairline-elevated);
+  padding-top: 8px;
+
+  summary {
+    cursor: pointer;
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-weight: 600;
+    color: var(--openbitfun-color-content-muted);
+  }
+}
+
+.sa2-mc-inspector__field--inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sa2-mc-wave1-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--flint-hairline-elevated);
+  border-radius: var(--openbitfun-radius-md, 8px);
+  background: var(--openbitfun-color-surface-panel);
+  color: var(--openbitfun-color-content-primary);
+  font-size: var(--openbitfun-type-meta-font-size);
+
+  ul {
+    margin: 0;
+    padding-left: 16px;
+  }
+
+  pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+.sa2-card-wave1 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: var(--openbitfun-type-meta-font-size);
+  color: var(--openbitfun-color-content-muted);
+}
+
+.sa2-wave1-ok {
+  color: var(--openbitfun-color-status-success-content);
+  font-weight: 600;
+}
+
+.sa2-wave1-danger {
+  color: var(--openbitfun-color-status-danger-content);
+  font-weight: 600;
 }

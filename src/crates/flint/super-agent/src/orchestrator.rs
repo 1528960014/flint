@@ -22,23 +22,33 @@ use crate::bg_job_patrol::{
     attach_active_jobs, bg_job_dedup_delegation_id, build_bg_job_alerts,
 };
 use crate::memory_bridge::ChiefMemoryBridge;
-use crate::store::write_scope::Repository;
-use crate::store::{require_non_empty, ActivityReceipt, StallSnapshot, SuperAgentStore};
+use crate::store::write_scope::{
+    audit_workspace_changes, audit_workspace_changes_at_oid, capture_git_tree_snapshot,
+    Repository, WriteScope,
+};
+use crate::store::{
+    require_non_empty, ActivityReceipt, AttemptCleanupTarget, SendBackCasGuard,
+    SendBackTxOutcome, StallSnapshot,
+    SuperAgentStore,
+};
 use crate::types::{
     build_chief_orchestration_prompt, builtin_subagent_templates, item_claim_key,
-    normalize_reasoning_effort, normalize_service_tier, now_rfc3339, resolve_effective_fast_mode,
-    resolve_worker_engine, validate_delegation_edge, ActiveThreadEntry, ActiveThreadStatus,
-    AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind, ApprovalResolutionItem,
-    ApprovalStatus, BatchApprovalResult, BgJobPatrolConfig, BgJobPatrolOutcome,
-    CancelMissionDetailedResult, ChiefConfig, ChiefConfigPatch, DelegationBgJobPatrolInput,
-    DelegationRecord, DelegationSettlement, DelegationStatus, DigestCategory,
-    DismissAlertsResult, DispatchMissionRequest, DispatchMissionResult, HandoffOutcome,
-    LaunchWorkflowDraftResult, MergeReview, MissionArtifact, MissionKind, MissionRecord,
-    MissionStatus, NoSessionWakeJobs, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
-    RecordMissionArtifactRequest, ReinforceSquadRequest, ResumeWorkerRequest, SessionWakeJobProbe,
+    normalize_reasoning_effort, normalize_service_tier, now_rfc3339, parse_review_verdict,
+    resolve_effective_fast_mode, resolve_worker_engine, validate_delegation_edge,
+    ActiveThreadEntry, ActiveThreadStatus, AgentTier, ApprovalDecision, ApprovalItem, ApprovalKind,
+    ApprovalResolutionItem, ApprovalStatus, BatchApprovalResult, BgJobPatrolConfig,
+    BgJobPatrolOutcome, CancelMissionDetailedResult, ChiefConfig, ChiefConfigPatch,
+    DelegationBgJobPatrolInput, DelegationRecord, DelegationSettlement, DelegationStatus,
+    DigestCategory, DismissAlertsResult, DispatchMissionRequest, DispatchMissionResult,
+    GitTreeSnapshot, HandoffOutcome, LaunchWorkflowDraftResult, MergeReview, MissionArtifact,
+    MissionKind, MissionRecord, MissionStatus, MissionVerifyEvidence, NoSessionWakeJobs,
+    ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus, RecordMissionArtifactRequest,
+    RedoMissionRequest, ReinforceSquadRequest, ResumeWorkerRequest, ReviewVerdict,
+    SendBackMissionRequest, SendBackMissionResult, SessionReusePolicy, SessionWakeJobProbe,
     SubagentTemplate, SuperAgentOverview, UpsertWorkflowDraftRequest, WorkerHandoff,
     WorkerMandate, WorkerRunRecord, WorkerRunStatus, WorkflowDraftRecord, WorkflowDraftStatus,
-    WorkflowDraftStep,
+    WorkflowDraftStep, WriteScopeAudit, WriteScopeViolation, WriteScopeViolationKind,
+    DEFAULT_SEND_BACK_LIMIT, DEFAULT_WORKFLOW_MAX_ROUNDS,
 };
 
 #[derive(Debug, Clone)]
@@ -113,6 +123,108 @@ impl MergeExecutor for LedgerOnlyMergeExecutor {
 pub type WorkerLaunchHook = Arc<dyn Fn(Option<String>, WorkerRunRecord) + Send + Sync>;
 pub type DelegationLaunchHook =
     Arc<dyn Fn(DelegationRecord, Option<String>, WorkerMandate) + Send + Sync>;
+pub type RepairContinueHook = Arc<dyn Fn(DelegationRecord, String) + Send + Sync>;
+
+/// Optional post-commit cleanup hook invoked by `transition_delegation` when an
+/// automatic review send-back or circuit breaker returns old-attempt ownership
+/// targets, so old runtimes stop BEFORE rescheduling (N12).
+pub type AttemptCleanupHook = Arc<dyn Fn(AttemptCleanupTarget, &str) + Send + Sync>;
+
+/// Outcome returned when the host launches one orchestrator verification command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissionCheckLaunchOutcome {
+    /// Check finished synchronously with concrete evidence.
+    Completed(MissionVerifyEvidence),
+    /// Check was dispatched to a non-blocking host background job (`bg_jobs`).
+    DeferredToBgJob { job_id: String, command: String },
+}
+
+/// Decoupled host runner for mission-level verification gates (`MissionVerifySpec`).
+pub trait MissionCheckRunner: Send + Sync {
+    fn run_check(
+        &self,
+        mission: &MissionRecord,
+        delegation_id: &str,
+        command: &str,
+        round: u32,
+        run_via_bg_job: bool,
+    ) -> Result<MissionCheckLaunchOutcome>;
+
+    /// Extended launch entry point that passes the exact `(attempt_id,
+    /// command_index, reserved_job_id)` for this command execution so async
+    /// callbacks never capture stale indices or race job registration (P1-09 + P1-10).
+    #[allow(clippy::too_many_arguments)]
+    fn run_check_with_context(
+        &self,
+        mission: &MissionRecord,
+        delegation_id: &str,
+        command: &str,
+        round: u32,
+        run_via_bg_job: bool,
+        _attempt_id: Option<&str>,
+        _command_index: usize,
+        _reserved_job_id: Option<&str>,
+    ) -> Result<MissionCheckLaunchOutcome> {
+        self.run_check(mission, delegation_id, command, round, run_via_bg_job)
+    }
+}
+
+/// Default no-op runner used when the host has not wired a check executor.
+#[derive(Debug, Default)]
+pub struct NoopMissionCheckRunner;
+
+impl MissionCheckRunner for NoopMissionCheckRunner {
+    fn run_check(
+        &self,
+        _mission: &MissionRecord,
+        _delegation_id: &str,
+        command: &str,
+        round: u32,
+        _run_via_bg_job: bool,
+    ) -> Result<MissionCheckLaunchOutcome> {
+        Ok(MissionCheckLaunchOutcome::Completed(
+            MissionVerifyEvidence {
+                command: command.to_owned(),
+                command_index: None,
+                attempt_id: None,
+                exit_code: Some(0),
+                job_id: None,
+                output_tail: Some("NoopMissionCheckRunner: check skipped".to_owned()),
+                passed: true,
+                round,
+                verified_at: now_rfc3339(),
+            },
+        ))
+    }
+}
+
+/// Action taken by [`SuperAgentCoordinator::evaluate_mission_verify_gate`] or
+/// [`SuperAgentCoordinator::record_mission_verify_result`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyGateAction {
+    NotConfigured,
+    Passed,
+    DeferredToBgJob {
+        job_id: String,
+        command: String,
+        round: u32,
+    },
+    RepairRequested {
+        prompt: String,
+        round: u32,
+        max_rounds: u32,
+    },
+    CircuitBroken {
+        round: u32,
+        max_rounds: u32,
+        alert_id: Option<String>,
+    },
+    /// Active verification job was explicitly cancelled; ownership was cleared
+    /// and the delegation landed in recoverable `interrupted` state (P1-10).
+    Cancelled,
+    /// Late, cancelled, duplicate, or superseded verification callback safely ignored.
+    StaleIgnored,
+}
 
 static EXECUTION_EPOCH: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().to_string());
 
@@ -124,6 +236,9 @@ pub struct SuperAgentCoordinator {
     launch: Option<WorkerLaunchHook>,
     launch_delegation: Option<DelegationLaunchHook>,
     wake_jobs: Arc<dyn SessionWakeJobProbe>,
+    check_runner: Arc<dyn MissionCheckRunner>,
+    repair_continue: Option<RepairContinueHook>,
+    cleanup_hook: Option<AttemptCleanupHook>,
 }
 
 impl SuperAgentCoordinator {
@@ -139,6 +254,9 @@ impl SuperAgentCoordinator {
             launch: None,
             launch_delegation: None,
             wake_jobs: Arc::new(NoSessionWakeJobs),
+            check_runner: Arc::new(NoopMissionCheckRunner),
+            repair_continue: None,
+            cleanup_hook: None,
         }
     }
 
@@ -167,6 +285,25 @@ impl SuperAgentCoordinator {
         self
     }
 
+    /// Installs the decoupled check runner for orchestrator-enforced verification gates.
+    pub fn with_check_runner(mut self, runner: Arc<dyn MissionCheckRunner>) -> Self {
+        self.check_runner = runner;
+        self
+    }
+
+    /// Installs an optional continuation hook invoked when a verify gate fails
+    /// within its repair cap so the host can bounce the prompt back into the
+    /// active delegation session.
+    pub fn with_repair_continue_hook(mut self, hook: RepairContinueHook) -> Self {
+        self.repair_continue = Some(hook);
+        self
+    }
+
+    pub fn with_attempt_cleanup_hook(mut self, hook: AttemptCleanupHook) -> Self {
+        self.cleanup_hook = Some(hook);
+        self
+    }
+
     /// Settles a delegation turn outcome, gating `Completed` on the bound
     /// session's `wake_on_complete` background jobs.
     ///
@@ -184,11 +321,24 @@ impl SuperAgentCoordinator {
         status: DelegationStatus,
         report: Option<&str>,
     ) -> Result<DelegationSettlement> {
+        self.settle_delegation_turn_with_workspace(delegation_id, status, report, None)
+    }
+
+    /// Unified gated delegation settlement entry point accepting the host's
+    /// resolved execution workspace root so execution, baseline capture, and
+    /// post-run/post-verify write-scope audits always share the exact same root.
+    pub fn settle_delegation_turn_with_workspace(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+        resolved_workspace: Option<&str>,
+    ) -> Result<DelegationSettlement> {
         if status == DelegationStatus::Completed {
-            let session_id = self
-                .store
-                .get_delegation(delegation_id)?
-                .and_then(|delegation| delegation.session_id)
+            let delegation = self.store.get_delegation(delegation_id)?;
+            let session_id = delegation
+                .as_ref()
+                .and_then(|d| d.session_id.clone())
                 .unwrap_or_default();
             let job_ids = if session_id.trim().is_empty() {
                 Vec::new()
@@ -198,9 +348,13 @@ impl SuperAgentCoordinator {
             if !job_ids.is_empty() {
                 let waiting_report =
                     crate::types::deferred_waiting_report(report, &job_ids);
-                let deferred = self
-                    .store
-                    .defer_delegation_to_waiting(delegation_id, &waiting_report)?;
+                let deferred = self.store.defer_delegation_to_waiting_with_binding(
+                    delegation_id,
+                    &waiting_report,
+                    Some("wake"),
+                    Some(&job_ids),
+                    None,
+                )?;
                 if deferred {
                     log::info!(
                         "Super-Agent deferred settlement of delegation {delegation_id}; \
@@ -209,9 +363,760 @@ impl SuperAgentCoordinator {
                 }
                 return Ok(DelegationSettlement::DeferredToBackgroundJobs { job_ids });
             }
+
+            if let Some(d) = delegation.as_ref() {
+                // Hard-intercept write-scope violations (fail-closed) before verify gate or downstream release.
+                if let Some(audit) =
+                    self.audit_delegation_write_scope(&d.mission_id, resolved_workspace)?
+                {
+                    if !audit.passed {
+                        let summary = format_write_scope_rejection(&audit);
+                        let _ = self.emit_write_scope_violation_alert(
+                            &d.mission_id,
+                            &d.target_assistant_id,
+                            &summary,
+                        );
+                        self.transition_delegation(
+                            delegation_id,
+                            DelegationStatus::Failed,
+                            Some(&summary),
+                        )?;
+                        return Ok(DelegationSettlement::Settled);
+                    }
+                }
+
+                // Orchestrator-enforced verification gate. Fail closed on read error or missing mission (N11).
+                let Some(mission) = self.store.get_mission(&d.mission_id)? else {
+                    bail!(
+                        "Mission {} not found while settling delegation {delegation_id}",
+                        d.mission_id
+                    );
+                };
+                if mission
+                    .verify_spec
+                    .as_ref()
+                    .is_some_and(|s| !s.check_commands.is_empty())
+                {
+                    match self.evaluate_mission_verify_gate_with_workspace(
+                        &mission.id,
+                        delegation_id,
+                        report,
+                        resolved_workspace,
+                    )? {
+                        VerifyGateAction::DeferredToBgJob { job_id, .. } => {
+                            return Ok(DelegationSettlement::DeferredToBackgroundJobs {
+                                job_ids: vec![job_id],
+                            });
+                        }
+                        VerifyGateAction::RepairRequested { .. }
+                        | VerifyGateAction::CircuitBroken { .. }
+                        | VerifyGateAction::Passed
+                        | VerifyGateAction::Cancelled
+                        | VerifyGateAction::StaleIgnored => {
+                            return Ok(DelegationSettlement::Settled);
+                        }
+                        VerifyGateAction::NotConfigured => {}
+                    }
+                }
+            }
         }
         self.transition_delegation(delegation_id, status, report)?;
         Ok(DelegationSettlement::Settled)
+    }
+
+    fn audit_delegation_write_scope(
+        &self,
+        mission_id: &str,
+        resolved_workspace: Option<&str>,
+    ) -> Result<Option<WriteScopeAudit>> {
+        let Some(mission) = self.store.get_mission(mission_id)? else {
+            return Ok(None);
+        };
+        let Some(mandate) = self.store.delegation_mandate(mission_id)? else {
+            return Ok(None);
+        };
+        if !mandate_requires_scope_audit(&mandate) {
+            return Ok(None);
+        }
+        let fail_closed = |reason: String| -> Result<Option<WriteScopeAudit>> {
+            let audit = WriteScopeAudit {
+                passed: false,
+                changed_paths: Vec::new(),
+                violations: vec![WriteScopeViolation {
+                    path: "<workspace>".to_owned(),
+                    kind: WriteScopeViolationKind::HitForbiddenPath,
+                    rule: Some(reason),
+                }],
+                baseline_head: None,
+            };
+            let _ = self.store.set_mission_scope_audit(mission_id, &audit);
+            Ok(Some(audit))
+        };
+        let ws = resolved_workspace
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .or_else(|| {
+                mission
+                    .workspace_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+            });
+        let Some(ws) = ws else {
+            return fail_closed(
+                "write_scope_audit_unavailable: restricted delegation has no resolved workspacePath"
+                    .to_owned(),
+            );
+        };
+        let ws_path = Path::new(ws);
+        if !ws_path.is_dir() {
+            return fail_closed(format!(
+                "write_scope_audit_unavailable: workspace directory does not exist ({ws})"
+            ));
+        }
+        if let Err(err) = Repository::discover(ws) {
+            return fail_closed(format!(
+                "write_scope_audit_unavailable: workspace is not a valid Git repository ({err})"
+            ));
+        }
+        let Some(baseline) = mission.baseline_snapshot.as_ref() else {
+            return fail_closed(
+                "write_scope_audit_unavailable: missing trusted pre-run Git baseline snapshot"
+                    .to_owned(),
+            );
+        };
+        match audit_workspace_changes(ws_path, &mandate, Some(baseline)) {
+            Ok(audit) => {
+                self.store.set_mission_scope_audit(mission_id, &audit)?;
+                Ok(Some(audit))
+            }
+            Err(err) => fail_closed(format!("write_scope_audit_failed: {err}")),
+        }
+    }
+
+    fn emit_write_scope_violation_alert(
+        &self,
+        mission_id: &str,
+        assistant_id: &str,
+        summary: &str,
+    ) -> Option<String> {
+        let cooldown = self
+            .store
+            .get_chief_config()
+            .map(|c| c.patrol_cooldown_secs)
+            .unwrap_or(300);
+        let now_dt = Utc::now();
+        let alert = ProactiveAlert {
+            id: format!("alt_{}", Uuid::new_v4().simple()),
+            kind: ProactiveAlertKind::CrossAssistantConflict,
+            dedup_key: format!("write_scope_violation:{mission_id}"),
+            severity: "error".to_string(),
+            title: format!("Write-scope violation blocked for mission {mission_id}"),
+            summary: summary.to_string(),
+            related_assistant_ids: vec![assistant_id.to_string()],
+            related_item_ids: Vec::new(),
+            requires_user_approval: true,
+            draft_action: Some(json!({
+                "action": "inspect_write_scope_violation",
+                "missionId": mission_id,
+            })),
+            status: ProactiveAlertStatus::Active,
+            created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            cooldown_until: (now_dt + Duration::seconds(cooldown))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        self.store
+            .upsert_proactive_alert(&alert)
+            .ok()
+            .flatten()
+            .map(|a| a.id)
+    }
+
+    /// Evaluates the mission's orchestrator verification gate (`MissionVerifySpec`).
+    /// Holds settlement in `Waiting` while commands run (synchronously or via
+    /// non-blocking `bg_jobs`), bounces failures back for repair within
+    /// `max_repair_rounds`, and trips a circuit-breaker alert once exhausted.
+    pub fn evaluate_mission_verify_gate(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        report: Option<&str>,
+    ) -> Result<VerifyGateAction> {
+        self.evaluate_mission_verify_gate_with_workspace(mission_id, delegation_id, report, None)
+    }
+
+    pub fn evaluate_mission_verify_gate_with_workspace(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        report: Option<&str>,
+        resolved_workspace: Option<&str>,
+    ) -> Result<VerifyGateAction> {
+        let mut mission = self
+            .store
+            .get_mission(mission_id)?
+            .ok_or_else(|| anyhow!("Mission not found: {mission_id}"))?;
+        let Some(spec) = mission.verify_spec.clone().and_then(|s| s.normalized()) else {
+            return Ok(VerifyGateAction::NotConfigured);
+        };
+        if let Some(ws) = resolved_workspace
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if mission
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                mission.workspace_path = Some(ws.to_owned());
+            }
+        }
+        // Only reuse prior evidence if it belongs to the EXACT current attempt token
+        // AND the final command index (send-back / redo always rotate the attempt token
+        // and clear `last_verify_evidence`).
+        let current_round = mission.verify_rounds_used + 1;
+        let final_idx = spec.check_commands.len() - 1;
+        if let Some(last) = &mission.last_verify_evidence {
+            let same_attempt = mission.verify_attempt_id.is_some()
+                && last.attempt_id == mission.verify_attempt_id;
+            if last.passed
+                && same_attempt
+                && last.round >= current_round
+                && last.command_index == Some(final_idx)
+            {
+                let att = mission.verify_attempt_id.clone().unwrap_or_default();
+                return self.finalize_verify_gate_pass(
+                    mission_id,
+                    delegation_id,
+                    report,
+                    resolved_workspace,
+                    Some(att.as_str()),
+                    None,
+                );
+            }
+        }
+        let attempt_id = format!("att_{}", Uuid::new_v4().simple());
+        let waiting_report = format!(
+            "{}\n[flint: verify gate pending round {}/{}]",
+            report.unwrap_or_default().trim_end(),
+            current_round,
+            spec.max_repair_rounds + 1
+        );
+        if !self.store.prepare_verify_attempt(
+            mission_id,
+            delegation_id,
+            &attempt_id,
+            waiting_report.trim_start(),
+        )? {
+            return Ok(VerifyGateAction::StaleIgnored);
+        }
+        mission.verify_attempt_id = Some(attempt_id.clone());
+        self.run_verify_command_from_index(
+            mission,
+            delegation_id,
+            &spec,
+            0,
+            current_round,
+            attempt_id,
+            resolved_workspace,
+        )
+    }
+
+    fn finalize_verify_gate_pass(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        report: Option<&str>,
+        resolved_workspace: Option<&str>,
+        expected_attempt_id: Option<&str>,
+        expected_status: Option<DelegationStatus>,
+    ) -> Result<VerifyGateAction> {
+        // Post-verify write-scope audit (P0-02): catch any out-of-scope or forbidden
+        // files written BY the verification commands themselves before releasing Completed.
+        if let Some(audit) = self.audit_delegation_write_scope(mission_id, resolved_workspace)? {
+            if !audit.passed {
+                let summary = format_write_scope_rejection(&audit);
+                let assistant_id = self
+                    .store
+                    .get_delegation(delegation_id)?
+                    .map(|d| d.target_assistant_id)
+                    .unwrap_or_default();
+                let alert_id =
+                    self.emit_write_scope_violation_alert(mission_id, &assistant_id, &summary);
+                let (transitioned, _cleanup) = self.transition_delegation_cas_with_cleanup(
+                    delegation_id,
+                    DelegationStatus::Failed,
+                    Some(&summary),
+                    expected_status,
+                    expected_attempt_id,
+                )?;
+                if !transitioned {
+                    return Ok(VerifyGateAction::StaleIgnored);
+                }
+                return Ok(VerifyGateAction::CircuitBroken {
+                    round: 0,
+                    max_rounds: 0,
+                    alert_id,
+                });
+            }
+        }
+        let final_report = match report {
+            Some(r) => Some(strip_verify_gate_suffix(r)),
+            None => self
+                .store
+                .get_delegation(delegation_id)?
+                .and_then(|d| d.last_report)
+                .map(|r| strip_verify_gate_suffix(&r)),
+        };
+        let (changed, cleanup) = self.transition_delegation_cas_with_cleanup(
+            delegation_id,
+            DelegationStatus::Completed,
+            final_report.as_deref(),
+            expected_status,
+            expected_attempt_id,
+        )?;
+        if !changed {
+            // Stale attempt after send-back/redo: never publish or schedule (N02).
+            return Ok(VerifyGateAction::StaleIgnored);
+        }
+        if let Some(target) = cleanup {
+            // N12: Stop old-attempt runtimes/jobs BEFORE rescheduling the bounced target.
+            self.run_post_commit_cleanup_and_schedule(target, "Review auto send-back");
+        }
+        Ok(VerifyGateAction::Passed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_verify_command_from_index(
+        &self,
+        mut mission: MissionRecord,
+        delegation_id: &str,
+        spec: &crate::types::MissionVerifySpec,
+        start_index: usize,
+        mut round: u32,
+        attempt_id: String,
+        resolved_workspace: Option<&str>,
+    ) -> Result<VerifyGateAction> {
+        let mut idx = start_index;
+        let max_iters = spec.check_commands.len();
+        let mut iters = 0usize;
+        loop {
+            if idx >= spec.check_commands.len() {
+                return self.finalize_verify_gate_pass(
+                    &mission.id,
+                    delegation_id,
+                    None,
+                    resolved_workspace,
+                    Some(attempt_id.as_str()),
+                    Some(DelegationStatus::Waiting),
+                );
+            }
+            iters += 1;
+            if iters > max_iters {
+                let err_msg = format!(
+                    "Verify gate exceeded bounded command iterations ({max_iters}) for mission {}",
+                    mission.id
+                );
+                let _ = self.transition_delegation_cas_with_cleanup(
+                    delegation_id,
+                    DelegationStatus::Failed,
+                    Some(&err_msg),
+                    Some(DelegationStatus::Waiting),
+                    Some(attempt_id.as_str()),
+                );
+                bail!("{err_msg}");
+            }
+            let command = spec.check_commands[idx].clone();
+            // P1-10: Pre-reserve job ID and atomically register ownership BEFORE spawning
+            // so early callbacks, redo, and cancel always observe the exact job ID.
+            let reserved_job_id = spec
+                .run_via_bg_job
+                .then(|| format!("job_vg_{}", &Uuid::new_v4().simple().to_string()[..10]));
+            if !self.store.register_active_verify_command(
+                &mission.id,
+                &attempt_id,
+                idx,
+                reserved_job_id.as_deref(),
+            )? {
+                return Ok(VerifyGateAction::StaleIgnored);
+            }
+            // Keep mission projection aligned with the active command index (P1-09).
+            mission.verify_attempt_id = Some(attempt_id.clone());
+            mission.active_verify_cmd_index = Some(idx);
+            mission.active_verify_job_id = reserved_job_id.clone();
+
+            match self.check_runner.run_check_with_context(
+                &mission,
+                delegation_id,
+                &command,
+                round,
+                spec.run_via_bg_job,
+                Some(attempt_id.as_str()),
+                idx,
+                reserved_job_id.as_deref(),
+            ) {
+                Ok(MissionCheckLaunchOutcome::DeferredToBgJob { job_id, command }) => {
+                    if reserved_job_id.as_deref() != Some(job_id.as_str())
+                        && !self.store.register_active_verify_command(
+                            &mission.id,
+                            &attempt_id,
+                            idx,
+                            Some(&job_id),
+                        )?
+                    {
+                        return Ok(VerifyGateAction::StaleIgnored);
+                    }
+                    return Ok(VerifyGateAction::DeferredToBgJob {
+                        job_id,
+                        command,
+                        round,
+                    });
+                }
+                Ok(MissionCheckLaunchOutcome::Completed(mut evidence)) => {
+                    evidence.command_index = Some(idx);
+                    evidence.attempt_id = Some(attempt_id.clone());
+                    let action = self.handle_verify_evidence_inner(
+                        &mission.id,
+                        delegation_id,
+                        Some(&attempt_id),
+                        reserved_job_id.as_deref(),
+                        Some(idx),
+                        false,
+                        evidence,
+                        resolved_workspace,
+                        false,
+                    )?;
+                    if action == VerifyGateAction::Passed {
+                        idx += 1;
+                        let latest_rounds = self
+                            .store
+                            .get_mission(&mission.id)?
+                            .map(|m| m.verify_rounds_used)
+                            .unwrap_or(0);
+                        round = round.max(latest_rounds + 1);
+                        continue;
+                    }
+                    return Ok(action);
+                }
+                Err(err) => {
+                    // Fail loudly instead of stranding the delegation in `waiting` (P1-11 + N03).
+                    let msg = format!(
+                        "Verify gate failed to start command `{command}`: {err}"
+                    );
+                    let _ = self.store.consume_verify_result_atomic(
+                        &mission.id,
+                        delegation_id,
+                        Some(&attempt_id),
+                        reserved_job_id.as_deref(),
+                        Some(idx),
+                        &MissionVerifyEvidence {
+                            command: command.clone(),
+                            command_index: Some(idx),
+                            attempt_id: Some(attempt_id.clone()),
+                            exit_code: None,
+                            job_id: reserved_job_id.clone(),
+                            output_tail: Some(msg.clone()),
+                            passed: false,
+                            round,
+                            verified_at: now_rfc3339(),
+                        },
+                        None,
+                    );
+                    // N19: Route CAS failure through the coordinator's unified failure
+                    // path so downstream Planned missions cascade-cancel only when this
+                    // attempt wins the terminal transition.
+                    let _ = self.transition_delegation_cas_with_cleanup(
+                        delegation_id,
+                        DelegationStatus::Failed,
+                        Some(&msg),
+                        Some(DelegationStatus::Waiting),
+                        Some(attempt_id.as_str()),
+                    );
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    /// Records the outcome of a verification gate command (called either by a
+    /// synchronous runner or by the host's `bg_jobs` completion callback).
+    pub fn record_mission_verify_result(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        evidence: MissionVerifyEvidence,
+    ) -> Result<VerifyGateAction> {
+        let exp_attempt = evidence.attempt_id.clone();
+        let exp_job = evidence.job_id.clone();
+        let exp_idx = evidence.command_index;
+        self.handle_verify_evidence_inner(
+            mission_id,
+            delegation_id,
+            exp_attempt.as_deref(),
+            exp_job.as_deref(),
+            exp_idx,
+            false,
+            evidence,
+            None,
+            true,
+        )
+    }
+
+    /// Records a background verification-gate callback with strict ownership
+    /// validation (`attempt_id`, `job_id`, `cmd_index`). Cancelled jobs never
+    /// trigger repair loops or circuit breakers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_mission_verify_result_owned(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        expected_attempt_id: Option<&str>,
+        expected_job_id: Option<&str>,
+        expected_cmd_index: Option<usize>,
+        cancelled: bool,
+        evidence: MissionVerifyEvidence,
+        resolved_workspace: Option<&str>,
+    ) -> Result<VerifyGateAction> {
+        self.handle_verify_evidence_inner(
+            mission_id,
+            delegation_id,
+            expected_attempt_id,
+            expected_job_id,
+            expected_cmd_index,
+            cancelled,
+            evidence,
+            resolved_workspace,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_verify_evidence_inner(
+        &self,
+        mission_id: &str,
+        delegation_id: &str,
+        expected_attempt_id: Option<&str>,
+        expected_job_id: Option<&str>,
+        expected_cmd_index: Option<usize>,
+        cancelled: bool,
+        mut evidence: MissionVerifyEvidence,
+        resolved_workspace: Option<&str>,
+        advance_next_command: bool,
+    ) -> Result<VerifyGateAction> {
+        if cancelled {
+            // Active cancellation clears ownership and lands in recoverable `interrupted`
+            // state; stale/wrong-job cancellations remain `StaleIgnored` (P1-10).
+            let cleared = self.store.cancel_active_verify_command(
+                mission_id,
+                delegation_id,
+                expected_attempt_id,
+                expected_job_id,
+                expected_cmd_index,
+                "Verify gate background job was cancelled; task interrupted and can be retried or redone.",
+            )?;
+            return Ok(if cleared {
+                VerifyGateAction::Cancelled
+            } else {
+                VerifyGateAction::StaleIgnored
+            });
+        }
+        let mut mission = self
+            .store
+            .get_mission(mission_id)?
+            .ok_or_else(|| anyhow!("Mission not found: {mission_id}"))?;
+        let Some(spec) = mission.verify_spec.clone().and_then(|s| s.normalized()) else {
+            return Ok(VerifyGateAction::NotConfigured);
+        };
+        if let Some(ws) = resolved_workspace
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if mission
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                mission.workspace_path = Some(ws.to_owned());
+            }
+        }
+        let resolved_idx = expected_cmd_index
+            .or(evidence.command_index)
+            .or(mission.active_verify_cmd_index);
+        let Some(cmd_idx) = resolved_idx else {
+            return Ok(VerifyGateAction::StaleIgnored);
+        };
+        evidence.command_index = Some(cmd_idx);
+        if evidence.attempt_id.is_none() {
+            evidence.attempt_id = expected_attempt_id
+                .map(str::to_owned)
+                .or_else(|| mission.verify_attempt_id.clone());
+        }
+        let attempt_id = mission
+            .verify_attempt_id
+            .clone()
+            .or_else(|| expected_attempt_id.map(str::to_owned))
+            .unwrap_or_default();
+
+        if evidence.passed {
+            let consumed = self.store.consume_verify_result_atomic(
+                mission_id,
+                delegation_id,
+                expected_attempt_id,
+                expected_job_id,
+                Some(cmd_idx),
+                &evidence,
+                None,
+            )?;
+            if !consumed {
+                return Ok(VerifyGateAction::StaleIgnored);
+            }
+            if !advance_next_command {
+                return Ok(VerifyGateAction::Passed);
+            }
+            if cmd_idx + 1 < spec.check_commands.len() {
+                let next_round = evidence.round.max(mission.verify_rounds_used + 1);
+                return self.run_verify_command_from_index(
+                    mission,
+                    delegation_id,
+                    &spec,
+                    cmd_idx + 1,
+                    next_round,
+                    attempt_id,
+                    resolved_workspace,
+                );
+            }
+            return self.finalize_verify_gate_pass(
+                mission_id,
+                delegation_id,
+                None,
+                resolved_workspace,
+                Some(attempt_id.as_str()),
+                Some(DelegationStatus::Waiting),
+            );
+        }
+
+        // Verification failed: either request targeted repair or trip circuit breaker.
+        if mission.verify_rounds_used < spec.max_repair_rounds {
+            let next_round = mission.verify_rounds_used + 1;
+            let consumed = self.store.consume_verify_result_atomic(
+                mission_id,
+                delegation_id,
+                expected_attempt_id,
+                expected_job_id,
+                Some(cmd_idx),
+                &evidence,
+                Some(next_round),
+            )?;
+            if !consumed {
+                return Ok(VerifyGateAction::StaleIgnored);
+            }
+            let exit_display = evidence
+                .exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let tail = evidence
+                .output_tail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("(no output captured)");
+            let prompt = format!(
+                "[SuperAgent VerifyGate FAILED round {next_round}/{}]\nCommand: {}\nExit code: {exit_display}\nOutput tail:\n{tail}\n\nFix the failing check and ensure it passes before completing this turn.",
+                spec.max_repair_rounds, evidence.command
+            );
+            let parked = self.store.defer_delegation_to_waiting_with_binding(
+                delegation_id,
+                &prompt,
+                Some("verify"),
+                None,
+                Some(attempt_id.as_str()),
+            )?;
+            if !parked {
+                return Ok(VerifyGateAction::StaleIgnored);
+            }
+            if let Some(hook) = &self.repair_continue {
+                if let Some(delegation) = self.store.get_delegation(delegation_id)? {
+                    hook(delegation, prompt.clone());
+                }
+            }
+            return Ok(VerifyGateAction::RepairRequested {
+                prompt,
+                round: next_round,
+                max_rounds: spec.max_repair_rounds,
+            });
+        }
+
+        // Circuit breaker tripped.
+        let consumed = self.store.consume_verify_result_atomic(
+            mission_id,
+            delegation_id,
+            expected_attempt_id,
+            expected_job_id,
+            Some(cmd_idx),
+            &evidence,
+            None,
+        )?;
+        if !consumed {
+            return Ok(VerifyGateAction::StaleIgnored);
+        }
+        let cooldown = self
+            .store
+            .get_chief_config()
+            .map(|c| c.patrol_cooldown_secs)
+            .unwrap_or(300);
+        let now_dt = Utc::now();
+        let summary = format!(
+            "Verification gate failed after {}/{} repair rounds on mission '{}'. Command `{}` failed (exit {:?}).",
+            mission.verify_rounds_used,
+            spec.max_repair_rounds,
+            mission.title,
+            evidence.command,
+            evidence.exit_code
+        );
+        let alert = ProactiveAlert {
+            id: format!("alt_{}", Uuid::new_v4().simple()),
+            kind: ProactiveAlertKind::StalledWorker,
+            dedup_key: format!("verify_gate_failed:{mission_id}"),
+            severity: "error".to_string(),
+            title: format!("VerifyGate circuit breaker tripped: {}", mission.title),
+            summary: summary.clone(),
+            related_assistant_ids: vec![mission.lead_assistant_id.clone()],
+            related_item_ids: mission.item_id.clone().into_iter().collect(),
+            requires_user_approval: true,
+            draft_action: Some(json!({
+                "action": "inspect_verify_gate_failure",
+                "missionId": mission_id,
+                "delegationId": delegation_id,
+                "command": evidence.command,
+            })),
+            status: ProactiveAlertStatus::Active,
+            created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            cooldown_until: (now_dt + Duration::seconds(cooldown))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        let alert_id = self
+            .store
+            .upsert_proactive_alert(&alert)
+            .ok()
+            .flatten()
+            .map(|a| a.id);
+        let (transitioned, _cleanup) = self.transition_delegation_cas_with_cleanup(
+            delegation_id,
+            DelegationStatus::Failed,
+            Some(&summary),
+            Some(DelegationStatus::Waiting),
+            Some(attempt_id.as_str()),
+        )?;
+        if !transitioned {
+            return Ok(VerifyGateAction::StaleIgnored);
+        }
+        Ok(VerifyGateAction::CircuitBroken {
+            round: mission.verify_rounds_used,
+            max_rounds: spec.max_repair_rounds,
+            alert_id,
+        })
     }
 
     /// Re-runs a previously deferred settlement once the session's background
@@ -226,6 +1131,23 @@ impl SuperAgentCoordinator {
         if delegation.status != DelegationStatus::Waiting {
             return Ok(false);
         }
+        if delegation
+            .last_report
+            .as_deref()
+            .is_some_and(|r| r.contains("[flint: verify gate pending"))
+        {
+            return Ok(false);
+        }
+        if let Some(mission) = self.store.get_mission(&delegation.mission_id)? {
+            if mission.active_verify_job_id.is_some() {
+                return Ok(false);
+            }
+        }
+        if let Some(binding) = self.store.get_delegation_waiting_binding(delegation_id)? {
+            if binding.kind.as_deref() == Some("verify") {
+                return Ok(false);
+            }
+        }
         let session_id = delegation.session_id.clone().unwrap_or_default();
         if !session_id.trim().is_empty()
             && !self.wake_jobs.active_wake_jobs(&session_id).is_empty()
@@ -236,12 +1158,16 @@ impl SuperAgentCoordinator {
             .last_report
             .as_deref()
             .map(crate::types::strip_deferred_waiting_suffix);
-        self.transition_delegation(
+        let settled = self.settle_delegation_turn(
             delegation_id,
             DelegationStatus::Completed,
             report.as_deref(),
         )?;
-        Ok(true)
+        Ok(settled == DelegationSettlement::Settled
+            && self
+                .store
+                .get_delegation(delegation_id)?
+                .is_some_and(|d| d.status == DelegationStatus::Completed))
     }
 
     pub fn inherited_worker_engine(
@@ -297,11 +1223,17 @@ impl SuperAgentCoordinator {
         }
     }
 
-    fn cascade_blocked_downstream(&self, upstream_mission_id: &str, reason: &str) -> Vec<String> {
-        let affected = match self
-            .store
-            .cascade_blocked_downstream_missions(upstream_mission_id, reason)
-        {
+    fn cascade_blocked_downstream(
+        &self,
+        upstream_mission_id: &str,
+        reason: &str,
+        expected_upstream_attempt_id: Option<Option<&str>>,
+    ) -> Vec<String> {
+        let affected = match self.store.cascade_blocked_downstream_missions(
+            upstream_mission_id,
+            reason,
+            expected_upstream_attempt_id,
+        ) {
             Ok(list) => list,
             Err(error) => {
                 log::warn!(
@@ -371,15 +1303,147 @@ impl SuperAgentCoordinator {
         affected_ids
     }
 
+    fn run_post_commit_cleanup_and_schedule(&self, target: AttemptCleanupTarget, reason: &str) {
+        // N12: Run post-commit old-attempt teardown BEFORE rescheduling.
+        if let Some(hook) = &self.cleanup_hook {
+            hook(target, reason);
+        }
+        self.schedule();
+    }
+
     pub fn transition_delegation(
         &self,
         delegation_id: &str,
         status: DelegationStatus,
         report: Option<&str>,
     ) -> Result<bool> {
-        let changed = self
-            .store
-            .transition_delegation(delegation_id, status, report)?;
+        let (changed, cleanup) =
+            self.transition_delegation_with_cleanup(delegation_id, status, report)?;
+        if let Some(target) = cleanup {
+            self.run_post_commit_cleanup_and_schedule(target, "Review auto send-back");
+        }
+        Ok(changed)
+    }
+
+    /// Transitions a delegation, intercepting review `REQUEST CHANGES` verdicts
+    /// BEFORE writing or broadcasting `Completed` (P1-14). When a review bounces
+    /// back or trips its circuit breaker, both mission and delegation states are
+    /// committed atomically in one `BEGIN IMMEDIATE` transaction and any affected
+    /// attempt cleanup targets are returned for post-commit teardown.
+    /// Does NOT call `schedule()` when returning cleanup targets so the host can
+    /// finish stopping the old attempt BEFORE starting the new one (P1-12 + N12).
+    pub fn transition_delegation_with_cleanup(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+    ) -> Result<(bool, Option<AttemptCleanupTarget>)> {
+        self.transition_delegation_cas_with_cleanup(delegation_id, status, report, None, None)
+    }
+
+    pub fn transition_delegation_cas_with_cleanup(
+        &self,
+        delegation_id: &str,
+        status: DelegationStatus,
+        report: Option<&str>,
+        expected_status: Option<DelegationStatus>,
+        expected_verify_attempt_id: Option<&str>,
+    ) -> Result<(bool, Option<AttemptCleanupTarget>)> {
+        if status == DelegationStatus::Completed {
+            // Fail closed on DB read error or missing delegation/mission (N11).
+            let Some(delegation) = self.store.get_delegation(delegation_id)? else {
+                bail!("Delegation {delegation_id} not found");
+            };
+            let Some(mission) = self.store.get_mission(&delegation.mission_id)? else {
+                bail!(
+                    "Mission {} not found while settling delegation {delegation_id}",
+                    delegation.mission_id
+                );
+            };
+            if let Some(exp) = expected_status {
+                if delegation.status != exp {
+                    return Ok((false, None));
+                }
+            }
+            if let Some(exp_attempt) = expected_verify_attempt_id {
+                if mission.verify_attempt_id.as_deref() != Some(exp_attempt) {
+                    return Ok((false, None));
+                }
+            }
+            let effective_report = report
+                .or(delegation.last_report.as_deref())
+                .unwrap_or_default();
+            let is_reject_review = mission.on_reject_mission_id.is_some()
+                && parse_review_verdict(effective_report) == Some(ReviewVerdict::RequestChanges)
+                && matches!(
+                    delegation.status,
+                    DelegationStatus::Starting
+                        | DelegationStatus::Running
+                        | DelegationStatus::Waiting
+                );
+            if is_reject_review {
+                let reason = extract_review_reason(effective_report);
+                // N02: ALWAYS pass exact status, NULL-safe verify_attempt_id, and turn_id
+                // into the write transaction — even when `verifySpec` is absent — so a
+                // concurrent manual send-back causes a clean stale no-op.
+                let cas = SendBackCasGuard {
+                    expected_status: Some(expected_status.unwrap_or(delegation.status)),
+                    expected_verify_attempt: Some(
+                        expected_verify_attempt_id.or(mission.verify_attempt_id.as_deref()),
+                    ),
+                    expected_turn_id: delegation.turn_id.as_deref(),
+                };
+                let Some(outcome) = self.store.execute_send_back_atomic(
+                    &delegation.mission_id,
+                    &reason,
+                    Some(effective_report),
+                    cas,
+                )?
+                else {
+                    return Ok((false, None));
+                };
+                let cleanup = self.handle_send_back_outcome(&outcome, &reason);
+                if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
+                    log::warn!(
+                        "Super-Agent failed to reconcile stale alerts after review send-back on {delegation_id}: {error:#}"
+                    );
+                }
+                return Ok((true, Some(cleanup)));
+            }
+        }
+
+        // N22: Capture the upstream mission's attempt_id BEFORE committing failure/cancellation
+        // so a stale cascade running after profile I/O can never cancel a bounced round.
+        let pre_transition_attempt: Option<Option<String>> = if matches!(
+            status,
+            DelegationStatus::Failed | DelegationStatus::Cancelled
+        ) {
+            if let Some(exp) = expected_verify_attempt_id {
+                Some(Some(exp.to_owned()))
+            } else {
+                self.store
+                    .get_delegation(delegation_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|d| {
+                        self.store
+                            .get_mission(&d.mission_id)
+                            .ok()
+                            .flatten()
+                            .map(|m| m.verify_attempt_id)
+                    })
+            }
+        } else {
+            None
+        };
+
+        let changed = self.store.transition_delegation_cas(
+            delegation_id,
+            status,
+            report,
+            expected_status,
+            expected_verify_attempt_id,
+        )?;
         if changed {
             if let Ok(Some(delegation)) = self.store.get_delegation(delegation_id) {
                 let mission = self
@@ -411,7 +1475,12 @@ impl SuperAgentCoordinator {
                         DelegationStatus::Failed => "upstream delegation failed",
                         _ => "upstream delegation cancelled",
                     });
-                    let _ = self.cascade_blocked_downstream(&delegation.mission_id, reason);
+                    let expected_attempt = pre_transition_attempt.as_ref().map(Option::as_deref);
+                    let _ = self.cascade_blocked_downstream(
+                        &delegation.mission_id,
+                        reason,
+                        expected_attempt,
+                    );
                 }
             } else if status == DelegationStatus::Completed {
                 self.schedule();
@@ -431,7 +1500,80 @@ impl SuperAgentCoordinator {
                 }
             }
         }
-        Ok(changed)
+        Ok((changed, None))
+    }
+
+    fn handle_send_back_outcome(
+        &self,
+        outcome: &SendBackTxOutcome,
+        reason: &str,
+    ) -> AttemptCleanupTarget {
+        match outcome {
+            SendBackTxOutcome::CircuitBroken {
+                review_mission,
+                target_mission,
+                message,
+                cleanup,
+                ..
+            } => {
+                let cooldown = self
+                    .store
+                    .get_chief_config()
+                    .map(|c| c.patrol_cooldown_secs)
+                    .unwrap_or(300);
+                let now_dt = Utc::now();
+                let alert = ProactiveAlert {
+                    id: format!("alt_{}", Uuid::new_v4().simple()),
+                    kind: ProactiveAlertKind::StalledWorker,
+                    dedup_key: format!("send_back_circuit_break:{}", review_mission.id),
+                    severity: "warning".to_string(),
+                    title: format!("Review bounce-back circuit breaker: {}", review_mission.title),
+                    summary: message.clone(),
+                    related_assistant_ids: vec![
+                        review_mission.lead_assistant_id.clone(),
+                        target_mission.lead_assistant_id.clone(),
+                    ],
+                    related_item_ids: review_mission.item_id.clone().into_iter().collect(),
+                    requires_user_approval: true,
+                    draft_action: Some(json!({
+                        "action": "review_circuit_breaker",
+                        "missionId": review_mission.id,
+                        "targetMissionId": target_mission.id,
+                    })),
+                    status: ProactiveAlertStatus::Active,
+                    created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    cooldown_until: (now_dt + Duration::seconds(cooldown))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                };
+                let _ = self.store.upsert_proactive_alert(&alert);
+                cleanup.clone()
+            }
+            SendBackTxOutcome::Bounced {
+                review_mission,
+                target_mission,
+                next_send_back_count,
+                next_workflow_round,
+                edge_limit,
+                max_rounds,
+                cleanup,
+                ..
+            } => {
+                let _ = self.memory.record_structured_event(
+                    &review_mission.lead_assistant_id,
+                    DigestCategory::Decision,
+                    &format!(
+                        "Review sent back: {} -> {}",
+                        review_mission.title, target_mission.title
+                    ),
+                    &format!(
+                        "Edge bounce {next_send_back_count}/{edge_limit}, workflow round {next_workflow_round}/{max_rounds}. Reason: {reason}"
+                    ),
+                    vec!["send-back".to_owned(), "review".to_owned()],
+                    review_mission.item_id.clone(),
+                );
+                cleanup.clone()
+            }
+        }
     }
 
     /// Builds the live Chief-of-Staff orchestration & dynamic assistant roster prompt
@@ -490,6 +1632,22 @@ impl SuperAgentCoordinator {
             .filter(|id| !id.is_empty())
             .and_then(|id| self.store.get_workflow_draft(id).ok().flatten());
 
+        if let Some(ref current) = existing {
+            if current.status == WorkflowDraftStatus::Frozen {
+                bail!(
+                    "Workflow draft {} is frozen (planHash={}); unfreeze it before editing",
+                    current.id,
+                    current.plan_hash.as_deref().unwrap_or("unknown")
+                );
+            }
+        }
+
+        let max_rounds = req
+            .max_rounds
+            .or_else(|| existing.as_ref().map(|d| d.max_rounds))
+            .unwrap_or(DEFAULT_WORKFLOW_MAX_ROUNDS)
+            .clamp(1, 12);
+
         let now = now_rfc3339();
         let draft_id = req
             .id
@@ -524,6 +1682,9 @@ impl SuperAgentCoordinator {
                 .filter(|p| !p.is_empty()),
             steps: normalized_steps,
             launched_workflow_id: None,
+            max_rounds,
+            frozen_at: None,
+            plan_hash: None,
             created_at: existing
                 .as_ref()
                 .map(|d| d.created_at.clone())
@@ -535,6 +1696,117 @@ impl SuperAgentCoordinator {
         Ok(record)
     }
 
+    /// Freezes (`freeze = true`) a workflow draft by locking its deterministic
+    /// SHA-256 `plan_hash` and `frozen_at` timestamp, or unfreezes (`freeze = false`)
+    /// it back to editable `Draft` state.
+    pub fn freeze_workflow_draft(
+        &self,
+        draft_id: &str,
+        freeze: bool,
+    ) -> Result<WorkflowDraftRecord> {
+        self.freeze_workflow_draft_resolved(draft_id, freeze, None, None, None)
+    }
+
+    /// Freezes or unfreezes a workflow draft using the SAME canonicalized execution
+    /// snapshot (`steps`, `project_workspace_id`, `workspace_path`) that launch
+    /// verifies (P1-02). Optimistically locks on `updated_at` inside SQLite.
+    pub fn freeze_workflow_draft_resolved(
+        &self,
+        draft_id: &str,
+        freeze: bool,
+        resolved_steps: Option<Vec<WorkflowDraftStep>>,
+        resolved_project_workspace_id: Option<String>,
+        resolved_workspace_path: Option<String>,
+    ) -> Result<WorkflowDraftRecord> {
+        self.freeze_workflow_draft_resolved_at_revision(
+            draft_id,
+            freeze,
+            None,
+            None,
+            resolved_steps,
+            resolved_project_workspace_id,
+            resolved_workspace_path,
+        )
+    }
+
+    /// Revision-pinned draft freeze/unfreeze (P1-02): verifies that the draft
+    /// has not changed since the host first read it before async resolution.
+    #[allow(clippy::too_many_arguments)]
+    pub fn freeze_workflow_draft_resolved_at_revision(
+        &self,
+        draft_id: &str,
+        freeze: bool,
+        expected_updated_at: Option<&str>,
+        expected_revision: Option<i64>,
+        resolved_steps: Option<Vec<WorkflowDraftStep>>,
+        resolved_project_workspace_id: Option<String>,
+        resolved_workspace_path: Option<String>,
+    ) -> Result<WorkflowDraftRecord> {
+        let id = require_non_empty("draftId", draft_id)?;
+        let (draft, current_revision) = self
+            .store
+            .get_workflow_draft_with_revision(&id)?
+            .ok_or_else(|| anyhow!("Workflow draft not found: {id}"))?;
+        if let Some(exp_rev) = expected_revision {
+            if current_revision != exp_rev {
+                bail!("Workflow draft {id} changed concurrently (expected revision {exp_rev}, found {current_revision}); reload and retry");
+            }
+        }
+        if let Some(exp_upd) = expected_updated_at {
+            if draft.updated_at != exp_upd {
+                bail!("Workflow draft {id} changed concurrently; reload and retry");
+            }
+        }
+        if !matches!(
+            draft.status,
+            WorkflowDraftStatus::Draft | WorkflowDraftStatus::Frozen
+        ) {
+            bail!(
+                "Workflow draft {} is already {} and cannot be frozen/unfrozen",
+                draft.id,
+                draft.status.as_str()
+            );
+        }
+        let cas_updated_at = expected_updated_at.unwrap_or(&draft.updated_at);
+        let cas_revision = expected_revision.or(Some(current_revision));
+        if freeze {
+            let steps_in = resolved_steps.unwrap_or_else(|| draft.steps.clone());
+            let normalized = normalize_and_validate_draft_steps(steps_in)?;
+            let _ = topo_sort_draft_steps(&normalized)?;
+            let max_rounds = draft.max_rounds.clamp(1, 12);
+            let mut canonical_draft = draft.clone();
+            canonical_draft.steps = normalized;
+            canonical_draft.max_rounds = max_rounds;
+            if let Some(pwid) = resolved_project_workspace_id {
+                canonical_draft.project_workspace_id =
+                    Some(pwid.trim().to_owned()).filter(|s| !s.is_empty());
+            }
+            if let Some(ws) = resolved_workspace_path {
+                canonical_draft.workspace_path =
+                    Some(ws.trim().to_owned()).filter(|s| !s.is_empty());
+            }
+            let hash = compute_workflow_plan_hash_for_draft(&canonical_draft);
+            let frozen_at = now_rfc3339();
+            self.store.set_workflow_draft_frozen_with_revision(
+                &id,
+                Some(cas_updated_at),
+                cas_revision,
+                WorkflowDraftStatus::Frozen,
+                Some(&frozen_at),
+                Some(&hash),
+            )
+        } else {
+            self.store.set_workflow_draft_frozen_with_revision(
+                &id,
+                Some(cas_updated_at),
+                cas_revision,
+                WorkflowDraftStatus::Draft,
+                None,
+                None,
+            )
+        }
+    }
+
     pub fn discard_workflow_draft(&self, draft_id: &str) -> Result<bool> {
         let id = require_non_empty("draftId", draft_id)?;
         self.store.discard_workflow_draft(&id)
@@ -542,14 +1814,22 @@ impl SuperAgentCoordinator {
 
     pub fn launch_workflow_draft(&self, draft_id: &str) -> Result<LaunchWorkflowDraftResult> {
         let id = require_non_empty("draftId", draft_id)?;
-        let draft = self
+        let (draft, rev) = self
             .store
-            .get_workflow_draft(&id)?
+            .get_workflow_draft_with_revision(&id)?
             .ok_or_else(|| anyhow!("Workflow draft not found: {id}"))?;
         let steps = draft.steps.clone();
         let project_ws_id = draft.project_workspace_id.clone();
         let ws_path = draft.workspace_path.clone();
-        self.launch_workflow_draft_resolved(&id, steps, project_ws_id, ws_path)
+        let updated_at = draft.updated_at.clone();
+        self.launch_workflow_draft_resolved_at_revision(
+            &id,
+            Some(&updated_at),
+            Some(rev),
+            steps,
+            project_ws_id,
+            ws_path,
+        )
     }
 
     pub fn launch_workflow_draft_resolved(
@@ -559,12 +1839,47 @@ impl SuperAgentCoordinator {
         project_workspace_id: Option<String>,
         workspace_path: Option<String>,
     ) -> Result<LaunchWorkflowDraftResult> {
+        self.launch_workflow_draft_resolved_at_revision(
+            draft_id,
+            None,
+            None,
+            steps,
+            project_workspace_id,
+            workspace_path,
+        )
+    }
+
+    /// Revision-pinned draft launch (P1-02): verifies the draft revision has
+    /// not changed since the host began async workspace/assistant resolution.
+    pub fn launch_workflow_draft_resolved_at_revision(
+        &self,
+        draft_id: &str,
+        expected_updated_at: Option<&str>,
+        expected_revision: Option<i64>,
+        steps: Vec<WorkflowDraftStep>,
+        project_workspace_id: Option<String>,
+        workspace_path: Option<String>,
+    ) -> Result<LaunchWorkflowDraftResult> {
         let id = require_non_empty("draftId", draft_id)?;
-        let draft = self
+        let (draft, current_revision) = self
             .store
-            .get_workflow_draft(&id)?
+            .get_workflow_draft_with_revision(&id)?
             .ok_or_else(|| anyhow!("Workflow draft not found: {id}"))?;
-        if draft.status != WorkflowDraftStatus::Draft {
+        if let Some(exp_rev) = expected_revision {
+            if current_revision != exp_rev {
+                bail!("Workflow draft {id} changed concurrently (expected revision {exp_rev}, found {current_revision}); reload and retry");
+            }
+        }
+        if let Some(exp_upd) = expected_updated_at {
+            if draft.updated_at != exp_upd {
+                bail!("Workflow draft {id} changed concurrently; reload and retry");
+            }
+        }
+        let cas_revision = expected_revision.or(Some(current_revision));
+        if !matches!(
+            draft.status,
+            WorkflowDraftStatus::Draft | WorkflowDraftStatus::Frozen
+        ) {
             bail!(
                 "Workflow draft {} is already {}",
                 draft.id,
@@ -573,6 +1888,33 @@ impl SuperAgentCoordinator {
         }
         let normalized_steps = normalize_and_validate_draft_steps(steps)?;
         let ordered = topo_sort_draft_steps(&normalized_steps)?;
+        let max_rounds = draft.max_rounds.clamp(1, 12);
+        if draft.status == WorkflowDraftStatus::Frozen {
+            let expected_hash = draft
+                .plan_hash
+                .as_deref()
+                .ok_or_else(|| anyhow!("Frozen workflow draft {} is missing plan_hash", draft.id))?;
+            let mut candidate = draft.clone();
+            candidate.steps = normalized_steps.clone();
+            candidate.max_rounds = max_rounds;
+            candidate.project_workspace_id = project_workspace_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            candidate.workspace_path = workspace_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let actual_hash = compute_workflow_plan_hash_for_draft(&candidate);
+            if expected_hash != actual_hash {
+                bail!(
+                    "Frozen workflow draft {} plan hash mismatch (expected {expected_hash}, got {actual_hash}); unfreeze before modifying steps or defaults",
+                    draft.id
+                );
+            }
+        }
         let workflow_id = format!("wf_plan_{}", &Uuid::new_v4().simple().to_string()[..10]);
         let mut step_to_mission_id: HashMap<String, String> = HashMap::new();
         let mut batch = Vec::with_capacity(ordered.len());
@@ -583,6 +1925,14 @@ impl SuperAgentCoordinator {
                 .iter()
                 .filter_map(|dep_step_id| step_to_mission_id.get(dep_step_id).cloned())
                 .collect();
+            let review_of_mission_id = step
+                .review_of_step_id
+                .as_deref()
+                .and_then(|sid| step_to_mission_id.get(sid).cloned());
+            let on_reject_mission_id = step
+                .on_reject_step_id
+                .as_deref()
+                .and_then(|sid| step_to_mission_id.get(sid).cloned());
             let step_ws = step
                 .workspace_path
                 .clone()
@@ -610,8 +1960,8 @@ impl SuperAgentCoordinator {
                 } else {
                     Vec::new()
                 },
-                allowed_paths: Vec::new(),
-                forbidden_paths: Vec::new(),
+                allowed_paths: step.allowed_paths.clone(),
+                forbidden_paths: step.forbidden_paths.clone(),
                 done_means: step.done_means.clone(),
                 model_id: step.model_id.clone(),
                 reasoning_effort: step.reasoning_effort.clone(),
@@ -620,6 +1970,13 @@ impl SuperAgentCoordinator {
                 preset_id: step.preset_id.clone(),
                 target_session_id: step.target_session_id.clone(),
                 session_policy: step.session_policy,
+                verify_spec: step.verify_spec.clone(),
+                review_of_mission_id,
+                on_reject_mission_id,
+                send_back_limit: Some(step.send_back_limit.min(5)),
+                max_rounds: Some(max_rounds),
+                discard_reason: None,
+                redone_from_mission_id: None,
             };
             let result = self.dispatch_mission_inner(req, Some(&mut batch))?;
             step_to_mission_id.insert(step.id.clone(), result.mission.id);
@@ -629,6 +1986,7 @@ impl SuperAgentCoordinator {
         // fast root could claim success before its siblings have been inserted.
         let updated_draft = self.store.launch_workflow_batch(
             draft,
+            cas_revision,
             &workflow_id,
             &mut batch,
             &EXECUTION_EPOCH,
@@ -651,7 +2009,376 @@ impl SuperAgentCoordinator {
     }
 
     pub fn begin_worker(&self, worker_id: &str) -> Result<bool> {
-        self.store.begin_worker(worker_id, &EXECUTION_EPOCH)
+        let started = self.store.begin_worker(worker_id, &EXECUTION_EPOCH)?;
+        if started {
+            if let Ok(Some(worker)) = self.store.get_worker(worker_id) {
+                // Only capture baseline here when a non-worktree worker uses the
+                // workspace directly, OR when an isolated worktree already exists.
+                // Fresh isolated worktrees pin their baseline right after creation (P1-06).
+                if worker.uses_worktree {
+                    if let Some(wt_path) = worker.worktree_path.as_deref() {
+                        if let Some(snap) = capture_baseline_if_git(Some(wt_path)) {
+                            let _ = self
+                                .store
+                                .set_worker_baseline_snapshot_if_empty(worker_id, &snap);
+                        }
+                    }
+                } else if let Ok(Some(mission)) = self.store.get_mission(&worker.mission_id) {
+                    if let Some(snap) = capture_baseline_if_git(mission.workspace_path.as_deref()) {
+                        let _ = self
+                            .store
+                            .set_worker_baseline_snapshot_if_empty(worker_id, &snap);
+                    }
+                }
+            }
+        }
+        Ok(started)
+    }
+
+    /// Pins the Git baseline snapshot for a worker attempt once its isolated
+    /// worktree is created and before its first turn executes. Never overwrites
+    /// an existing snapshot so resumes preserve the original attempt baseline.
+    pub fn record_worker_baseline_snapshot(
+        &self,
+        worker_id: &str,
+        checkout_path: &Path,
+    ) -> Result<bool> {
+        let snap = capture_git_tree_snapshot(checkout_path)?;
+        self.store
+            .set_worker_baseline_snapshot_if_empty(worker_id, &snap)
+    }
+
+    /// Discards an existing mission with a mandatory reason, records a Chief
+    /// Decision timeline entry, launches a fresh replacement mission (forcing
+    /// `SessionReusePolicy::New`), and atomically rebinds any waiting `planned`
+    /// downstream missions to depend on / review / bounce back to the new mission ID.
+    pub fn redo_mission(&self, req: RedoMissionRequest) -> Result<DispatchMissionResult> {
+        let (result, _cleanup) = self.redo_mission_with_cleanup(req)?;
+        self.schedule();
+        Ok(result)
+    }
+
+    /// Validates the request and atomically claims the redo inside SQLite BEFORE
+    /// returning the exact old-attempt cleanup targets for post-commit teardown
+    /// (P1-12 + P1-16). Does NOT schedule yet so the host completes old-attempt
+    /// teardown before launching the replacement via `schedule_unlocked()`.
+    pub fn redo_mission_with_cleanup(
+        &self,
+        req: RedoMissionRequest,
+    ) -> Result<(DispatchMissionResult, AttemptCleanupTarget)> {
+        let old_id = require_non_empty("missionId", &req.mission_id)?;
+        let discard_reason = require_non_empty("discardReason", &req.discard_reason)?;
+        let old_mission = self
+            .store
+            .get_mission(&old_id)?
+            .ok_or_else(|| anyhow!("Mission not found: {old_id}"))?;
+        if old_mission.status == MissionStatus::Cancelled {
+            bail!("Mission {old_id} is already cancelled and cannot be redone");
+        }
+        let expected = crate::store::RedoExpectedState {
+            expected_updated_at: old_mission.updated_at.clone(),
+            expected_status: old_mission.status,
+            expected_send_back_count: old_mission.send_back_count,
+            expected_workflow_round: old_mission.workflow_round,
+            expected_attempt_id: old_mission.verify_attempt_id.clone(),
+        };
+        let old_delegation = self
+            .store
+            .list_delegations()?
+            .into_iter()
+            .find(|d| d.mission_id == old_id);
+        let old_mandate = self.store.delegation_mandate(&old_id)?;
+        let old_workers = self.store.list_workers_for_mission(&old_id)?;
+        let cfg = self.store.get_chief_config()?;
+        let now = now_rfc3339();
+        let new_mission_id = format!("msn_{}", Uuid::new_v4().simple());
+
+        let base_summary = old_mission.summary.trim();
+        let new_summary = if base_summary.is_empty() {
+            format!("## Prior Attempt Discarded\nReason: {discard_reason}")
+        } else {
+            format!("## Prior Attempt Discarded\nReason: {discard_reason}\n\n{base_summary}")
+        };
+
+        let inherited_mandate = old_mandate
+            .clone()
+            .or_else(|| old_workers.first().map(|w| w.mandate.clone()))
+            .unwrap_or_else(|| WorkerMandate {
+                goal: old_mission.title.clone(),
+                summary: old_mission.summary.clone(),
+                ..Default::default()
+            });
+
+        let model_id = req
+            .override_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(inherited_mandate.model_id.clone());
+        let reasoning_effort = normalize_reasoning_effort(req.override_reasoning_effort.as_deref())
+            .or_else(|| inherited_mandate.reasoning_effort.clone());
+
+        // Do not pre-capture the main checkout HEAD as a worktree worker's baseline (P1-06).
+        let baseline_snapshot = if old_mission.delegated_by_chief {
+            capture_baseline_if_git(old_mission.workspace_path.as_deref())
+        } else {
+            None
+        };
+        let mut new_mission = MissionRecord {
+            id: new_mission_id.clone(),
+            lead_assistant_id: old_mission.lead_assistant_id.clone(),
+            delegated_by_chief: old_mission.delegated_by_chief,
+            workflow_id: old_mission.workflow_id.clone(),
+            depends_on_mission_ids: old_mission.depends_on_mission_ids.clone(),
+            artifacts: Vec::new(),
+            item_id: old_mission.item_id.clone(),
+            workspace_path: old_mission.workspace_path.clone(),
+            title: old_mission.title.clone(),
+            summary: new_summary.clone(),
+            kind: old_mission.kind,
+            // Always inserted as Planned inside redo_mission_atomic; unified scheduler promotes it (P1-16).
+            status: MissionStatus::Planned,
+            retry_count: 0,
+            max_retries: cfg.max_retry_rounds,
+            verify_spec: old_mission.verify_spec.clone(),
+            verify_rounds_used: if req.reset_verify_rounds {
+                0
+            } else {
+                old_mission.verify_rounds_used
+            },
+            last_verify_evidence: None,
+            review_of_mission_id: old_mission.review_of_mission_id.clone(),
+            on_reject_mission_id: old_mission.on_reject_mission_id.clone(),
+            send_back_limit: old_mission.send_back_limit,
+            send_back_count: old_mission.send_back_count,
+            workflow_round: old_mission.workflow_round,
+            max_rounds: old_mission.max_rounds,
+            last_send_back_reason: old_mission.last_send_back_reason.clone(),
+            discard_reason: None,
+            redone_from_mission_id: Some(old_id.clone()),
+            scope_audit: None,
+            baseline_snapshot,
+            verify_attempt_id: None,
+            active_verify_job_id: None,
+            active_verify_cmd_index: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+
+        let new_mandate = WorkerMandate {
+            chief_delivery: old_mandate.and_then(|m| m.chief_delivery),
+            goal: old_mission.title.clone(),
+            summary: new_summary.clone(),
+            allowed_paths: inherited_mandate.allowed_paths,
+            forbidden_paths: inherited_mandate.forbidden_paths,
+            done_means: inherited_mandate.done_means,
+            isolate_worktree: inherited_mandate.isolate_worktree,
+            readonly: inherited_mandate.readonly,
+            model_id,
+            reasoning_effort,
+            service_tier: inherited_mandate.service_tier,
+            fast_mode: inherited_mandate.fast_mode,
+            preset_id: inherited_mandate.preset_id,
+            // Force a fresh window to avoid inheriting polluted prior context.
+            target_session_id: None,
+            session_policy: Some(SessionReusePolicy::New),
+        };
+
+        let (result, cleanup) = if old_mission.delegated_by_chief {
+            let mut delegation = DelegationRecord {
+                delegation_id: format!("dlg_{}", Uuid::new_v4().simple()),
+                mission_id: new_mission_id.clone(),
+                target_assistant_id: new_mission.lead_assistant_id.clone(),
+                target_workspace_id: None,
+                project_workspace_id: old_delegation
+                    .as_ref()
+                    .and_then(|d| d.project_workspace_id.clone()),
+                session_id: None,
+                turn_id: None,
+                engine: None,
+                reused_session: false,
+                status: DelegationStatus::Queued,
+                execution: (&new_mandate).into(),
+                progress: None,
+                active_jobs: Vec::new(),
+                title: new_mission.title.clone(),
+                summary: new_summary,
+                last_report: None,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let cleanup = self.store.redo_mission_atomic(
+                &old_id,
+                &discard_reason,
+                &expected,
+                &mut new_mission,
+                &[],
+                Some((&mut delegation, &new_mandate, &EXECUTION_EPOCH)),
+            )?;
+            (
+                DispatchMissionResult {
+                    mission: new_mission,
+                    workers: Vec::new(),
+                    delegation: Some(delegation),
+                },
+                cleanup,
+            )
+        } else {
+            let templates = builtin_subagent_templates();
+            let tpl_ids: Vec<String> = old_workers
+                .iter()
+                .filter(|w| w.superseded_by.is_none())
+                .map(|w| w.template_id.clone())
+                .collect();
+            let selected_tpls = resolve_templates(&templates, old_mission.kind, &tpl_ids);
+            let mut workers = Vec::with_capacity(selected_tpls.len());
+            let mut layer0_ids = Vec::new();
+            for (idx, tpl) in selected_tpls.iter().enumerate() {
+                let worker_id = format!("wrk_{}", Uuid::new_v4().simple());
+                let layer = if is_second_layer_template(tpl, idx, old_mission.kind) {
+                    1
+                } else {
+                    0
+                };
+                if layer == 0 {
+                    layer0_ids.push(worker_id.clone());
+                }
+                let claim_key = tpl
+                    .uses_worktree
+                    .then(|| item_claim_key(new_mission.item_id.as_deref(), &worker_id));
+                workers.push(WorkerRunRecord {
+                    id: worker_id.clone(),
+                    mission_id: new_mission_id.clone(),
+                    lead_assistant_id: new_mission.lead_assistant_id.clone(),
+                    item_id: new_mission.item_id.clone(),
+                    template_id: tpl.id.clone(),
+                    role_name: format!("{}-{}", tpl.role_prefix, &worker_id[4..8]),
+                    title: if old_mission.kind == MissionKind::Solo {
+                        new_mission.title.clone()
+                    } else {
+                        format!("{} · {}", new_mission.title, tpl.label)
+                    },
+                    engine: tpl.engine.clone(),
+                    layer,
+                    status: WorkerRunStatus::Queued,
+                    uses_worktree: tpl.uses_worktree,
+                    worktree_id: None,
+                    worktree_path: None,
+                    branch: None,
+                    claim_key,
+                    depends_on: Vec::new(),
+                    retry_round: 0,
+                    superseded_by: None,
+                    mandate: WorkerMandate {
+                        isolate_worktree: tpl.uses_worktree,
+                        readonly: tpl.readonly,
+                        ..new_mandate.clone()
+                    },
+                    handoff: None,
+                    started_at: now.clone(),
+                    updated_at: now.clone(),
+                    finished_at: None,
+                });
+            }
+            for worker in workers.iter_mut().filter(|w| w.layer > 0) {
+                worker.depends_on.clone_from(&layer0_ids);
+            }
+            let cleanup = self.store.redo_mission_atomic(
+                &old_id,
+                &discard_reason,
+                &expected,
+                &mut new_mission,
+                &workers,
+                None,
+            )?;
+            (
+                DispatchMissionResult {
+                    mission: new_mission,
+                    workers,
+                    delegation: None,
+                },
+                cleanup,
+            )
+        };
+
+        let _ = self.memory.record_structured_event(
+            &old_mission.lead_assistant_id,
+            DigestCategory::Decision,
+            &format!("Mission discarded & redone: {}", old_mission.title),
+            &format!(
+                "Discarded {old_id} -> new attempt {}. Reason: {discard_reason}",
+                result.mission.id
+            ),
+            vec!["redo".to_owned(), "discarded".to_owned()],
+            old_mission.item_id.clone(),
+        );
+        Ok((result, cleanup))
+    }
+
+    /// Explicitly bounces a review/gate mission back to its upstream target
+    /// (`on_reject_mission_id`, falling back to `review_of_mission_id`), enforcing
+    /// dual circuit breakers, same-workflow ancestry, and intermediate node reset
+    /// atomically inside one `BEGIN IMMEDIATE` write transaction (P1-13~P1-17).
+    pub fn send_back_mission(&self, req: SendBackMissionRequest) -> Result<SendBackMissionResult> {
+        let (result, _cleanup) = self.send_back_mission_with_cleanup(req)?;
+        if !result.circuit_broken {
+            self.schedule();
+        }
+        Ok(result)
+    }
+
+    /// Does NOT call `schedule()` before returning `cleanup` so the host finishes
+    /// stopping old-generation runtimes BEFORE launching the new attempt (P1-12).
+    pub fn send_back_mission_with_cleanup(
+        &self,
+        req: SendBackMissionRequest,
+    ) -> Result<(SendBackMissionResult, AttemptCleanupTarget)> {
+        let mission_id = require_non_empty("missionId", &req.mission_id)?;
+        let reason = require_non_empty("reason", &req.reason)?;
+        let outcome = self
+            .store
+            .execute_send_back_atomic(&mission_id, &reason, None, SendBackCasGuard::default())?
+            .ok_or_else(|| anyhow!("Mission {mission_id} changed concurrently during send-back"))?;
+        let cleanup = self.handle_send_back_outcome(&outcome, &reason);
+        match outcome {
+            SendBackTxOutcome::CircuitBroken {
+                target_mission,
+                edge_count,
+                wf_round,
+                message,
+                ..
+            } => Ok((
+                SendBackMissionResult {
+                    bounced_to_mission_id: target_mission.id,
+                    send_back_count: edge_count,
+                    workflow_round: wf_round,
+                    circuit_broken: true,
+                    message,
+                },
+                cleanup,
+            )),
+            SendBackTxOutcome::Bounced {
+                target_mission,
+                next_send_back_count,
+                next_workflow_round,
+                edge_limit,
+                max_rounds,
+                ..
+            } => Ok((
+                SendBackMissionResult {
+                    bounced_to_mission_id: target_mission.id.clone(),
+                    send_back_count: next_send_back_count,
+                    workflow_round: next_workflow_round,
+                    circuit_broken: false,
+                    message: format!(
+                        "Sent back to {} (bounce {next_send_back_count}/{edge_limit}, round {next_workflow_round}/{max_rounds})",
+                        target_mission.id
+                    ),
+                },
+                cleanup,
+            )),
+        }
     }
 
     /// Persist the time of observed turn activity, never the time of an idle poll.
@@ -698,13 +2425,14 @@ impl SuperAgentCoordinator {
         mission_id: &str,
         reason: Option<&str>,
     ) -> Result<CancelMissionDetailedResult> {
-        let cancelled_worker_ids = self.store.cancel_with_reason(mission_id, None, reason)?;
+        let (cancelled_worker_ids, cancelled_verify_job_ids) =
+            self.store.cancel_with_reason_detailed(mission_id, None, reason)?;
         let cascade_reason = reason
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("upstream mission cancelled");
         let cascaded_downstream_mission_ids =
-            self.cascade_blocked_downstream(mission_id, cascade_reason);
+            self.cascade_blocked_downstream(mission_id, cascade_reason, None);
         self.schedule();
         if let Err(error) = self.reconcile_stale_alerts_and_conflicts() {
             log::warn!(
@@ -720,6 +2448,7 @@ impl SuperAgentCoordinator {
             cancelled_mission_ids,
             cascaded_downstream_mission_ids,
             cancelled_worker_ids,
+            cancelled_verify_job_ids,
         })
     }
 
@@ -778,7 +2507,7 @@ impl SuperAgentCoordinator {
             let pool_stats = store.global_pool_stats()?;
             let profiles = store.list_assistant_profiles()?;
             let runs = store.overview_runs(mission_id.as_deref())?;
-            let workflow_drafts = store.list_workflow_drafts(Some(WorkflowDraftStatus::Draft))?;
+            let workflow_drafts: Vec<WorkflowDraftRecord> = store.list_active_workflow_drafts()?;
             let mut recent_timeline = store.list_timeline(false, 20)?;
             for entry in &mut recent_timeline {
                 crate::store::preview(&mut entry.summary, 256);
@@ -927,10 +2656,170 @@ impl SuperAgentCoordinator {
             })
             .collect();
 
+        // Do not pre-capture the main checkout HEAD as a worktree worker's baseline (P1-06).
+        let is_worktree_worker =
+            caller != AgentTier::Chief && selected_tpls.iter().any(|tpl| tpl.uses_worktree);
+        let baseline_snapshot = if is_worktree_worker {
+            None
+        } else {
+            capture_baseline_if_git(req.workspace_path.as_deref())
+        };
+        let verify_spec = req.verify_spec.and_then(|s| s.normalized());
+        let review_of_mission_id = req
+            .review_of_mission_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let on_reject_mission_id = req
+            .on_reject_mission_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        // N09: Authoritative replacement links are created exclusively by `redo_mission_atomic`.
+        if req
+            .redone_from_mission_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            bail!("redoneFromMissionId is managed exclusively by redo_mission and cannot be supplied on dispatch");
+        }
+
+        // N15: If direct dispatch sets `reviewOfMissionId` without explicit `workflowId`
+        // or `dependsOnMissionIds`, inherit the target's stable workflow identity first.
+        let mut effective_workflow_id = workflow_id;
+        if draft_batch.is_none() && effective_workflow_id.is_none() {
+            if let Some(tid) = review_of_mission_id.as_deref() {
+                if let Some(target) = self.store.get_mission(tid)? {
+                    effective_workflow_id = target
+                        .workflow_id
+                        .clone()
+                        .or_else(|| Some(target.id.clone()));
+                }
+            }
+        }
+        let workflow_id = effective_workflow_id;
+
+        // Validate review/bounce-back target bindings on direct dispatches (P1-17 + N15).
+        if draft_batch.is_none()
+            && (review_of_mission_id.is_some() || on_reject_mission_id.is_some())
+        {
+            let wf_id_ref = workflow_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow!("reviewOfMissionId / onRejectMissionId requires a workflowId or upstream dependency in the same workflow")
+                })?;
+            let wf_missions = self.store.list_missions(true)?;
+            let mut wf_by_id: HashMap<String, &MissionRecord> = HashMap::new();
+            for m in &wf_missions {
+                if m.workflow_id.as_deref() == Some(wf_id_ref)
+                    || (m.workflow_id.is_none() && m.id == wf_id_ref)
+                {
+                    wf_by_id.insert(m.id.clone(), m);
+                }
+            }
+            let delegations = self.store.list_delegations()?;
+            let dlg_missions: HashSet<String> =
+                delegations.into_iter().map(|d| d.mission_id).collect();
+            for (label, target_opt) in [
+                ("reviewOfMissionId", review_of_mission_id.as_deref()),
+                ("onRejectMissionId", on_reject_mission_id.as_deref()),
+            ] {
+                let Some(tid) = target_opt else { continue };
+                if tid == mission_id {
+                    bail!("{label} cannot reference the mission itself");
+                }
+                let target = self
+                    .store
+                    .get_mission(tid)?
+                    .ok_or_else(|| anyhow!("{label} target mission not found: {tid}"))?;
+                if matches!(
+                    target.status,
+                    MissionStatus::Cancelled | MissionStatus::Failed
+                ) {
+                    bail!(
+                        "{label} target mission {tid} is in terminal state {}",
+                        target.status.as_str()
+                    );
+                }
+                if target.workflow_id.as_deref() != Some(wf_id_ref)
+                    && !(target.workflow_id.is_none() && target.id == wf_id_ref)
+                {
+                    bail!(
+                        "{label} target mission '{tid}' belongs to workflow {:?}, not '{wf_id_ref}'",
+                        target.workflow_id
+                    );
+                }
+                if label == "reviewOfMissionId" {
+                    // N15: Automatically add the reviewed target as a forward dependency
+                    // (matching workflow draft normalization) so a review never runs before its target.
+                    if !depends_on_mission_ids.iter().any(|d| d == tid) {
+                        depends_on_mission_ids.push(tid.to_string());
+                    }
+                    if target.status != MissionStatus::Completed {
+                        upstream_blocked = true;
+                    }
+                }
+                if !dlg_missions.contains(tid) {
+                    bail!(
+                        "{label} target mission '{tid}' has no delegation execution unit to restart on send-back"
+                    );
+                }
+            }
+            // Recompute upstream ancestors AFTER auto-adding `reviewOfMissionId` (N15)
+            // and reject any cycle or non-ancestor `onRejectMissionId`.
+            let mut all_ancestors: HashSet<String> = HashSet::new();
+            let mut stack: Vec<String> = depends_on_mission_ids.clone();
+            while let Some(node) = stack.pop() {
+                if node == mission_id {
+                    bail!("Forward dependency cycle detected while validating reviewOfMissionId/onRejectMissionId");
+                }
+                if all_ancestors.insert(node.clone()) {
+                    if let Some(m) = wf_by_id.get(&node) {
+                        for dep in &m.depends_on_mission_ids {
+                            stack.push(dep.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(tid) = on_reject_mission_id.as_deref() {
+                if !all_ancestors.contains(tid) {
+                    bail!(
+                        "onRejectMissionId target '{tid}' must be an upstream ancestor in dependsOnMissionIds within workflow '{wf_id_ref}'"
+                    );
+                }
+            }
+        }
         let initial_mission_status = if upstream_blocked {
             MissionStatus::Planned
         } else {
             MissionStatus::Running
+        };
+        let send_back_limit = req
+            .send_back_limit
+            .unwrap_or(DEFAULT_SEND_BACK_LIMIT)
+            .min(5);
+        // N07: Inherit workflow's authoritative persisted `max_rounds` cap and reject conflicting overrides.
+        let max_rounds = if let (None, Some(wf_id)) = (&draft_batch, workflow_id.as_deref()) {
+            if let Some(existing_cap) = self.store.get_workflow_max_rounds(wf_id)? {
+                if let Some(explicit) = req.max_rounds {
+                    let normalized_explicit = explicit.clamp(1, 12);
+                    if normalized_explicit != existing_cap {
+                        bail!(
+                            "Conflicting maxRounds ({normalized_explicit}) for workflow '{wf_id}' (authoritative cap is {existing_cap})"
+                        );
+                    }
+                }
+                existing_cap
+            } else {
+                req.max_rounds
+                    .unwrap_or(DEFAULT_WORKFLOW_MAX_ROUNDS)
+                    .clamp(1, 12)
+            }
+        } else {
+            req.max_rounds
+                .unwrap_or(DEFAULT_WORKFLOW_MAX_ROUNDS)
+                .clamp(1, 12)
         };
 
         let mission = MissionRecord {
@@ -948,6 +2837,26 @@ impl SuperAgentCoordinator {
             status: initial_mission_status,
             retry_count: 0,
             max_retries: cfg.max_retry_rounds,
+            verify_spec,
+            verify_rounds_used: 0,
+            last_verify_evidence: None,
+            review_of_mission_id,
+            on_reject_mission_id,
+            send_back_limit,
+            send_back_count: 0,
+            workflow_round: 0,
+            max_rounds,
+            last_send_back_reason: None,
+            discard_reason: req
+                .discard_reason
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            redone_from_mission_id: None,
+            scope_audit: None,
+            baseline_snapshot,
+            verify_attempt_id: None,
+            active_verify_job_id: None,
+            active_verify_cmd_index: None,
             created_at: now.clone(),
             updated_at: now.clone(),
         };
@@ -1276,7 +3185,7 @@ impl SuperAgentCoordinator {
             })
             .await?;
 
-        handoff.mission_id = mission.id;
+        handoff.mission_id = mission.id.clone();
         handoff.lead_assistant_id = worker.lead_assistant_id.clone();
         if handoff.engine.trim().is_empty() {
             handoff.engine = worker.engine.clone();
@@ -1296,29 +3205,315 @@ impl SuperAgentCoordinator {
                 }
             }
         }
-        handoff.outcome = Some(outcome);
-
-        worker.updated_at = now_rfc3339();
-
+        // Pin the candidate merge commit OID FIRST so write-scope auditing and
+        // approval creation bind the exact same commit (P1-08 + N04).
+        // Never allow a `uses_worktree` worker to fall back to the main checkout!
         let mut merge_review = None;
         let mut review_error = None;
         if outcome == HandoffOutcome::Succeeded && worker.uses_worktree {
-            match self
-                .merger
-                .capture_review(&merge_request(
-                    &worker,
-                    mission.workspace_path,
-                    String::new(),
-                    None,
-                ))
-                .await
-            {
-                Ok(review) => merge_review = Some(review),
-                Err(error) => {
-                    review_error = Some(format!("Cannot capture review snapshot: {error:#}"))
+            let wt_ok = worker
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|p| !p.is_empty() && Path::new(p).is_dir());
+            if !wt_ok {
+                let err_msg = format!(
+                    "Worktree checkout missing or not attached for worker {}; refusing handoff without isolated worktree",
+                    worker.id
+                );
+                review_error = Some(err_msg.clone());
+                outcome = HandoffOutcome::Rejected;
+                handoff.summary = if handoff.summary.trim().is_empty() {
+                    err_msg.clone()
+                } else {
+                    format!("{err_msg}\n\n{}", handoff.summary)
+                };
+                handoff.pitfalls.push(err_msg);
+            } else {
+                match self
+                    .merger
+                    .capture_review(&merge_request(
+                        &worker,
+                        mission.workspace_path.clone(),
+                        String::new(),
+                        None,
+                    ))
+                    .await
+                {
+                    Ok(review) => merge_review = Some(review),
+                    Err(error) => {
+                        let err_msg = format!("Cannot capture review snapshot: {error:#}");
+                        review_error = Some(err_msg.clone());
+                        outcome = HandoffOutcome::Rejected;
+                        handoff.summary = if handoff.summary.trim().is_empty() {
+                            err_msg.clone()
+                        } else {
+                            format!("{err_msg}\n\n{}", handoff.summary)
+                        };
+                        handoff.pitfalls.push(err_msg);
+                    }
                 }
             }
         }
+
+        // Enforce mission verify_spec on worker handoff path (P1-04 + N04 + N13) so non-Chief
+        // workers can never bypass configured verification gates or run verify on main checkout.
+        if outcome == HandoffOutcome::Succeeded {
+            if let Some(spec) = mission.verify_spec.clone().and_then(|s| s.normalized()) {
+                let verify_dir = if worker.uses_worktree {
+                    worker.worktree_path.clone()
+                } else {
+                    worker
+                        .worktree_path
+                        .clone()
+                        .or_else(|| mission.workspace_path.clone())
+                };
+                let mut verify_mission = mission.clone();
+                verify_mission.workspace_path = verify_dir;
+                let worker_id_for_check = worker.id.clone();
+                let runner = Arc::clone(&self.check_runner);
+                let round = mission.verify_rounds_used + 1;
+                let mission_id_for_ev = mission.id.clone();
+                let verify_res = self
+                    .ledger_phase(move |coord| {
+                        // N13: Reject unsupported async bg_job policy BEFORE invoking the
+                        // runner so zero background processes are ever spawned and leaked.
+                        if spec.run_via_bg_job {
+                            let cmds = spec.check_commands.join(", ");
+                            return Ok(Some(format!(
+                                "[VerifyGate REJECTED] Worker verify gate does not support async bg_job policy (`runViaBgJob: true`) for `{cmds}`; set `runViaBgJob: false` explicitly"
+                            )));
+                        }
+                        let worker_attempt_id = format!("worker:{worker_id_for_check}");
+                        let mut failed_msg: Option<String> = None;
+                        for (idx, cmd) in spec.check_commands.iter().enumerate() {
+                            match runner.run_check_with_context(
+                                &verify_mission,
+                                &worker_id_for_check,
+                                cmd,
+                                round,
+                                false,
+                                Some(worker_attempt_id.as_str()),
+                                idx,
+                                None,
+                            ) {
+                                Ok(MissionCheckLaunchOutcome::Completed(mut ev)) => {
+                                    ev.command_index = Some(idx);
+                                    ev.attempt_id.get_or_insert_with(|| worker_attempt_id.clone());
+                                    let passed = ev.passed;
+                                    let _ = coord.store.set_mission_verify_evidence(
+                                        &mission_id_for_ev,
+                                        &ev,
+                                        if passed { None } else { Some(round) },
+                                    );
+                                    if !passed {
+                                        failed_msg = Some(format!(
+                                            "[VerifyGate REJECTED] Command `{cmd}` failed (exit {:?}): {}",
+                                            ev.exit_code,
+                                            ev.output_tail.as_deref().unwrap_or("(no output)").trim()
+                                        ));
+                                        break;
+                                    }
+                                }
+                                Ok(MissionCheckLaunchOutcome::DeferredToBgJob { .. }) => {
+                                    failed_msg = Some(format!(
+                                        "[VerifyGate REJECTED] Worker verify gate does not support async bg_job policy (`runViaBgJob: true`) for `{cmd}`; set `runViaBgJob: false` explicitly"
+                                    ));
+                                    break;
+                                }
+                                Err(err) => {
+                                    failed_msg = Some(format!(
+                                        "[VerifyGate REJECTED] Command `{cmd}` failed to run: {err}"
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(failed_msg)
+                    })
+                    .await?;
+                if let Some(rejection) = verify_res {
+                    log::warn!(
+                        "super_agent: rejecting worker {} handoff due to verify gate failure: {rejection}",
+                        worker.id
+                    );
+                    outcome = HandoffOutcome::Rejected;
+                    merge_review = None;
+                    handoff.summary = if handoff.summary.trim().is_empty() {
+                        rejection.clone()
+                    } else {
+                        format!("{rejection}\n\n{}", handoff.summary)
+                    };
+                    handoff.pitfalls.push(rejection);
+                }
+            }
+        }
+
+        // Hard-intercept write-scope violations via real Git tree audit (P1-06 + P1-08 + P0-02).
+        // Runs AFTER verify commands so any forbidden write emitted by verify commands is caught too.
+        if outcome == HandoffOutcome::Succeeded && mandate_requires_scope_audit(&worker.mandate) {
+            let audit_dir = if worker.uses_worktree {
+                worker.worktree_path.clone()
+            } else {
+                worker
+                    .worktree_path
+                    .clone()
+                    .or_else(|| mission.workspace_path.clone())
+                    .or_else(|| assistant_workspace.map(|p| p.to_string_lossy().into_owned()))
+            };
+            let dir_opt = audit_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+            let has_explicit_path_rules = !worker.mandate.allowed_paths.is_empty()
+                || !worker.mandate.forbidden_paths.is_empty();
+            // A pure non-worktree readonly worker with NO workspace and NO path rules
+            // cannot touch a Git repo; allow it to complete read-only analysis.
+            if !worker.uses_worktree && !has_explicit_path_rules && dir_opt.is_none() {
+                // Skip Git audit intentionally.
+            } else if dir_opt.is_none() {
+                let reason = "write_scope_audit_unavailable: restricted worker has no resolved checkout path".to_owned();
+                let audit = WriteScopeAudit {
+                    passed: false,
+                    changed_paths: Vec::new(),
+                    violations: vec![WriteScopeViolation {
+                        path: "<workspace>".to_owned(),
+                        kind: WriteScopeViolationKind::HitForbiddenPath,
+                        rule: Some(reason.clone()),
+                    }],
+                    baseline_head: None,
+                };
+                let mission_id_for_audit = mission.id.clone();
+                let _ = self
+                    .ledger_phase(move |coord| {
+                        coord
+                            .store
+                            .set_mission_scope_audit(&mission_id_for_audit, &audit)
+                    })
+                    .await;
+                outcome = HandoffOutcome::Rejected;
+                merge_review = None;
+                handoff.summary = if handoff.summary.trim().is_empty() {
+                    reason.clone()
+                } else {
+                    format!("{reason}\n\n{}", handoff.summary)
+                };
+                handoff.pitfalls.push(reason);
+            } else if let Some(dir) = dir_opt {
+                let dir_path = Path::new(&dir);
+                if !dir_path.is_dir() || Repository::discover(&dir).is_err() {
+                    let reason = format!(
+                        "write_scope_audit_unavailable: checkout directory is not a valid Git repository ({dir})"
+                    );
+                    outcome = HandoffOutcome::Rejected;
+                    merge_review = None;
+                    handoff.summary = if handoff.summary.trim().is_empty() {
+                        reason.clone()
+                    } else {
+                        format!("{reason}\n\n{}", handoff.summary)
+                    };
+                    handoff.pitfalls.push(reason);
+                } else {
+                    let mandate_for_audit = worker.mandate.clone();
+                    let worker_id_for_base = worker.id.clone();
+                    let fallback_mission_baseline = if worker.uses_worktree {
+                        None
+                    } else {
+                        mission.baseline_snapshot.clone()
+                    };
+                    let pinned_oid = merge_review.as_ref().map(|r| r.source_oid.clone());
+                    let mission_id_for_audit = mission.id.clone();
+                    let audit_res = self
+                        .ledger_phase(move |coord| {
+                            let baseline = coord
+                                .store
+                                .get_worker_baseline_snapshot(&worker_id_for_base)?
+                                .or(fallback_mission_baseline);
+                            let Some(base) = baseline.as_ref() else {
+                                return Ok(Err(
+                                    "write_scope_audit_unavailable: missing per-worker attempt baseline snapshot"
+                                        .to_owned(),
+                                ));
+                            };
+                            let audit = match pinned_oid.as_deref() {
+                                Some(oid) => audit_workspace_changes_at_oid(
+                                    Path::new(&dir),
+                                    &mandate_for_audit,
+                                    Some(base),
+                                    oid,
+                                ),
+                                None => audit_workspace_changes(
+                                    Path::new(&dir),
+                                    &mandate_for_audit,
+                                    Some(base),
+                                ),
+                            };
+                            match audit {
+                                Ok(a) => {
+                                    coord
+                                        .store
+                                        .set_mission_scope_audit(&mission_id_for_audit, &a)?;
+                                    Ok(Ok(a))
+                                }
+                                Err(err) => Ok(Err(format!("write_scope_audit_failed: {err}"))),
+                            }
+                        })
+                        .await?;
+                    match audit_res {
+                        Ok(audit) if !audit.passed => {
+                            let rejection = format_write_scope_rejection(&audit);
+                            log::warn!(
+                                "super_agent: rejecting worker {} handoff due to write-scope violations: {rejection}",
+                                worker.id
+                            );
+                            outcome = HandoffOutcome::Rejected;
+                            merge_review = None;
+                            handoff.summary = if handoff.summary.trim().is_empty() {
+                                rejection.clone()
+                            } else {
+                                format!("{rejection}\n\n{}", handoff.summary)
+                            };
+                            for v in &audit.violations {
+                                handoff.pitfalls.push(format!(
+                                    "WriteScope {:?}: {} (rule: {})",
+                                    v.kind,
+                                    v.path,
+                                    v.rule.as_deref().unwrap_or("-")
+                                ));
+                            }
+                        }
+                        Err(reason) => {
+                            outcome = HandoffOutcome::Rejected;
+                            merge_review = None;
+                            handoff.summary = if handoff.summary.trim().is_empty() {
+                                reason.clone()
+                            } else {
+                                format!("{reason}\n\n{}", handoff.summary)
+                            };
+                            handoff.pitfalls.push(reason);
+                        }
+                        Ok(_) if worker.uses_worktree && merge_review.is_none() => {
+                            let reason = review_error.clone().unwrap_or_else(|| {
+                                "write_scope_audit_unavailable: could not pin merge source_oid"
+                                    .to_owned()
+                            });
+                            outcome = HandoffOutcome::Rejected;
+                            handoff.summary = if handoff.summary.trim().is_empty() {
+                                reason.clone()
+                            } else {
+                                format!("{reason}\n\n{}", handoff.summary)
+                            };
+                            handoff.pitfalls.push(reason);
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
+        handoff.outcome = Some(outcome);
+
+        worker.updated_at = now_rfc3339();
         let (approval, handoff) = self
             .ledger_phase(move |coord| {
                 let approval =
@@ -1445,7 +3640,11 @@ impl SuperAgentCoordinator {
                     updated_mission.status,
                     MissionStatus::Failed | MissionStatus::Cancelled
                 ) {
-                    self.cascade_blocked_downstream(&handoff.mission_id, &handoff.summary);
+                    self.cascade_blocked_downstream(
+                        &handoff.mission_id,
+                        &handoff.summary,
+                        Some(updated_mission.verify_attempt_id.as_deref()),
+                    );
                 }
             }
         }
@@ -1771,7 +3970,11 @@ impl SuperAgentCoordinator {
                                 updated_mission.status,
                                 MissionStatus::Failed | MissionStatus::Cancelled
                             ) {
-                                coord.cascade_blocked_downstream(&approval.mission_id, &message);
+                                coord.cascade_blocked_downstream(
+                                    &approval.mission_id,
+                                    &message,
+                                    Some(updated_mission.verify_attempt_id.as_deref()),
+                                );
                             }
                         }
                     }
@@ -2459,6 +4662,15 @@ impl SuperAgentCoordinator {
         for alert in &active_alerts {
             match alert.kind {
                 ProactiveAlertKind::StalledWorker => {
+                    // Circuit-breaker and cascade alerts are terminal audit notices
+                    // that require user attention; never auto-dismiss them just
+                    // because their originating mission/delegation exited.
+                    if alert.dedup_key.starts_with("verify_gate_failed:")
+                        || alert.dedup_key.starts_with("send_back_circuit_break:")
+                        || alert.dedup_key.starts_with("downstream_cancelled:")
+                    {
+                        continue;
+                    }
                     let should_close = if let Some(delegation_id) = alert
                         .dedup_key
                         .strip_prefix("stalled_delegation:")
@@ -2881,6 +5093,91 @@ fn require_git_workspace(workspace_path: Option<&str>) -> Result<Repository> {
     Repository::discover(path)
 }
 
+fn mandate_requires_scope_audit(mandate: &WorkerMandate) -> bool {
+    mandate.readonly || !mandate.allowed_paths.is_empty() || !mandate.forbidden_paths.is_empty()
+}
+
+fn capture_baseline_if_git(workspace_path: Option<&str>) -> Option<GitTreeSnapshot> {
+    let raw = workspace_path.map(str::trim).filter(|p| !p.is_empty())?;
+    let path = Path::new(raw);
+    if !path.is_dir() || Repository::discover(raw).is_err() {
+        return None;
+    }
+    capture_git_tree_snapshot(path).ok()
+}
+
+fn format_write_scope_rejection(audit: &WriteScopeAudit) -> String {
+    let items: Vec<String> = audit
+        .violations
+        .iter()
+        .map(|v| {
+            let kind = match v.kind {
+                crate::types::WriteScopeViolationKind::OutOfAllowedScope => "out_of_allowed_scope",
+                crate::types::WriteScopeViolationKind::HitForbiddenPath => "hit_forbidden_path",
+            };
+            format!(
+                "{} [{kind}, rule={}]",
+                v.path,
+                v.rule.as_deref().unwrap_or("-")
+            )
+        })
+        .collect();
+    format!(
+        "[WriteScope REJECTED] {} violation(s): {}",
+        audit.violations.len(),
+        items.join("; ")
+    )
+}
+
+fn strip_verify_gate_suffix(report: &str) -> String {
+    const MARKER: &str = "\n[flint: verify gate pending";
+    let base = match report.find(MARKER) {
+        Some(idx) => report[..idx].trim_end(),
+        None if report.starts_with("[flint: verify gate pending") => "",
+        None => report.trim_end(),
+    };
+    base.to_owned()
+}
+
+fn extract_review_reason(report: &str) -> String {
+    let trimmed = report.trim();
+    if trimmed.is_empty() {
+        "Reviewer requested changes".to_owned()
+    } else if trimmed.chars().count() > 800 {
+        trimmed.chars().take(800).collect()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Computes a deterministic SHA-256 hex digest over normalized workflow steps
+/// and `max_rounds` (legacy helper kept for compatibility).
+pub fn compute_workflow_plan_hash(steps: &[WorkflowDraftStep], max_rounds: u32) -> String {
+    let payload = json!({
+        "maxRounds": max_rounds.clamp(1, 12),
+        "steps": steps,
+    });
+    let serialized = serde_json::to_string(&payload).unwrap_or_default();
+    flint_memory2::text::sha256_hex(serialized.as_bytes())
+}
+
+/// Computes a deterministic SHA-256 hex digest over the FULL canonicalized
+/// workflow execution snapshot (including top-level `title`, `summary`,
+/// `workspacePath`, `projectWorkspaceId`, `maxRounds`, and normalized `steps`)
+/// so freezing and launching always compare the exact same contract (P1-02).
+pub fn compute_workflow_plan_hash_for_draft(draft: &WorkflowDraftRecord) -> String {
+    let payload = json!({
+        "title": draft.title.trim(),
+        "summary": draft.summary.trim(),
+        "workspacePath": draft.workspace_path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "projectWorkspaceId": draft.project_workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "maxRounds": draft.max_rounds.clamp(1, 12),
+        "steps": draft.steps,
+    });
+    let serialized = serde_json::to_string(&payload).unwrap_or_default();
+    flint_memory2::text::sha256_hex(serialized.as_bytes())
+}
+
 fn normalize_and_validate_draft_steps(
     raw_steps: Vec<WorkflowDraftStep>,
 ) -> Result<Vec<WorkflowDraftStep>> {
@@ -2900,12 +5197,40 @@ fn normalize_and_validate_draft_steps(
         }
         let title = require_non_empty("step.title", &step.title)?;
         let lead_assistant_id = require_non_empty("step.leadAssistantId", &step.lead_assistant_id)?;
+        let allowed_paths: Vec<String> = step
+            .allowed_paths
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let forbidden_paths: Vec<String> = step
+            .forbidden_paths
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        // Validate path rules eagerly so escapes, absolute paths, unsupported
+        // globs, and wholly-denied scopes are rejected before persisting.
+        WriteScope::validate_paths(&allowed_paths, &forbidden_paths)
+            .map_err(|err| anyhow!("Invalid write scope on workflow step '{id}': {err}"))?;
+
         let deps: Vec<String> = step
             .depends_on_step_ids
             .into_iter()
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty() && d != &id)
             .collect();
+        let review_of_step_id = step
+            .review_of_step_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let on_reject_step_id = step
+            .on_reject_step_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let verify_spec = step.verify_spec.and_then(|s| s.normalized());
+        let send_back_limit = step.send_back_limit.min(5);
+
         normalized.push(WorkflowDraftStep {
             id,
             title,
@@ -2939,9 +5264,16 @@ fn normalize_and_validate_draft_steps(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             session_policy: step.session_policy,
+            allowed_paths,
+            forbidden_paths,
+            verify_spec,
+            review_of_step_id,
+            on_reject_step_id,
+            send_back_limit,
         });
     }
-    for step in &normalized {
+
+    for step in &mut normalized {
         for dep in &step.depends_on_step_ids {
             if !seen_ids.contains(dep) {
                 bail!(
@@ -2951,7 +5283,67 @@ fn normalize_and_validate_draft_steps(
                 );
             }
         }
+        if let Some(target) = step.review_of_step_id.clone() {
+            if target == step.id {
+                bail!("Workflow draft step '{}' cannot review itself", step.id);
+            }
+            if !seen_ids.contains(&target) {
+                bail!(
+                    "Workflow draft step '{}' reviews unknown step '{}'",
+                    step.id,
+                    target
+                );
+            }
+            if !step.depends_on_step_ids.contains(&target) {
+                step.depends_on_step_ids.push(target);
+            }
+        }
+        if let Some(target) = step.on_reject_step_id.as_deref() {
+            if target == step.id {
+                bail!(
+                    "Workflow draft step '{}' cannot set onRejectStepId to itself",
+                    step.id
+                );
+            }
+            if !seen_ids.contains(target) {
+                bail!(
+                    "Workflow draft step '{}' has unknown onRejectStepId '{}'",
+                    step.id,
+                    target
+                );
+            }
+        }
     }
+
+    // Validate forward DAG acyclicity and compute upstream ancestors so every
+    // back-edge (`on_reject_step_id`) is proven to target an upstream ancestor.
+    let ordered = topo_sort_draft_steps(&normalized)?;
+    let mut ancestors: HashMap<String, HashSet<String>> = HashMap::new();
+    for step in &ordered {
+        let mut set = HashSet::new();
+        for dep in &step.depends_on_step_ids {
+            set.insert(dep.clone());
+            if let Some(dep_anc) = ancestors.get(dep) {
+                set.extend(dep_anc.iter().cloned());
+            }
+        }
+        ancestors.insert(step.id.clone(), set);
+    }
+    for step in &normalized {
+        if let Some(target) = step.on_reject_step_id.as_deref() {
+            let is_ancestor = ancestors
+                .get(&step.id)
+                .is_some_and(|set| set.contains(target));
+            if !is_ancestor {
+                bail!(
+                    "Workflow draft step '{}' has invalid onRejectStepId '{}': target must be an upstream ancestor in the dependency DAG",
+                    step.id,
+                    target
+                );
+            }
+        }
+    }
+
     Ok(normalized)
 }
 

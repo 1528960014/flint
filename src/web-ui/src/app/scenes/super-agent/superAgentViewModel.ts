@@ -106,14 +106,14 @@ export interface QuoteDraft {
 }
 
 const AVATAR_PALETTE = [
-  '#2563eb',
-  '#059669',
-  '#7c3aed',
-  '#ea580c',
-  '#0284c7',
-  '#0d9488',
-  '#db2777',
-  '#4f46e5',
+  'var(--openbitfun-color-identity-project-blue)',
+  'var(--openbitfun-color-identity-project-green)',
+  'var(--openbitfun-color-identity-project-purple)',
+  'var(--openbitfun-color-identity-project-orange)',
+  'var(--openbitfun-color-identity-project-cyan)',
+  'var(--openbitfun-color-identity-project-yellow)',
+  'var(--openbitfun-color-identity-project-pink)',
+  'var(--openbitfun-color-identity-project-red)',
 ];
 
 const CHIEF_SESSION_STORAGE_PREFIX = 'flint.superAgent.chiefSession.v2.';

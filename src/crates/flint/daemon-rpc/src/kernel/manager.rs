@@ -369,6 +369,9 @@ impl KernelTool for OrchestrationKernelTool {
             | "super_agent_handoff"
             | "super_agent_cancel_mission"
             | "super_agent_propose_workflow"
+            | "super_agent_freeze_workflow_draft"
+            | "super_agent_redo_mission"
+            | "super_agent_send_back_mission"
             | "super_agent_dismiss_alert"
             | "super_agent_distill_cooldown"
             | "fingerprint_browser_launch"
@@ -394,10 +397,76 @@ impl KernelTool for OrchestrationKernelTool {
                     .chars()
                     .take(120)
                     .collect::<String>();
-                vec![PermissionIntent::Custom {
+                let mut intents = vec![PermissionIntent::Custom {
                     action: self.def.name.clone(),
                     detail,
-                }]
+                }];
+                // P0-02: Bind every verify-gate shell command to an explicit ExecShell
+                // permission intent so command-level risk checks & read-only policies
+                // inspect the actual commands before dispatch is authorized.
+                if matches!(
+                    self.def.name.as_str(),
+                    "super_agent_dispatch" | "super_agent_propose_workflow"
+                ) {
+                    let default_workdir = input
+                        .get("workspacePath")
+                        .or_else(|| input.get("workspace_path"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| ctx.config.workdir.to_string_lossy().into_owned());
+                    let push_verify_cmds = |obj: &serde_json::Map<String, Value>,
+                                            fallback_wd: &str,
+                                            out: &mut Vec<PermissionIntent>| {
+                        let workdir = obj
+                            .get("workspacePath")
+                            .or_else(|| obj.get("workspace_path"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| fallback_wd.to_owned());
+                        let spec_cmds = obj
+                            .get("verifySpec")
+                            .or_else(|| obj.get("verify_spec"))
+                            .and_then(Value::as_object)
+                            .and_then(|spec| {
+                                spec.get("checkCommands")
+                                    .or_else(|| spec.get("check_commands"))
+                            })
+                            .and_then(Value::as_array);
+                        let flat_cmds = obj
+                            .get("checkCommands")
+                            .or_else(|| obj.get("check_commands"))
+                            .and_then(Value::as_array);
+                        for arr in [spec_cmds, flat_cmds].into_iter().flatten() {
+                            for item in arr {
+                                if let Some(cmd) = item
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    out.push(PermissionIntent::ExecShell {
+                                        command: cmd.to_owned(),
+                                        workdir: workdir.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    };
+                    if let Some(root_obj) = input.as_object() {
+                        push_verify_cmds(root_obj, &default_workdir, &mut intents);
+                        if self.def.name == "super_agent_propose_workflow" {
+                            if let Some(steps) = root_obj.get("steps").and_then(Value::as_array) {
+                                for step in steps {
+                                    if let Some(step_obj) = step.as_object() {
+                                        push_verify_cmds(step_obj, &default_workdir, &mut intents);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                intents
             }
             _ => Vec::new(),
         }

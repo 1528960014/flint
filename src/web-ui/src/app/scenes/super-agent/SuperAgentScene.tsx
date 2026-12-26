@@ -23,7 +23,10 @@ import {
   type AssistantProfileCard,
   type DelegationRecord,
   type DispatchMissionRequest,
+  type FreezeWorkflowDraftRequest,
   type MissionRecord,
+  type RedoMissionRequest,
+  type SendBackMissionRequest,
   type UpdateAssistantProfileRequest,
   type UpsertWorkflowDraftRequest,
 } from '@/core/super-agent';
@@ -177,6 +180,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
   const clearSearch = useSuperAgentStore((s) => s.clearSearch);
   const updateProfile = useSuperAgentStore((s) => s.updateProfile);
   const upsertWorkflowDraft = useSuperAgentStore((s) => s.upsertWorkflowDraft);
+  const freezeWorkflowDraft = useSuperAgentStore((s) => s.freezeWorkflowDraft);
+  const redoMission = useSuperAgentStore((s) => s.redoMission);
+  const sendBackMission = useSuperAgentStore((s) => s.sendBackMission);
   const discardWorkflowDraft = useSuperAgentStore((s) => s.discardWorkflowDraft);
   const launchWorkflowDraft = useSuperAgentStore((s) => s.launchWorkflowDraft);
 
@@ -853,9 +859,13 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
 
   const handleDiscardWorkflowDraft = useCallback(async (draftId: string) => {
     try {
-      const ok = await discardWorkflowDraft(draftId);
-      if (ok) notificationService.success(t('superAgent.scene.draftDiscarded'));
-      return ok;
+      const discarded = await discardWorkflowDraft(draftId);
+      if (discarded !== true) {
+        notificationService.error(t('superAgent.scene.draftDiscardFailed'));
+        return false;
+      }
+      notificationService.success(t('superAgent.scene.draftDiscarded'));
+      return true;
     } catch (error) {
       if (!isSurfaceChangedError(error)) {
         notificationService.error(actionErrorMessage(error, t('superAgent.scene.draftDiscardFailed')));
@@ -876,6 +886,45 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       throw error;
     }
   }, [launchWorkflowDraft, t]);
+
+  const handleFreezeWorkflowDraft = useCallback(async (request: FreezeWorkflowDraftRequest) => {
+    try {
+      return await freezeWorkflowDraft(request);
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.draftFreezeFailed')));
+      }
+      throw error;
+    }
+  }, [freezeWorkflowDraft, t]);
+
+  const handleRedoMission = useCallback(async (request: RedoMissionRequest) => {
+    try {
+      const result = await redoMission(request);
+      notificationService.success(t('superAgent.scene.missionRedone'));
+      return result;
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.missionRedoFailed')));
+      }
+      throw error;
+    }
+  }, [redoMission, t]);
+
+  const handleSendBackMission = useCallback(async (request: SendBackMissionRequest) => {
+    try {
+      const result = await sendBackMission(request);
+      notificationService.success(result.circuitBroken
+        ? t('superAgent.scene.missionSentBackBroken')
+        : t('superAgent.scene.missionSentBack'));
+      return result;
+    } catch (error) {
+      if (!isSurfaceChangedError(error)) {
+        notificationService.error(actionErrorMessage(error, t('superAgent.scene.missionSendBackFailed')));
+      }
+      throw error;
+    }
+  }, [sendBackMission, t]);
 
   const handleDispatchSubmit = useCallback(async (request: DispatchMissionRequest) => {
     try {
@@ -1361,6 +1410,9 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
               onUpsertWorkflowDraft={handleUpsertWorkflowDraft}
               onDiscardWorkflowDraft={handleDiscardWorkflowDraft}
               onLaunchWorkflowDraft={handleLaunchWorkflowDraft}
+              onFreezeWorkflowDraft={handleFreezeWorkflowDraft}
+              onRedoMission={handleRedoMission}
+              onSendBackMission={handleSendBackMission}
               onHideMission={handleHideMission}
               onClearFailedMissions={handleClearFailedMissions}
               onRestoreHiddenMissions={handleRestoreHiddenMissions}

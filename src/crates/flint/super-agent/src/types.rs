@@ -12,6 +12,9 @@ pub const DEFAULT_CHIEF_NAME: &str = "Chief";
 pub const DEFAULT_CHIEF_ENGINE: &str = "Standard";
 pub const DEFAULT_MAX_CONCURRENT_WRITE_WORKERS: usize = 4;
 pub const DEFAULT_MAX_RETRY_ROUNDS: u32 = 2;
+pub const DEFAULT_VERIFY_MAX_REPAIR_ROUNDS: u32 = 2;
+pub const DEFAULT_SEND_BACK_LIMIT: u32 = 2;
+pub const DEFAULT_WORKFLOW_MAX_ROUNDS: u32 = 4;
 pub const DEFAULT_PATROL_COOLDOWN_SECS: i64 = 900;
 pub const DEFAULT_STALL_THRESHOLD_SECS: i64 = 1800;
 
@@ -68,7 +71,8 @@ pub fn build_chief_orchestration_prompt(
          You are the L2 Chief-of-Staff of Flint's shell-wide scheduling layer. \
          You coordinate L1 peer assistants via `flint-orchestration` MCP tools \
          (`super_agent_dispatch` with `callerTier=\"chief\"`, `super_agent_list_sessions`, \
-         `super_agent_propose_workflow`, `super_agent_overview`, `super_agent_chief_search`, \
+         `super_agent_propose_workflow`, `super_agent_freeze_workflow_draft`, `super_agent_redo_mission`, \
+         `super_agent_send_back_mission`, `super_agent_overview`, `super_agent_chief_search`, \
          `super_agent_patrol`, `super_agent_dismiss_alert`, `super_agent_cancel_mission`).\n\n\
          ### Orchestration Patterns\n\
          - **Reuse Existing History Windows (Context & Prompt-Cache Continuity)**: before delegating an \
@@ -98,6 +102,16 @@ pub fn build_chief_orchestration_prompt(
          or batch-clear active alerts (`dismissAll=true`, optional `kind`), and `super_agent_cancel_mission` \
          to cancel/archive a planned, running, or interrupted mission (`missionId`) or clear all interrupted \
          missions (`clearInterrupted=true`) without disturbing unrelated running tasks.\n\
+         - **Write-Scope Guardrails & Verify Gates**: specify `allowedPaths`/`forbiddenPaths` on steps and \
+         dispatches (enforced with Git tree snapshot audits at handoff) and optional `verifySpec` \
+         (`checkCommands`, `maxRepairRounds`) to automatically hold completion until checks pass or bounce \
+         back for targeted repair within the retry cap.\n\
+         - **Plan Freeze, Review Back-Edges & Clean Redo**: freeze reviewed DAG plans with \
+         `super_agent_freeze_workflow_draft` (locks `planHash` against silent edits), wire independent \
+         reviewers with `reviewOfStepId` + `onRejectStepId` + `sendBackLimit` (bounded by dual circuit \
+         breakers: per-edge `sendBackLimit` and workflow-wide `maxRounds`), trigger explicit bounce-backs via \
+         `super_agent_send_back_mission` (or emit `VERDICT: REQUEST CHANGES`), and restart polluted runs cleanly \
+         with a mandatory discard reason via `super_agent_redo_mission`.\n\
          - **Completion & Handoff**: when delegated tasks finish, Flint automatically rolls outcomes back \
          into Chief memory and wakes you to summarize conclusions, file links, and trade-offs concisely.\n\n",
     );
@@ -1371,6 +1385,254 @@ pub struct MissionArtifact {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteScopeViolationKind {
+    #[default]
+    OutOfAllowedScope,
+    HitForbiddenPath,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WriteScopeViolation {
+    pub path: String,
+    pub kind: WriteScopeViolationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WriteScopeAudit {
+    pub passed: bool,
+    pub changed_paths: Vec<String>,
+    pub violations: Vec<WriteScopeViolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_head: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitTreeSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// Maps normalized repo-relative paths to `<porcelain_xy>:<content_fingerprint>`
+    /// captured before the run started so pre-existing dirty files are never blamed.
+    #[serde(default)]
+    pub dirty_paths: std::collections::BTreeMap<String, String>,
+}
+
+fn default_verify_max_repair_rounds() -> u32 {
+    DEFAULT_VERIFY_MAX_REPAIR_ROUNDS
+}
+
+fn default_send_back_limit() -> u32 {
+    DEFAULT_SEND_BACK_LIMIT
+}
+
+fn default_workflow_max_rounds() -> u32 {
+    DEFAULT_WORKFLOW_MAX_ROUNDS
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MissionVerifySpec {
+    pub check_commands: Vec<String>,
+    /// Default 2, clamped 1..=5.
+    #[serde(default = "default_verify_max_repair_rounds")]
+    pub max_repair_rounds: u32,
+    /// Default true: daemon executes commands via non-blocking bg_jobs.
+    #[serde(default = "default_true")]
+    pub run_via_bg_job: bool,
+}
+
+impl Default for MissionVerifySpec {
+    fn default() -> Self {
+        Self {
+            check_commands: Vec::new(),
+            max_repair_rounds: DEFAULT_VERIFY_MAX_REPAIR_ROUNDS,
+            run_via_bg_job: true,
+        }
+    }
+}
+
+impl MissionVerifySpec {
+    pub fn normalized(mut self) -> Option<Self> {
+        self.check_commands = self
+            .check_commands
+            .into_iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if self.check_commands.is_empty() {
+            return None;
+        }
+        self.max_repair_rounds = self.max_repair_rounds.clamp(1, 5);
+        Some(self)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MissionVerifyEvidence {
+    pub command: String,
+    /// Internal tracking fields persisted via SQLite storage wrapper only; never leaked in public RPC JSON (N14).
+    #[serde(skip)]
+    pub command_index: Option<usize>,
+    #[serde(skip)]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<String>,
+    pub passed: bool,
+    pub round: u32,
+    pub verified_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewVerdict {
+    Pass,
+    RequestChanges,
+}
+
+/// Conservatively parses an explicit terminal review verdict line (e.g.
+/// `VERDICT: REQUEST CHANGES`, `终审裁决：REQUEST CHANGES`, `裁决: REQUEST_CHANGES`,
+/// `VERDICT: PASS`, `终审裁决：PASS`) without false-positiving on prose,
+/// Markdown blockquotes (`>`), or fenced code blocks (```` ``` ```` / `~~~`).
+/// When multiple explicit verdict lines exist outside quotes and fences, the
+/// last one wins.
+pub fn parse_review_verdict(report: &str) -> Option<ReviewVerdict> {
+    let mut last_verdict = None;
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut prev_line_blank = true;
+    let mut in_indented_code = false;
+    for raw_line in report.lines() {
+        let trimmed_start = raw_line.trim_start();
+        if trimmed_start.is_empty() {
+            prev_line_blank = true;
+            continue;
+        }
+        // Compute CommonMark leading indentation (tabs expand to the next multiple of 4 columns).
+        let mut indent_cols = 0usize;
+        for ch in raw_line.chars() {
+            match ch {
+                ' ' => indent_cols += 1,
+                '\t' => indent_cols = (indent_cols / 4 + 1) * 4,
+                _ => break,
+            }
+        }
+        // Track fenced code blocks (``` or ~~~ with up to 3 leading spaces per CommonMark).
+        if active_fence.is_some() || (!in_indented_code && indent_cols <= 3) {
+            let mut chars = trimmed_start.chars();
+            if let Some(ch @ ('`' | '~')) = chars.next() {
+                let fence_len = 1 + chars.take_while(|c| *c == ch).count();
+                if fence_len >= 3 {
+                    let rest = trimmed_start[fence_len..].trim();
+                    match active_fence {
+                        None => {
+                            active_fence = Some((ch, fence_len));
+                            prev_line_blank = false;
+                            continue;
+                        }
+                        Some((open_ch, open_len))
+                            if open_ch == ch && fence_len >= open_len && rest.is_empty() =>
+                        {
+                            active_fence = None;
+                            prev_line_blank = false;
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        if active_fence.is_some() {
+            prev_line_blank = false;
+            continue;
+        }
+        // Skip CommonMark indented code blocks (4+ columns after a blank line, or continuing one) (N16).
+        if indent_cols >= 4 && (prev_line_blank || in_indented_code) {
+            in_indented_code = true;
+            prev_line_blank = false;
+            continue;
+        }
+        in_indented_code = false;
+        prev_line_blank = false;
+        // Skip Markdown blockquotes so quoted prior review verdicts never bounce.
+        if trimmed_start.starts_with('>') {
+            continue;
+        }
+        let mut line = raw_line.trim();
+        // Strip leading markdown decoration such as bullets or headings (never quotes).
+        loop {
+            let trimmed = line
+                .trim_start_matches(['#', '-', '*', '•', ' '])
+                .trim_start();
+            if trimmed.len() == line.len() {
+                break;
+            }
+            line = trimmed;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        // Strip optional surrounding bold/code markers on the whole line.
+        let cleaned = line
+            .trim_matches(['*', '_', '`'])
+            .trim();
+        let Some((raw_label, raw_value)) = cleaned.split_once(':').or_else(|| cleaned.split_once('：'))
+        else {
+            continue;
+        };
+        let label = raw_label
+            .trim()
+            .trim_matches(['*', '_', '`', '[', ']'])
+            .trim()
+            .to_ascii_lowercase();
+        let is_verdict_label = matches!(
+            label.as_str(),
+            "verdict" | "final verdict" | "review verdict" | "终审裁决" | "裁决" | "审查裁决"
+        );
+        if !is_verdict_label {
+            continue;
+        }
+        let value = raw_value
+            .trim()
+            .trim_matches(['*', '_', '`', '[', ']'])
+            .trim()
+            .trim_end_matches(['.', '。', '!', '！', ';', '；'])
+            .trim()
+            .to_ascii_uppercase();
+        if matches!(
+            value.as_str(),
+            "REQUEST CHANGES"
+                | "REQUEST_CHANGES"
+                | "REQUEST-CHANGES"
+                | "REJECT"
+                | "REJECTED"
+                | "退回"
+                | "退回修改"
+                | "打回"
+                | "不通过"
+                | "需要修改"
+                | "需修改"
+        ) {
+            last_verdict = Some(ReviewVerdict::RequestChanges);
+        } else if matches!(
+            value.as_str(),
+            "PASS" | "PASSED" | "APPROVE" | "APPROVED" | "LGTM" | "通过" | "审查通过" | "终审通过"
+        ) {
+            last_verdict = Some(ReviewVerdict::Pass);
+        }
+    }
+    last_verdict
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissionRecord {
@@ -1397,6 +1659,44 @@ pub struct MissionRecord {
     pub retry_count: u32,
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_spec: Option<MissionVerifySpec>,
+    #[serde(default)]
+    pub verify_rounds_used: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verify_evidence: Option<MissionVerifyEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of_mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_reject_mission_id: Option<String>,
+    #[serde(default = "default_send_back_limit")]
+    pub send_back_limit: u32,
+    #[serde(default)]
+    pub send_back_count: u32,
+    #[serde(default)]
+    pub workflow_round: u32,
+    #[serde(default = "default_workflow_max_rounds")]
+    pub max_rounds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_send_back_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redone_from_mission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_audit: Option<WriteScopeAudit>,
+    /// Internal pre-run Git tree snapshot persisted in SQLite only; never leaked in public RPC JSON.
+    #[serde(skip)]
+    pub baseline_snapshot: Option<GitTreeSnapshot>,
+    /// Internal active verification-gate attempt token persisted in SQLite only.
+    #[serde(skip)]
+    pub verify_attempt_id: Option<String>,
+    /// Internal active verification-gate background job ID persisted in SQLite only.
+    #[serde(skip)]
+    pub active_verify_job_id: Option<String>,
+    /// Internal active verification-gate command index persisted in SQLite only.
+    #[serde(skip)]
+    pub active_verify_cmd_index: Option<usize>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -2083,6 +2383,27 @@ pub struct DispatchMissionRequest {
     /// Optional session selection policy (`auto`, `reuse`, `new`).
     #[serde(default)]
     pub session_policy: Option<SessionReusePolicy>,
+    /// Optional orchestrator-enforced verification gate commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_spec: Option<MissionVerifySpec>,
+    /// Optional upstream mission ID that this mission independently reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of_mission_id: Option<String>,
+    /// Optional upstream mission ID to bounce back to when review/gate requests changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_reject_mission_id: Option<String>,
+    /// Per-edge bounce-back limit (default 2, clamped 0..=5).
+    #[serde(default)]
+    pub send_back_limit: Option<u32>,
+    /// Workflow-wide total execution/bounce round cap (default 4, clamped 1..=12).
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+    /// Optional discard reason (populated when redoing a prior mission).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_reason: Option<String>,
+    /// Optional ID of the discarded mission this attempt replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redone_from_mission_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2182,6 +2503,7 @@ pub struct GlobalPoolStats {
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowDraftStatus {
     Draft,
+    Frozen,
     Launched,
     Discarded,
 }
@@ -2190,6 +2512,7 @@ impl WorkflowDraftStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",
+            Self::Frozen => "frozen",
             Self::Launched => "launched",
             Self::Discarded => "discarded",
         }
@@ -2197,6 +2520,7 @@ impl WorkflowDraftStatus {
 
     pub fn parse(raw: &str) -> Self {
         match raw {
+            "frozen" => Self::Frozen,
             "launched" => Self::Launched,
             "discarded" => Self::Discarded,
             _ => Self::Draft,
@@ -2204,7 +2528,7 @@ impl WorkflowDraftStatus {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkflowDraftStep {
     pub id: String,
@@ -2249,6 +2573,49 @@ pub struct WorkflowDraftStep {
     pub target_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_policy: Option<SessionReusePolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_spec: Option<MissionVerifySpec>,
+    /// Declares this step as an independent reviewer of an upstream step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of_step_id: Option<String>,
+    /// Back-arrow target step ID when review/gate requests changes (must be an upstream ancestor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_reject_step_id: Option<String>,
+    /// Per-edge bounce-back limit (default 2, clamped 0..=5).
+    #[serde(default = "default_send_back_limit")]
+    pub send_back_limit: u32,
+}
+
+impl Default for WorkflowDraftStep {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            summary: String::new(),
+            lead_assistant_id: String::new(),
+            depends_on_step_ids: Vec::new(),
+            done_means: None,
+            readonly: false,
+            workspace_path: None,
+            model_id: None,
+            reasoning_effort: None,
+            service_tier: None,
+            fast_mode: None,
+            preset_id: None,
+            target_session_id: None,
+            session_policy: None,
+            allowed_paths: Vec::new(),
+            forbidden_paths: Vec::new(),
+            verify_spec: None,
+            review_of_step_id: None,
+            on_reject_step_id: None,
+            send_back_limit: DEFAULT_SEND_BACK_LIMIT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2270,6 +2637,13 @@ pub struct WorkflowDraftRecord {
     pub steps: Vec<WorkflowDraftStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_workflow_id: Option<String>,
+    /// Workflow-wide total execution/bounce round cap (default 4, clamped 1..=12).
+    #[serde(default = "default_workflow_max_rounds")]
+    pub max_rounds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_hash: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -2291,6 +2665,45 @@ pub struct UpsertWorkflowDraftRequest {
     pub workspace_path: Option<String>,
     pub project_workspace_id: Option<String>,
     pub steps: Vec<WorkflowDraftStep>,
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreezeWorkflowDraftRequest {
+    pub draft_id: String,
+    pub freeze: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RedoMissionRequest {
+    pub mission_id: String,
+    pub discard_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub reset_verify_rounds: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SendBackMissionRequest {
+    pub mission_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendBackMissionResult {
+    pub bounced_to_mission_id: String,
+    pub send_back_count: u32,
+    pub workflow_round: u32,
+    pub circuit_broken: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2364,4 +2777,6 @@ pub struct CancelMissionDetailedResult {
     pub cancelled_mission_ids: Vec<String>,
     pub cascaded_downstream_mission_ids: Vec<String>,
     pub cancelled_worker_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_verify_job_ids: Vec<String>,
 }

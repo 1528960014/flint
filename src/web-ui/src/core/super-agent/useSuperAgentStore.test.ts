@@ -10,7 +10,7 @@ import {
   SurfaceChangedError,
 } from '@/infrastructure/peer-device/deviceSurface';
 import { superAgentApi } from './superAgentApi';
-import type { BatchApprovalResult, ChiefMemorySearchResponse, SuperAgentOverview } from './types';
+import type { BatchApprovalResult, ChiefMemorySearchResponse, SuperAgentOverview, WorkflowDraftRecord } from './types';
 import {
   SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
   useSuperAgentStore,
@@ -462,5 +462,105 @@ describe('Chief command receipts', () => {
     await chiefPromise;
     expect(store.getState().isActionBusy('chiefConfig')).toBe(false);
     expect(store.getState().busyAction).toBeNull();
+  });
+});
+
+describe('Wave 1 freeze / redo / send-back', () => {
+  const draft: WorkflowDraftRecord = {
+    id: 'plan', title: 'Original', status: 'draft', summary: '', source: 'user', createdAt: '', updatedAt: '',
+    steps: [{ id: 's', title: 'Step', summary: '', leadAssistantId: 'a', dependsOnStepIds: [] }],
+  };
+
+  it('coalesces a slow A and queued edits into A then B without publishing A or delaying another draft', async () => {
+    const overview = { ...await superAgentApi.overview(), workflowDrafts: [draft] };
+    store.setState({ overview });
+    const slow = Promise.withResolvers<WorkflowDraftRecord>();
+    const writes = vi.spyOn(superAgentApi, 'upsertWorkflowDraft')
+      .mockReturnValueOnce(slow.promise)
+      .mockImplementation(async (req) => ({ ...draft, ...req }));
+    const { upsertWorkflowDraft, freezeWorkflowDraft } = store.getState();
+    const titles: string[] = [];
+    unsubscribe = store.subscribe(({ overview }) => {
+      const row = overview?.workflowDrafts?.find((d) => d.id === draft.id);
+      if (row) titles.push(row.title);
+    });
+    const a = upsertWorkflowDraft({ id: draft.id, title: 'A', steps: draft.steps });
+    const middle = upsertWorkflowDraft({ id: draft.id, title: 'intermediate', steps: draft.steps });
+    const b = upsertWorkflowDraft({ id: draft.id, title: 'B', steps: draft.steps });
+    const frozen = { ...draft, title: 'B', status: 'frozen' as const };
+    const freeze = vi.spyOn(superAgentApi, 'freezeWorkflowDraft').mockResolvedValue(frozen);
+    vi.spyOn(superAgentApi, 'overview').mockResolvedValue({ ...overview, workflowDrafts: [frozen] });
+    const barrier = freezeWorkflowDraft({ draftId: draft.id, freeze: true });
+    await upsertWorkflowDraft({ id: 'other', title: 'other', steps: draft.steps });
+    expect(writes.mock.calls.map(([req]) => req.title)).toEqual(['A', 'other']);
+    expect(freeze).not.toHaveBeenCalled();
+    slow.resolve({ ...draft, title: 'A' });
+    expect((await Promise.all([a, middle, b])).map((row) => row.title)).toEqual(['B', 'B', 'B']);
+    await barrier;
+    expect(writes.mock.calls.map(([req]) => req.title)).toEqual(['A', 'other', 'B']);
+    expect(titles).not.toContain('A');
+    expect(store.getState().overview?.workflowDrafts).toEqual([frozen]);
+    expect(store.getState().busyActions).toEqual({});
+  });
+
+  it('does not return a stale thaw or publish its slow refresh over a newer command', async () => {
+    const overview = { ...await superAgentApi.overview(), workflowDrafts: [draft] };
+    const edited = { ...draft, steps: [{ ...draft.steps[0], verifySpec: { checkCommands: ['check B'] } }] };
+    const slow = Promise.withResolvers<SuperAgentOverview>();
+    const reading = Promise.withResolvers<void>();
+    store.setState({ overview: { ...overview, workflowDrafts: [{ ...draft, status: 'frozen' }] } });
+    vi.spyOn(superAgentApi, 'freezeWorkflowDraft').mockResolvedValue(draft);
+    vi.spyOn(superAgentApi, 'upsertWorkflowDraft').mockResolvedValue(edited);
+    const reads = vi.spyOn(superAgentApi, 'overview')
+      .mockImplementationOnce(() => { reading.resolve(); return slow.promise; })
+      .mockResolvedValue({ ...overview, workflowDrafts: [edited] });
+    const thaw = store.getState().freezeWorkflowDraft({ draftId: draft.id, freeze: false });
+    await reading.promise;
+    expect(store.getState().overview?.workflowDrafts).toEqual([draft]);
+    await store.getState().upsertWorkflowDraft({ id: draft.id, title: draft.title, steps: edited.steps });
+    slow.resolve(overview);
+    expect(await thaw).toEqual(edited);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(store.getState().overview?.workflowDrafts).toEqual([edited]);
+  });
+
+  it('keeps the overview row unless discard returns true', async () => {
+    store.setState({ overview: { ...await superAgentApi.overview(), workflowDrafts: [draft] } });
+    vi.spyOn(superAgentApi, 'discardWorkflowDraft')
+      .mockResolvedValueOnce({ discarded: false }).mockResolvedValueOnce({ discarded: true });
+    expect(await store.getState().discardWorkflowDraft(draft.id)).toBe(false);
+    expect(store.getState().overview?.workflowDrafts).toEqual([draft]);
+    expect(await store.getState().discardWorkflowDraft(draft.id)).toBe(true);
+    expect(store.getState().overview?.workflowDrafts).toEqual([]);
+  });
+
+  it('freezes a draft, then unfreezes it, keeping planHash only while frozen', async () => {
+    commitSurface(LOCAL_SURFACE_ID, false);
+    const draft = await store.getState().upsertWorkflowDraft({
+      title: 'Wave 1 plan', steps: [{ id: 's1', title: 'Step 1', summary: '', leadAssistantId: 'ast-a', dependsOnStepIds: [] }],
+    });
+    const frozen = await store.getState().freezeWorkflowDraft({ draftId: draft.id, freeze: true });
+    expect(frozen.status).toBe('frozen');
+    expect(frozen.planHash).toBeTruthy();
+    expect(frozen.frozenAt).toBeTruthy();
+    const thawed = await store.getState().freezeWorkflowDraft({ draftId: draft.id, freeze: false });
+    expect(thawed.status).toBe('draft');
+    expect(thawed.planHash).toBeNull();
+  });
+
+  it('redoes a mission with a discard reason and sends a review mission back', async () => {
+    commitSurface(LOCAL_SURFACE_ID, false);
+    const { mission } = await store.getState().dispatchMission({
+      leadAssistantId: 'ast-a', title: 'Impl', templateIds: ['coder'], onRejectMissionId: 'upstream', sendBackLimit: 2,
+    });
+    const redone = await store.getState().redoMission({ missionId: mission.id, discardReason: '边界漏测', resetVerifyRounds: true });
+    expect(redone.mission.id).not.toBe(mission.id);
+    expect(redone.mission.redoneFromMissionId).toBe(mission.id);
+    expect(redone.mission.discardReason).toBe('边界漏测');
+    await expect(store.getState().redoMission({ missionId: mission.id, discardReason: '  ' })).rejects.toThrow();
+    const sentBack = await store.getState().sendBackMission({ missionId: mission.id, reason: '补边界用例' });
+    expect(sentBack.bouncedToMissionId).toBe('upstream');
+    expect(sentBack.sendBackCount).toBe(1);
+    expect(sentBack.workflowRound).toBe(2);
   });
 });

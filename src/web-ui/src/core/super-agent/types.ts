@@ -186,6 +186,41 @@ export interface WorkerMandate extends StoredExecutionOptions {
 
 export type MissionArtifactKind = 'web' | 'diff' | 'markdown' | 'code' | 'image' | 'pdf' | 'report';
 
+/** Wave 1 §1.1 — post-hoc write-scope audit. */
+export type WriteScopeViolationKind = 'out_of_allowed_scope' | 'hit_forbidden_path';
+
+export interface WriteScopeViolation {
+  path: string;
+  kind: WriteScopeViolationKind;
+  rule?: string | null;
+}
+
+export interface WriteScopeAudit {
+  passed: boolean;
+  changedPaths: string[];
+  violations: WriteScopeViolation[];
+  baselineHead?: string | null;
+}
+
+/** Wave 1 §1.2 — orchestration-layer verify gate. */
+export interface MissionVerifySpec {
+  checkCommands: string[];
+  /** Default 2, clamped 1..=5. */
+  maxRepairRounds?: number;
+  /** Default true: daemon executes commands via non-blocking bg_jobs. */
+  runViaBgJob?: boolean;
+}
+
+export interface MissionVerifyEvidence {
+  command: string;
+  exitCode?: number | null;
+  jobId?: string | null;
+  outputTail?: string | null;
+  passed: boolean;
+  round: number;
+  verifiedAt: string;
+}
+
 export interface MissionArtifact {
   id: string;
   kind: MissionArtifactKind;
@@ -213,6 +248,20 @@ export interface MissionRecord {
   maxRetries: number;
   createdAt: string;
   updatedAt: string;
+  // Wave 1 additions (frozen contract §1.4):
+  verifySpec?: MissionVerifySpec | null;
+  verifyRoundsUsed?: number;
+  lastVerifyEvidence?: MissionVerifyEvidence | null;
+  reviewOfMissionId?: string | null;
+  onRejectMissionId?: string | null;
+  sendBackLimit?: number;
+  sendBackCount?: number;
+  workflowRound?: number;
+  maxRounds?: number;
+  lastSendBackReason?: string | null;
+  discardReason?: string | null;
+  redoneFromMissionId?: string | null;
+  scopeAudit?: WriteScopeAudit | null;
 }
 
 export interface DelegationProgress {
@@ -463,6 +512,14 @@ export interface DispatchMissionRequest extends ExecutionOptions {
   modelId?: string;
   targetSessionId?: string;
   sessionPolicy?: SessionReusePolicy;
+  // Wave 1 additions (frozen contract §1.4):
+  verifySpec?: MissionVerifySpec | null;
+  reviewOfMissionId?: string | null;
+  onRejectMissionId?: string | null;
+  sendBackLimit?: number;
+  maxRounds?: number;
+  discardReason?: string | null;
+  redoneFromMissionId?: string | null;
 }
 
 /** Optimistic compare-and-set; an already-claimed turn cannot be reconfigured. */
@@ -549,7 +606,7 @@ export interface GlobalPoolStats {
   activeAlerts: number;
 }
 
-export type WorkflowDraftStatus = 'draft' | 'launched' | 'discarded';
+export type WorkflowDraftStatus = 'draft' | 'frozen' | 'launched' | 'discarded';
 
 export interface WorkflowDraftStep extends StoredExecutionOptions {
   id: string;
@@ -563,6 +620,13 @@ export interface WorkflowDraftStep extends StoredExecutionOptions {
   modelId?: string | null;
   targetSessionId?: string | null;
   sessionPolicy?: SessionReusePolicy | null;
+  // Wave 1 additions (frozen contract §1.3):
+  allowedPaths?: string[];
+  forbiddenPaths?: string[];
+  verifySpec?: MissionVerifySpec | null;
+  reviewOfStepId?: string | null;
+  onRejectStepId?: string | null;
+  sendBackLimit?: number;
 }
 
 export interface WorkflowDraftRecord {
@@ -577,6 +641,10 @@ export interface WorkflowDraftRecord {
   launchedWorkflowId?: string | null;
   createdAt: string;
   updatedAt: string;
+  // Wave 1 additions (frozen contract §1.3):
+  maxRounds?: number;
+  frozenAt?: string | null;
+  planHash?: string | null;
 }
 
 export interface UpsertWorkflowDraftRequest {
@@ -587,6 +655,34 @@ export interface UpsertWorkflowDraftRequest {
   workspacePath?: string;
   projectWorkspaceId?: string;
   steps: WorkflowDraftStep[];
+  /** Wave 1: workflow-wide round cap (default 4, clamped 1..=12). */
+  maxRounds?: number;
+}
+
+export interface FreezeWorkflowDraftRequest {
+  draftId: string;
+  freeze: boolean;
+}
+
+export interface RedoMissionRequest {
+  missionId: string;
+  discardReason: string;
+  overrideModelId?: string | null;
+  overrideReasoningEffort?: string | null;
+  resetVerifyRounds?: boolean;
+}
+
+export interface SendBackMissionRequest {
+  missionId: string;
+  reason: string;
+}
+
+export interface SendBackMissionResult {
+  bouncedToMissionId: string;
+  sendBackCount: number;
+  workflowRound: number;
+  circuitBroken: boolean;
+  message: string;
 }
 
 export interface LaunchWorkflowDraftResult {

@@ -211,7 +211,7 @@ pub use model_catalog::{DaemonModelCatalog, ModelReasoningSupport};
 pub(crate) use model_catalog::ParsedProviderDefaults;
 pub use permission::{
     DaemonPermissionBroker, DaemonPermissionMode, DaemonPermissionPort, DaemonUserInputBroker,
-    DaemonUserInputPort, SessionPermissionGrant,
+    DaemonUserInputPort, SessionPermissionGrant, VerifyExecAuthDecision,
 };
 pub use rpc::register_kernel_commands;
 pub(crate) use workspace_port::{

@@ -28,14 +28,18 @@ import {
   type DistillCooldownRequest,
   type DistillCooldownResult,
   type GlobalPoolStats,
+  type FreezeWorkflowDraftRequest,
   type LaunchWorkflowDraftResult,
   type ListAssistantSessionsRequest,
   type ListAssistantSessionsResponse,
   type MissionRecord,
   type ProactiveAlert,
+  type RedoMissionRequest,
   type ReinforceSquadRequest,
   type ResolveApprovalsRequest,
   type ResumeWorkerRequest,
+  type SendBackMissionRequest,
+  type SendBackMissionResult,
   type SuperAgentOverview,
   type UpdateAssistantProfileRequest,
   type UpdateQueuedExecutionRequest,
@@ -255,6 +259,17 @@ export const superAgentApi = {
         maxRetries: state.chiefConfig.maxRetryRounds,
         createdAt: now,
         updatedAt: now,
+        verifySpec: request.verifySpec ?? null,
+        verifyRoundsUsed: 0,
+        reviewOfMissionId: request.reviewOfMissionId ?? null,
+        onRejectMissionId: request.onRejectMissionId ?? null,
+        sendBackLimit: request.sendBackLimit,
+        sendBackCount: 0,
+        workflowRound: 1,
+        maxRounds: request.maxRounds,
+        discardReason: request.discardReason ?? null,
+        redoneFromMissionId: request.redoneFromMissionId ?? null,
+        scopeAudit: null,
       };
       const workers: WorkerRunRecord[] = templateIds.map((tplId, idx) => {
         const tpl = state.templates.find((t) => t.id === tplId) ?? BUILTIN_SUBAGENT_TEMPLATES[0];
@@ -597,7 +612,9 @@ export const superAgentApi = {
         title: request.title.trim(),
         summary: (request.summary ?? '').trim(),
         source: request.source ?? existing?.source ?? 'user',
-        status: 'draft',
+        // Editing a frozen draft must not silently unfreeze it; the explicit
+        // freeze/unfreeze RPC owns that transition.
+        status: existing?.status ?? 'draft',
         workspacePath: request.workspacePath ?? null,
         projectWorkspaceId: request.projectWorkspaceId ?? null,
         steps: request.steps.map((s, idx) => ({
@@ -610,6 +627,9 @@ export const superAgentApi = {
         launchedWorkflowId: null,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
+        maxRounds: request.maxRounds ?? existing?.maxRounds,
+        frozenAt: existing?.frozenAt ?? null,
+        planHash: existing?.planHash ?? null,
       };
       const updatedDrafts = existing
         ? drafts.map((d) => (d.id === next.id ? next : d))
@@ -663,6 +683,19 @@ export const superAgentApi = {
           maxRetries: state.chiefConfig.maxRetryRounds,
           createdAt: now,
           updatedAt: now,
+          verifySpec: step.verifySpec ?? null,
+          verifyRoundsUsed: 0,
+          reviewOfMissionId: step.reviewOfStepId
+            ? stepToMission.get(step.reviewOfStepId) ?? null
+            : null,
+          onRejectMissionId: step.onRejectStepId
+            ? stepToMission.get(step.onRejectStepId) ?? null
+            : null,
+          sendBackLimit: step.sendBackLimit,
+          sendBackCount: 0,
+          workflowRound: 1,
+          maxRounds: draft.maxRounds,
+          scopeAudit: null,
         };
         stepToMission.set(step.id, missionId);
         missions.push(mission);
@@ -679,6 +712,112 @@ export const superAgentApi = {
         workflowDrafts: drafts.filter((d) => d.id !== draftId),
       });
       return { draft: launchedDraft, workflowId, missions };
+    });
+  },
+
+  freezeWorkflowDraft(request: FreezeWorkflowDraftRequest): Promise<WorkflowDraftRecord> {
+    return withFallback('flint_super_agent_freeze_workflow_draft', { request }, () => {
+      const state = readLocalOverview();
+      const drafts = state.workflowDrafts ?? [];
+      const draft = drafts.find((d) => d.id === request.draftId);
+      if (!draft) throw new Error(`Workflow draft not found: ${request.draftId}`);
+      const now = nowIso();
+      const next: WorkflowDraftRecord = request.freeze
+        ? {
+          ...draft,
+          status: 'frozen',
+          frozenAt: now,
+          planHash: `plan_${draft.id.slice(0, 8)}_${draft.steps.length}_${draft.updatedAt.replace(/[^0-9]/g, '').slice(0, 10)}`,
+          updatedAt: now,
+        }
+        : { ...draft, status: 'draft', frozenAt: null, planHash: null, updatedAt: now };
+      writeLocalOverview({
+        ...state,
+        workflowDrafts: drafts.map((d) => (d.id === next.id ? next : d)),
+      });
+      return next;
+    });
+  },
+
+  redoMission(request: RedoMissionRequest): Promise<DispatchMissionResult> {
+    return withFallback('flint_super_agent_redo_mission', { request }, () => {
+      const state = readLocalOverview();
+      const source = state.missions.find((m) => m.id === request.missionId);
+      if (!source) throw new Error(`Mission not found: ${request.missionId}`);
+      const reason = request.discardReason.trim();
+      if (!reason) throw new Error('Discard reason is required.');
+      const now = nowIso();
+      const mission: MissionRecord = {
+        ...source,
+        id: newId('msn'),
+        status: 'running',
+        retryCount: 0,
+        verifyRoundsUsed: request.resetVerifyRounds === false ? source.verifyRoundsUsed ?? 0 : 0,
+        lastVerifyEvidence: request.resetVerifyRounds === false ? source.lastVerifyEvidence ?? null : null,
+        sendBackCount: 0,
+        workflowRound: 1,
+        lastSendBackReason: null,
+        discardReason: reason,
+        redoneFromMissionId: source.id,
+        scopeAudit: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const workers = state.workers.filter((w) => w.missionId === source.id).map((w) => ({
+        ...w,
+        id: newId('wrk'),
+        missionId: mission.id,
+        status: 'running' as const,
+        updatedAt: now,
+        finishedAt: null,
+      }));
+      writeLocalOverview({
+        ...state,
+        missions: [mission, ...state.missions.map((m) =>
+          m.id === source.id ? { ...m, status: 'cancelled' as const, discardReason: reason, updatedAt: now } : m)],
+        workers: [...workers, ...state.workers],
+      });
+      return { mission, workers };
+    });
+  },
+
+  sendBackMission(request: SendBackMissionRequest): Promise<SendBackMissionResult> {
+    return withFallback('flint_super_agent_send_back_mission', { request }, () => {
+      const state = readLocalOverview();
+      const mission = state.missions.find((m) => m.id === request.missionId);
+      if (!mission) throw new Error(`Mission not found: ${request.missionId}`);
+      const reason = request.reason.trim();
+      if (!reason) throw new Error('Send-back reason is required.');
+      const targetId = mission.onRejectMissionId ?? mission.reviewOfMissionId ?? null;
+      if (!targetId) throw new Error('This mission has no send-back target.');
+      const now = nowIso();
+      const sendBackCount = (mission.sendBackCount ?? 0) + 1;
+      const workflowRound = (mission.workflowRound ?? 1) + 1;
+      const circuitBroken = (mission.sendBackLimit !== undefined && sendBackCount >= mission.sendBackLimit)
+        || (mission.maxRounds !== undefined && workflowRound > mission.maxRounds);
+      writeLocalOverview({
+        ...state,
+        missions: state.missions.map((m) =>
+          m.id === mission.id
+            ? {
+              ...m,
+              status: circuitBroken ? 'interrupted' as const : 'planned' as const,
+              sendBackCount,
+              workflowRound,
+              lastSendBackReason: reason,
+              updatedAt: now,
+            }
+            : m.id === targetId
+              ? { ...m, status: 'running' as const, updatedAt: now }
+              : m),
+      });
+      return {
+        bouncedToMissionId: targetId,
+        sendBackCount,
+        workflowRound,
+        circuitBroken,
+        message: circuitBroken ? `Circuit broken after ${sendBackCount} send-backs.` : `Sent back to ${targetId}.`,
+      };
     });
   },
 

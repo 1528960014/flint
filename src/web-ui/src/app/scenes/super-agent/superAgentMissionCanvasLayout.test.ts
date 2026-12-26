@@ -391,4 +391,59 @@ describe('superAgentMissionCanvasLayout scope identity', () => {
     expect(after.map((s) => s.id)).toEqual(['mission:m-a']);
     expect(after[0].workflowId).toBe('wf_relay_m-a');
   });
+
+  it('renders draft reject-loop back-arrows below forward edges with scope/verify/review badges', () => {
+    const steps: WorkflowDraftStep[] = [
+      { id: 'impl', title: '实现', summary: '', leadAssistantId: 'ast-a', dependsOnStepIds: [], allowedPaths: ['src/**'], verifySpec: { checkCommands: ['npx tsc --noEmit'] } },
+      { id: 'review', title: '审查', summary: '', leadAssistantId: 'ast-b', dependsOnStepIds: ['impl'], reviewOfStepId: 'impl', onRejectStepId: 'impl', sendBackLimit: 2 },
+    ];
+    const draft: WorkflowDraftRecord = {
+      id: 'draft_wave1', title: 'Wave 1', summary: '', source: 'user', status: 'frozen',
+      maxRounds: 4, frozenAt: '2026-12-26T00:00:00Z', planHash: 'plan_x',
+      steps, createdAt: '2026-12-26T00:00:00Z', updatedAt: '2026-12-26T00:00:00Z',
+    };
+    const scopes = collectCanvasScopes({ missions: [], workers: [], delegations: [], approvals: [], workflowDrafts: [draft], hiddenMissionIds: [], assistantLookup: ASSISTANTS });
+    expect(scopes).toHaveLength(1);
+    const graph = buildMissionCanvasGraph({ scope: scopes[0], assistantLookup: ASSISTANTS });
+    const reject = graph.edges.find((e) => e.kind === 'reject_loop');
+    expect(reject).toBeDefined();
+    expect(reject!.from).toBe('draft:review');
+    expect(reject!.to).toBe('draft:impl');
+    expect(reject!.sendBackLimit).toBe(2);
+    expect(reject!.dashed).toBe(true);
+    // Back-arrow dips below both node bottoms, unlike forward right-side curves.
+    const forward = graph.edges.find((e) => e.kind === 'dependency')!;
+    const implNode = graph.nodes.find((n) => n.stepId === 'impl')!;
+    expect(reject!.midY).toBeGreaterThan(implNode.y + implNode.height);
+    expect(reject!.path).not.toBe(forward.path);
+    const implBadges = graph.nodes.find((n) => n.stepId === 'impl')!.badges ?? [];
+    expect(implBadges.map((b) => b.state)).toEqual(['frozen', 'scoped', 'pending']);
+    const reviewBadges = graph.nodes.find((n) => n.stepId === 'review')!.badges ?? [];
+    expect(reviewBadges.map((b) => b.state)).toContain('review');
+    expect(reviewBadges).toContainEqual(expect.objectContaining({ state: 'limit', limit: 2 }));
+  });
+
+  it('projects live mission reject edges and scope/verify/round badges, including circuit break', () => {
+    const missions: MissionRecord[] = [
+      makeMission({ id: 'm-impl', title: '实现', status: 'completed', workflowId: 'wf_1', createdAt: '2026-12-26T10:00:00Z' }),
+      makeMission({
+        id: 'm-review', title: '审查', status: 'interrupted', workflowId: 'wf_1', dependsOnMissionIds: ['m-impl'],
+        reviewOfMissionId: 'm-impl', onRejectMissionId: 'm-impl', sendBackLimit: 2, sendBackCount: 2,
+        workflowRound: 3, maxRounds: 4, verifySpec: { checkCommands: ['npm test'], maxRepairRounds: 2 },
+        verifyRoundsUsed: 1, lastVerifyEvidence: { command: 'npm test', exitCode: 1, passed: false, round: 1, verifiedAt: '2026-12-26T11:00:00Z' },
+        scopeAudit: { passed: false, changedPaths: ['package.json'], violations: [{ path: 'package.json', kind: 'hit_forbidden_path' }] },
+      }),
+    ];
+    const scopes = collectCanvasScopes({ missions, workers: [], delegations: [], approvals: [], workflowDrafts: [], hiddenMissionIds: [], assistantLookup: ASSISTANTS });
+    const graph = buildMissionCanvasGraph({ scope: scopes[0], assistantLookup: ASSISTANTS });
+    const reject = graph.edges.find((e) => e.kind === 'reject_loop');
+    expect(reject).toMatchObject({ sendBackCount: 2, sendBackLimit: 2 });
+    const badges = graph.nodes.find((n) => n.id === 'mission:m-review')!.badges;
+    expect(badges).toMatchObject([
+      { state: 'violation', current: 1 }, { state: 'failed', current: 1, limit: 2 },
+      { state: 'review' }, { state: 'blocked' },
+    ]);
+    const moved = applyNodePositionOverrides(graph, { 'mission:m-review': { x: 0, y: 500 } });
+    expect(moved.edges.find((e) => e.kind === 'reject_loop')!.midY).toBeGreaterThan(500);
+  });
 });

@@ -6,7 +6,10 @@ import type {
   ChiefMemorySearchResponse,
   DelegationRecord,
   DispatchMissionRequest,
+  FreezeWorkflowDraftRequest,
   MissionRecord,
+  RedoMissionRequest,
+  SendBackMissionRequest,
   SuperAgentOverview,
   UpdateAssistantProfileRequest,
   UpsertWorkflowDraftRequest,
@@ -86,6 +89,9 @@ export interface SuperAgentOpsPanelProps {
   onUpsertWorkflowDraft?: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
   onDiscardWorkflowDraft?: (draftId: string) => Promise<boolean>;
   onLaunchWorkflowDraft?: (draftId: string) => Promise<{ workflowId: string } | undefined>;
+  onFreezeWorkflowDraft?: (request: FreezeWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
+  onRedoMission?: (request: RedoMissionRequest) => Promise<unknown>;
+  onSendBackMission?: (request: SendBackMissionRequest) => Promise<unknown>;
   onHideMission?: (missionId: string) => void;
   onClearFailedMissions?: (missionIds: string[]) => void;
   onRestoreHiddenMissions?: () => void;
@@ -142,6 +148,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
   onUpsertWorkflowDraft,
   onDiscardWorkflowDraft,
   onLaunchWorkflowDraft,
+  onFreezeWorkflowDraft,
+  onRedoMission,
+  onSendBackMission,
   onHideMission,
   onClearFailedMissions,
   onRestoreHiddenMissions,
@@ -639,6 +648,9 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
             onUpsertWorkflowDraft={onUpsertWorkflowDraft}
             onDiscardWorkflowDraft={onDiscardWorkflowDraft}
             onLaunchWorkflowDraft={onLaunchWorkflowDraft}
+            onFreezeWorkflowDraft={onFreezeWorkflowDraft}
+            onRedoMission={onRedoMission}
+            onSendBackMission={onSendBackMission}
           />
         </div>
 
@@ -682,6 +694,8 @@ const SuperAgentOpsPanel: React.FC<SuperAgentOpsPanelProps> = ({
               onResumeWorker={onResumeWorker}
               onCancelMission={onCancelMission}
               onRetryMission={onRetryMission}
+              onRedoMission={onRedoMission}
+              onSendBackMission={onSendBackMission}
               onHideMission={onHideMission}
               onClearFailedMissions={onClearFailedMissions}
               onRestoreHiddenMissions={onRestoreHiddenMissions}

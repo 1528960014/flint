@@ -12,12 +12,15 @@ import {
   Workflow,
 } from 'lucide-react';
 import { Button } from '@openbitfun/ui';
+import { MissionReasonDialog, type MissionReasonAction } from './MissionReasonDialog';
 import { DelegationProgressLine } from './DelegationProgressLine';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import {
   localizeMissionStatus,
   type DelegationRecord,
   type MissionRecord,
+  type RedoMissionRequest,
+  type SendBackMissionRequest,
   type WorkerRunRecord,
 } from '@/core/super-agent';
 import {
@@ -66,6 +69,8 @@ export interface SuperAgentMissionsSectionProps {
   onResumeWorker?: (workerId: string, overrideEngine?: string) => void;
   onCancelMission?: (missionId: string) => void;
   onRetryMission?: (mission: MissionRecord) => void;
+  onRedoMission?: (request: RedoMissionRequest) => Promise<unknown>;
+  onSendBackMission?: (request: SendBackMissionRequest) => Promise<unknown>;
   onHideMission?: (missionId: string) => void;
   onClearFailedMissions?: (missionIds: string[]) => void;
   onRestoreHiddenMissions?: () => void;
@@ -105,11 +110,14 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
   onResumeWorker,
   onCancelMission,
   onRetryMission,
+  onRedoMission,
+  onSendBackMission,
   onHideMission,
   onClearFailedMissions,
   onRestoreHiddenMissions,
 }) => {
   const { t } = useTranslation('scenes/profile');
+  const [reasonAction, setReasonAction] = useState<MissionReasonAction | null>(null);
   const [missionFilter, setMissionFilter] = useState<MissionFilter>('all');
 
   const assistantScopedCards = useMemo(() => {
@@ -402,6 +410,28 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                 <p className="sa2-card-summary sa2-card-summary--clamp" title={summary}>
                   {summary}
                 </p>
+                {(mission.scopeAudit || mission.lastVerifyEvidence || mission.workflowRound !== undefined || mission.lastSendBackReason) && (
+                  <div className="sa2-card-wave1" data-testid={`sa-mission-wave1-${mission.id}`}>
+                    {mission.scopeAudit && (
+                      <span className={mission.scopeAudit.passed ? 'sa2-wave1-ok' : 'sa2-wave1-danger'}>
+                        {mission.scopeAudit.passed
+                          ? t('superAgent.wave1.scopePassed')
+                          : t('superAgent.wave1.violations', { count: mission.scopeAudit.violations.length })}
+                      </span>
+                    )}
+                    {mission.lastVerifyEvidence && (
+                      <span className={mission.lastVerifyEvidence.passed ? 'sa2-wave1-ok' : 'sa2-wave1-danger'}>
+                        {mission.lastVerifyEvidence.passed ? t('superAgent.wave1.gatePassed') : t('superAgent.wave1.gateFailed')}
+                      </span>
+                    )}
+                    {mission.workflowRound !== undefined && (
+                      <span>{mission.maxRounds
+                        ? t('superAgent.wave1.rounds', { current: mission.workflowRound, limit: mission.maxRounds })
+                        : t('superAgent.wave1.round', { current: mission.workflowRound })}</span>
+                    )}
+                    {mission.lastSendBackReason && <span>{t('superAgent.wave1.lastReason', { reason: mission.lastSendBackReason })}</span>}
+                  </div>
+                )}
 
                 <div className="sa2-card-foot">
                   <span className="sa2-card-foot-left">
@@ -460,6 +490,28 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                         重试
                       </button>
                     )}
+                    {onRedoMission && ['running', 'failed', 'completed', 'interrupted'].includes(effectiveStatus) && (
+                      <button
+                        type="button"
+                        className="sa2-ghost-btn"
+                        data-testid={`sa-mission-redo-${mission.id}`}
+                        disabled={busyAction === `redo:${mission.id}`}
+                        onClick={() => setReasonAction({ kind: 'redo', missionId: mission.id })}
+                      >
+                        {t('superAgent.wave1.redo')}
+                      </button>
+                    )}
+                    {onSendBackMission && (mission.onRejectMissionId || mission.reviewOfMissionId) && (
+                      <button
+                        type="button"
+                        className="sa2-ghost-btn sa2-ghost-btn--accent"
+                        data-testid={`sa-mission-send-back-${mission.id}`}
+                        disabled={busyAction === `send-back:${mission.id}`}
+                        onClick={() => setReasonAction({ kind: 'send-back', missionId: mission.id })}
+                      >
+                        {t('superAgent.wave1.sendBack')}
+                      </button>
+                    )}
                     {canHide && onHideMission && (
                       <button
                         type="button"
@@ -516,6 +568,12 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
           </button>
         )}
       </div>
+      {reasonAction && (
+        <MissionReasonDialog
+          action={reasonAction} busyAction={busyAction} onClose={() => setReasonAction(null)}
+          onRedoMission={onRedoMission} onSendBackMission={onSendBackMission}
+        />
+      )}
     </section>
   );
 };

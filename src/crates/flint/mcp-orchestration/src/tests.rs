@@ -1346,7 +1346,7 @@ fn super_agent_mcp_tools_allow_any_harness_to_orchestrate_and_query_chief_memory
     let found = call(
         &tools,
         "super_agent_chief_search",
-        json!({ "query": "Antigravity", "limit": 5 }),
+        json!({ "query": "Chief harness policy", "limit": 5 }),
     );
     assert_eq!(found["hits"].as_array().map(Vec::len), Some(1));
 

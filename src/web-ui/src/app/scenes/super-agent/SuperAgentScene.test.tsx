@@ -627,6 +627,51 @@ describe('SuperAgentScene (v2 A+C Workbench)', () => {
     expect(settings().querySelector('select')).toBeNull();
   });
 
+  it.each(['redo', 'send-back'])('requires a real reason for list %s before contacting the API', async (kind) => {
+    const overview = await superAgentApi.overview();
+    const mission = {
+      id: 'review-1', leadAssistantId: 'alpha', delegatedByChief: true, kind: 'solo' as const,
+      status: 'running' as const, title: 'Review', summary: 'Check the change', reviewOfMissionId: 'impl-1',
+      retryCount: 0, maxRetries: 2, createdAt: '', updatedAt: '2026-12-05T07:32:00Z',
+    };
+    const snapshot = { ...overview, missions: [mission], delegations: [], workers: [], workflowDrafts: [] };
+    vi.spyOn(superAgentApi, 'overview').mockResolvedValue(snapshot);
+    useSuperAgentStore.setState({ overview: snapshot });
+    const redo = vi.spyOn(superAgentApi, 'redoMission').mockResolvedValue({ mission, workers: [] });
+    const sendBack = vi.spyOn(superAgentApi, 'sendBackMission').mockResolvedValue({
+      bouncedToMissionId: 'impl-1', sendBackCount: 1, workflowRound: 2, circuitBroken: false, message: '',
+    });
+    await act(async () => root.render(<SuperAgentScene />));
+    switchToListView();
+    act(() => container.querySelector<HTMLButtonElement>(`[data-testid="sa-mission-${kind}-review-1"]`)!.click());
+    const prefix = kind === 'redo' ? 'sa-mission-redo' : 'sa-mc-send-back';
+    const field = document.body.querySelector<HTMLTextAreaElement>(`[data-testid="${prefix}-reason"]`)!;
+    const submit = document.body.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-submit"]`)!;
+    expect(field.closest('[role="dialog"]')).not.toBeNull();
+    expect(submit.disabled).toBe(true);
+    const enter = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    enter('   ');
+    expect(submit.disabled).toBe(true);
+    act(() => { field.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(redo).not.toHaveBeenCalled();
+    expect(sendBack).not.toHaveBeenCalled();
+    enter('  Missing regression coverage  ');
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    if (kind === 'redo') {
+      expect(redo).toHaveBeenCalledWith(expect.objectContaining({
+        missionId: mission.id, discardReason: 'Missing regression coverage', resetVerifyRounds: true,
+      }));
+      expect(sendBack).not.toHaveBeenCalled();
+    } else {
+      expect(sendBack).toHaveBeenCalledWith({ missionId: mission.id, reason: 'Missing regression coverage' });
+      expect(redo).not.toHaveBeenCalled();
+    }
+  });
+
   it('supports retrying, cancelling, and clearing failed missions in the ops panel', async () => {
     const overview = await superAgentApi.overview();
     useSuperAgentStore.setState({

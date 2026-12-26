@@ -1,3 +1,4 @@
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -117,6 +118,7 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
   onOpenLiveTarget,
   onApproveSingle,
 }) => {
+  const { t } = useI18n('scenes/profile');
   const [kindFilter, setKindFilter] = useState<PreviewKindFilter>('all');
   const [internalAssistantFilterId, setInternalAssistantFilterId] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState('');
@@ -193,6 +195,11 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
     if (!activeArtifact?.approvalId) return undefined;
     return overview?.pendingApprovals.find((a) => a.id === activeArtifact.approvalId);
   }, [activeArtifact?.approvalId, overview?.pendingApprovals]);
+
+  const linkedMission = useMemo(() => {
+    if (!activeArtifact?.missionId) return undefined;
+    return overview?.missions.find((m) => m.id === activeArtifact.missionId);
+  }, [activeArtifact?.missionId, overview?.missions]);
 
   const activeOwner = useMemo(() => {
     if (!activeArtifact?.assistantId) return undefined;
@@ -480,6 +487,24 @@ const SuperAgentPreviewPane: React.FC<SuperAgentPreviewPaneProps> = ({
               </div>
 
               <div className="sa2-preview-stage-actions">
+                {(linkedMission?.scopeAudit || linkedMission?.lastVerifyEvidence) && (
+                  <span className="sa2-card-wave1" data-testid="sa-preview-wave1">
+                    {linkedMission.scopeAudit && (
+                      <span className={linkedMission.scopeAudit.passed ? 'sa2-wave1-ok' : 'sa2-wave1-danger'}>
+                        {linkedMission.scopeAudit.passed
+                          ? t('superAgent.wave1.scopePassed')
+                          : t('superAgent.wave1.violations', { count: linkedMission.scopeAudit.violations.length })}
+                      </span>
+                    )}
+                    {linkedMission.lastVerifyEvidence && (
+                      <span className={linkedMission.lastVerifyEvidence.passed ? 'sa2-wave1-ok' : 'sa2-wave1-danger'}>
+                        {linkedMission.lastVerifyEvidence.passed
+                          ? t('superAgent.wave1.roundPassed', { round: linkedMission.lastVerifyEvidence.round })
+                          : t('superAgent.wave1.roundFailed', { round: linkedMission.lastVerifyEvidence.round })}
+                      </span>
+                    )}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="sa2-ghost-btn"

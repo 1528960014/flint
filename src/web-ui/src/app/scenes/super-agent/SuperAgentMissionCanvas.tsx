@@ -11,6 +11,8 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Lock,
+  LockOpen,
   Maximize2,
   MessageSquare,
   Minus,
@@ -27,18 +29,24 @@ import {
   X,
 } from 'lucide-react';
 import { Button, Select } from '@openbitfun/ui';
+import { MissionReasonDialog, type MissionReasonAction } from './MissionReasonDialog';
+import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { AssistantAvatar } from '@/app/components/AssistantAvatar';
 import { notificationService } from '@/shared/notification-system';
 import type {
   ApprovalItem,
   DispatchMissionRequest,
   ExecutionOptions,
+  FreezeWorkflowDraftRequest,
   MissionRecord,
+  RedoMissionRequest,
+  SendBackMissionRequest,
   UpsertWorkflowDraftRequest,
   WorkflowDraftRecord,
   WorkflowDraftStep,
 } from '@/core/super-agent';
 import { pickExecutionOptions } from '@/core/super-agent/types';
+import { DraftSaveQueue } from '@/core/super-agent/draftSaveQueue';
 import { DelegationActiveJobsStrip, DelegationProgressLine } from './DelegationProgressLine';
 import { canApproveItem, canDiscardItem } from './SuperAgentApprovalsSection';
 import { ExecutionSettings, MissionExecutionSettings, type DispatchSettingsSeed } from './ExecutionSettings';
@@ -64,8 +72,29 @@ import {
   wouldCreateStepCycle,
   type CanvasGraphEdge,
   type CanvasGraphNode,
+  type CanvasNodeBadge,
   type CanvasScope,
 } from './superAgentMissionCanvasLayout';
+
+// Raw values belong to the editor only. Never send them over the draft RPC.
+type EditableStep = WorkflowDraftStep & {
+  rawAllowedPaths?: string;
+  rawForbiddenPaths?: string;
+  rawCheckCommands?: string;
+};
+
+function parseStepInputs({ rawAllowedPaths, rawForbiddenPaths, rawCheckCommands, ...step }: EditableStep): WorkflowDraftStep {
+  const lines = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (rawAllowedPaths !== undefined) step.allowedPaths = lines(rawAllowedPaths);
+  if (rawForbiddenPaths !== undefined) step.forbiddenPaths = lines(rawForbiddenPaths);
+  if (rawCheckCommands !== undefined) {
+    const checkCommands = lines(rawCheckCommands);
+    step.verifySpec = checkCommands.length
+      ? { maxRepairRounds: 2, ...step.verifySpec, checkCommands }
+      : null;
+  }
+  return step;
+}
 
 export type DraftTemplateKind = 'blank' | 'implement_review' | 'parallel_race' | 'three_stage_relay';
 
@@ -103,6 +132,9 @@ export interface SuperAgentMissionCanvasProps {
   onUpsertWorkflowDraft?: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
   onDiscardWorkflowDraft?: (draftId: string) => Promise<boolean>;
   onLaunchWorkflowDraft?: (draftId: string) => Promise<{ workflowId: string } | undefined>;
+  onFreezeWorkflowDraft?: (request: FreezeWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
+  onRedoMission?: (request: RedoMissionRequest) => Promise<unknown>;
+  onSendBackMission?: (request: SendBackMissionRequest) => Promise<unknown>;
 }
 
 export function makeStepId(): string {
@@ -355,7 +387,11 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   onUpsertWorkflowDraft,
   onDiscardWorkflowDraft,
   onLaunchWorkflowDraft,
+  onFreezeWorkflowDraft,
+  onRedoMission,
+  onSendBackMission,
 }) => {
+  const { t } = useI18n('scenes/profile');
   const [internalActiveScopeId, setInternalActiveScopeId] = useState<string | null>(() => scopes[0]?.id ?? null);
   const activeScopeId = controlledActiveScopeId !== undefined ? controlledActiveScopeId : internalActiveScopeId;
   const setActiveScopeId = useCallback(
@@ -379,8 +415,18 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   // Local optimistic editing copy of the currently focused draft
   const [localDraft, setLocalDraft] = useState<WorkflowDraftRecord | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dirtyDraftRef = useRef<WorkflowDraftRecord | null>(null);
+  const edits = useRef(new Map<string, DraftSaveQueue<WorkflowDraftRecord>>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const draftQueue = useCallback((id: string) => {
+    let queue = edits.current.get(id);
+    if (!queue) {
+      queue = new DraftSaveQueue<WorkflowDraftRecord>();
+      edits.current.set(id, queue);
+    }
+    return queue;
+  }, []);
+
+  const [reasonAction, setReasonAction] = useState<MissionReasonAction | null>(null);
 
   // Inline follow-up relay composer for live mission nodes
   const [followUpParentId, setFollowUpParentId] = useState<string | null>(null);
@@ -511,19 +557,10 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   }, [activeScope?.id]);
 
   const remoteDraft = activeScope?.kind === 'draft' ? activeScope.draft : undefined;
-  useEffect(() => {
-    if (remoteDraft) {
-      const remote = remoteDraft;
-      setLocalDraft((prev) => {
-        if (!prev || prev.id !== remote.id) return remote;
-        if (!dirtyDraftRef.current || dirtyDraftRef.current.id !== remote.id) {
-          return remote;
-        }
-        return prev;
-      });
-    } else {
-      setLocalDraft(null);
-    }
+  useLayoutEffect(() => {
+    // Overview reads (including the unfreeze refresh) are not save receipts.
+    // Re-entering a draft also restores its own unacknowledged snapshot.
+    setLocalDraft(remoteDraft ? edits.current.get(remoteDraft.id)?.pending ?? remoteDraft : null);
   }, [remoteDraft]);
 
   const effectiveScope = useMemo<CanvasScope | null>(() => {
@@ -597,7 +634,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !reasonAction) {
         if (quickPick) {
           setQuickPick(null);
         } else if (scopeMenuOpen) {
@@ -610,16 +647,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [quickPick, scopeMenuOpen, selectedNodeId]);
+  }, [quickPick, reasonAction, scopeMenuOpen, selectedNodeId]);
 
-  const flushDraftSave = useCallback(
-    async (draftToSave?: WorkflowDraftRecord | null) => {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      const target = draftToSave ?? dirtyDraftRef.current;
-      if (!target || !onUpsertWorkflowDraft) return target;
+  const flushDraftSave = useCallback(async (id: string) => {
+    const queue = edits.current.get(id);
+    if (!queue?.pending) return;
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    if (!onUpsertWorkflowDraft) throw new Error(t('superAgent.scene.draftSaveFailed'));
+    await queue.flush(async (target, isLatest) => {
       const saved = await onUpsertWorkflowDraft({
         id: target.id,
         title: target.title.trim() || '未命名规划',
@@ -627,50 +663,45 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         source: target.source,
         workspacePath: target.workspacePath ?? undefined,
         projectWorkspaceId: target.projectWorkspaceId ?? undefined,
-        steps: target.steps,
+        steps: target.steps.map(parseStepInputs),
+        maxRounds: target.maxRounds,
       });
-      // Until the host acknowledges this very edit, an overview refresh may
-      // still contain the old draft. Never wipe a newer edit on acknowledgement.
-      if (dirtyDraftRef.current === target) {
-        dirtyDraftRef.current = null;
-        setLocalDraft((prev) => prev === target ? saved : prev);
-      }
+      if (isLatest()) setLocalDraft((prev) => prev === target ? saved : prev);
       return saved;
-    },
-    [onUpsertWorkflowDraft],
-  );
+    });
+  }, [onUpsertWorkflowDraft, t]);
 
-  const scheduleDraftSave = useCallback(
-    (nextDraft: WorkflowDraftRecord) => {
-      setLocalDraft(nextDraft);
-      dirtyDraftRef.current = nextDraft;
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        void flushDraftSave(nextDraft).catch(() => {});
-      }, 450);
-    },
-    [flushDraftSave],
-  );
+  const debounceDraftSave = useCallback((id: string) => {
+    clearTimeout(timers.current.get(id));
+    timers.current.set(id, setTimeout(() => {
+      void flushDraftSave(id).catch(() => {});
+    }, 450));
+  }, [flushDraftSave]);
 
-  useEffect(() => () => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+  const scheduleDraftSave = useCallback((next: WorkflowDraftRecord) => {
+    if (next.status !== 'draft') return;
+    const queue = draftQueue(next.id);
+    queue.stage(next);
+    setLocalDraft(next);
+    // The running drain picks up the latest snapshot immediately after its RPC.
+    if (!queue.flight) debounceDraftSave(next.id);
+  }, [debounceDraftSave, draftQueue]);
+
+  useEffect(() => {
+    const scheduled = timers.current;
+    const queues = edits.current;
+    return () => {
+      scheduled.forEach((timer) => clearTimeout(timer));
+      scheduled.clear();
+      queues.forEach((queue) => queue.clear());
+      queues.clear();
+    };
   }, []);
 
-  const mutateDraft = useCallback(
-    (updater: (prev: WorkflowDraftRecord) => WorkflowDraftRecord) => {
-      setLocalDraft((prev) => {
-        if (!prev) return prev;
-        const next = updater(prev);
-        dirtyDraftRef.current = next;
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(() => {
-          void flushDraftSave(next).catch(() => {});
-        }, 450);
-        return next;
-      });
-    },
-    [flushDraftSave],
-  );
+  const mutateDraft = useCallback((updater: (prev: WorkflowDraftRecord) => WorkflowDraftRecord) => {
+    if (localDraft?.status !== 'draft') return;
+    scheduleDraftSave(updater(edits.current.get(localDraft.id)?.pending ?? localDraft));
+  }, [localDraft, scheduleDraftSave]);
 
   const handleCreateDraft = useCallback(
     async (kind: DraftTemplateKind, initialAssistantId?: string, position?: CanvasPoint) => {
@@ -700,7 +731,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
         position?: { x: number; y: number };
       },
     ) => {
-      if (!localDraft) return;
+      if (!localDraft || localDraft.status === 'frozen') return;
       const newId = makeStepId();
       const parentStep = afterStepId ? localDraft.steps.find((s) => s.id === afterStepId) : undefined;
       const parentEngine = assistants.find((a) => matchesAssistantId(parentStep?.leadAssistantId, a))?.engine;
@@ -741,7 +772,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   const handleSpliceDraftStepOnEdge = useCallback(
     (fromStepId: string, toStepId: string, assistantId: string, position?: { x: number; y: number }) => {
-      if (!localDraft) return;
+      if (!localDraft || localDraft.status === 'frozen') return;
       const newId = makeStepId();
       const leadLabel = assistants.find((a) => a.id === assistantId)?.displayLabel;
       const midStep: WorkflowDraftStep = {
@@ -766,7 +797,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   const handleDeleteDraftStep = useCallback(
     (stepId: string) => {
-      if (!localDraft) return;
+      if (!localDraft || localDraft.status === 'frozen') return;
       if (localDraft.steps.length <= 1) {
         notificationService.warning('规划至少需要保留 1 个步骤');
         return;
@@ -785,7 +816,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   const handleConnectDraftSteps = useCallback(
     (fromStepId: string, toStepId: string) => {
-      if (!localDraft || fromStepId === toStepId) return;
+      if (!localDraft || localDraft.status === 'frozen' || fromStepId === toStepId) return;
       const target = localDraft.steps.find((s) => s.id === toStepId);
       if (!target) return;
       if (target.dependsOnStepIds.includes(fromStepId)) return;
@@ -805,7 +836,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
 
   const handleRemoveDraftEdge = useCallback(
     (fromStepId: string, toStepId: string) => {
-      if (!localDraft) return;
+      if (!localDraft || localDraft.status === 'frozen') return;
       const nextSteps = localDraft.steps.map((s) =>
         s.id === toStepId
           ? { ...s, dependsOnStepIds: s.dependsOnStepIds.filter((d) => d !== fromStepId) }
@@ -839,7 +870,9 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
       return;
     }
     try {
-      await flushDraftSave(localDraft);
+      if (localDraft.status === 'draft' && edits.current.get(localDraft.id)?.pending) {
+        await flushDraftSave(localDraft.id);
+      }
       const result = await onLaunchWorkflowDraft(localDraft.id);
       if (result?.workflowId) {
         pendingWorkflowFocusRef.current = result.workflowId;
@@ -851,18 +884,47 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
   }, [flushDraftSave, localDraft, onLaunchWorkflowDraft]);
 
   const handleDiscardDraft = useCallback(async () => {
-    if (!localDraft || !onDiscardWorkflowDraft) return;
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    dirtyDraftRef.current = null;
+    if (localDraft?.status !== 'draft' || !onDiscardWorkflowDraft) return;
+    const { id } = localDraft;
+    const queue = draftQueue(id);
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
     try {
-      await onDiscardWorkflowDraft(localDraft.id);
+      // Do not let an outstanding write recreate a successfully discarded plan.
+      if (queue.flight) await queue.flight.catch(() => {});
+      const discarded = await onDiscardWorkflowDraft(id);
+      if (discarded !== true) return;
+      queue.clear();
+      edits.current.delete(id);
+      clearTimeout(timers.current.get(id));
+      timers.current.delete(id);
+      if (prevScopeIdRef.current !== `draft:${id}`) return;
       setLocalDraft(null);
       setSelectedNodeId(null);
       setActiveScopeId(null);
     } catch (error) {
       notificationService.error(error instanceof Error ? error.message : '丢弃规划失败');
+    } finally {
+      if (queue.pending && !queue.flight) debounceDraftSave(id);
     }
-  }, [localDraft, onDiscardWorkflowDraft, setActiveScopeId]);
+  }, [debounceDraftSave, draftQueue, localDraft, onDiscardWorkflowDraft, setActiveScopeId]);
+
+  const handleToggleFreezeDraft = useCallback(async () => {
+    if (!localDraft || !onFreezeWorkflowDraft) return;
+    try {
+      if (localDraft.status === 'draft' && edits.current.get(localDraft.id)?.pending) {
+        await flushDraftSave(localDraft.id);
+      }
+      const queue = draftQueue(localDraft.id);
+      const revision = queue.revision;
+      const frozen = await onFreezeWorkflowDraft({ draftId: localDraft.id, freeze: localDraft.status !== 'frozen' });
+      if (revision !== queue.revision || prevScopeIdRef.current !== `draft:${localDraft.id}`) return;
+      setLocalDraft((prev) => prev?.id === frozen.id ? frozen : prev);
+      notificationService.success(frozen.status === 'frozen' ? t('superAgent.wave1.freezeSuccess') : t('superAgent.wave1.unfreezeSuccess'));
+    } catch (error) {
+      notificationService.error(error instanceof Error ? error.message : t('superAgent.scene.draftFreezeFailed'));
+    }
+  }, [draftQueue, flushDraftSave, localDraft, onFreezeWorkflowDraft, t]);
 
   const handleStartFollowUp = useCallback(
     (mission: MissionRecord) => {
@@ -1198,10 +1260,88 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
     });
   }, []);
 
-  const selectedDraftStep = useMemo<WorkflowDraftStep | null>(() => {
+  const selectedDraftStep = useMemo<EditableStep | null>(() => {
     if (!localDraft || !selectedNode?.stepId) return null;
     return localDraft.steps.find((s) => s.id === selectedNode.stepId) ?? null;
   }, [localDraft, selectedNode?.stepId]);
+
+  const draftFrozen = localDraft?.status === 'frozen';
+
+  function badgeLabel({ state, current, limit }: CanvasNodeBadge) {
+    switch (state) {
+      case 'frozen': return t('superAgent.wave1.frozen');
+      case 'scoped': return t('superAgent.wave1.scope');
+      case 'scopePassed': return t('superAgent.wave1.scopePassed');
+      case 'violation': return t('superAgent.wave1.violations', { count: current });
+      case 'pending': return t('superAgent.wave1.pending');
+      case 'passed': return t('superAgent.wave1.gatePassed');
+      case 'failed': return t('superAgent.wave1.failedRounds', { current, limit });
+      case 'checking': return t('superAgent.wave1.checking', { current, limit });
+      case 'review': return t('superAgent.wave1.review');
+      case 'limit': return t('superAgent.wave1.limit', { limit });
+      case 'blocked': return t('superAgent.wave1.blocked');
+      case 'round': return limit ? t('superAgent.wave1.rounds', { current, limit }) : t('superAgent.wave1.round', { current });
+    }
+  }
+
+  function rejectLabel({ sendBackLimit: limit, sendBackCount: current }: CanvasGraphEdge) {
+    if (limit === undefined) return t('superAgent.wave1.rejectLoop');
+    return current === undefined
+      ? t('superAgent.wave1.rejectLimit', { limit })
+      : t('superAgent.wave1.rejectProgress', { current, limit });
+  }
+
+  function statusLabel(node: CanvasGraphNode) {
+    if (node.kind !== 'draft_step') return node.statusLabel;
+    if (draftFrozen) return t('superAgent.wave1.frozen');
+    return node.readonly ? t('superAgent.wave1.readonlyDraft') : t('superAgent.wave1.draft');
+  }
+
+  const patchSelectedStep = useCallback((patch: Partial<EditableStep>) => {
+    if (!selectedDraftStep) return;
+    const stepId = selectedDraftStep.id;
+    mutateDraft((prev) => ({
+      ...prev,
+      steps: prev.steps.map((s) => (s.id === stepId ? { ...s, ...patch } : s)),
+    }));
+  }, [mutateDraft, selectedDraftStep]);
+
+  // An autosave may acknowledge a normalized value while the user is still
+  // typing. Keep the active control's exact text until it loses focus.
+  const [activeInput, setActiveInput] = useState<{
+    draftId: string;
+    stepId: string;
+    field: 'rawAllowedPaths' | 'rawForbiddenPaths' | 'rawCheckCommands';
+    text: string;
+    verifySpec?: WorkflowDraftStep['verifySpec'];
+  } | null>(null);
+  function multilineInput(field: NonNullable<typeof activeInput>['field'], values?: string[]) {
+    const step = selectedDraftStep!;
+    const draftId = localDraft!.id;
+    const active = !draftFrozen && activeInput?.draftId === draftId && activeInput.stepId === step.id
+      && activeInput.field === field;
+    return {
+      value: active ? activeInput.text : step[field] ?? values?.join('\n') ?? '',
+      onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+        const text = event.target.value;
+        // Clearing the field may autosave null before the replacement is typed.
+        // Retain the original policy until the user finishes this edit.
+        const verifySpec = step.verifySpec ?? (active ? activeInput.verifySpec : undefined);
+        setActiveInput({ draftId, stepId: step.id, field, text, verifySpec });
+        patchSelectedStep(field === 'rawCheckCommands'
+          ? { rawCheckCommands: text, verifySpec }
+          : { [field]: text });
+      },
+      onBlur: () => {
+        setActiveInput(null);
+        if (step[field] === undefined) return;
+        mutateDraft((prev) => ({
+          ...prev,
+          steps: prev.steps.map((item) => item.id === step.id ? parseStepInputs(item) : item),
+        }));
+      },
+    };
+  }
 
   const selectedWorker = selectedNode?.worker;
   const workerSteerText = selectedWorker ? steerDrafts[selectedWorker.id] ?? '' : '';
@@ -1375,15 +1515,28 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             <div className="sa2-mc-header__right">
               {isDraftMode && localDraft && (
                 <div className="sa2-mc-draft-actions">
+                  {onFreezeWorkflowDraft && (
+                    <button
+                      type="button"
+                      className="sa2-mc-header-btn"
+                      data-testid="sa-draft-freeze-btn"
+                      disabled={busyAction === `draft-freeze:${localDraft.id}`}
+                      onClick={() => void handleToggleFreezeDraft()}
+                    >
+                      {draftFrozen ? <LockOpen size={13} /> : <Lock size={13} />}
+                      <span>{draftFrozen ? t('superAgent.wave1.unfreeze') : t('superAgent.wave1.freeze')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="sa2-mc-header-btn sa2-mc-header-btn--danger"
                     data-testid="sa-draft-discard-btn"
-                    disabled={busyAction === `draft-discard:${localDraft.id}`}
+                    disabled={draftFrozen || busyAction === `draft-discard:${localDraft.id}`}
+                    title={draftFrozen ? `${t('superAgent.wave1.unfreeze')} → ${t('superAgent.mc.discard')}` : undefined}
                     onClick={() => void handleDiscardDraft()}
                   >
                     <Trash2 size={13} />
-                    <span>丢弃</span>
+                    <span>{t('superAgent.mc.discard')}</span>
                   </button>
                   <button
                     type="button"
@@ -1422,6 +1575,12 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
           {/* Secondary Draft Metadata Strip: Cleanly separated from Scope Switcher */}
           {isDraftMode && localDraft && (
             <div className="sa2-mc-draft-bar" data-testid="sa-canvas-draft-dock">
+              {draftFrozen && (
+                <span className="sa2-mc-frozen-badge" data-testid="sa-draft-frozen-badge">
+                  <Lock size={11} />
+                  {t('superAgent.wave1.frozen')}{localDraft.planHash ? ` · ${localDraft.planHash.slice(0, 14)}` : ''}
+                </span>
+              )}
               <label className="sa2-mc-draft-field sa2-mc-draft-field--title">
                 <span className="sa2-mc-draft-field__label">规划名称</span>
                 <input
@@ -1430,6 +1589,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   value={localDraft.title}
                   placeholder="输入协作规划名称…"
                   data-testid="sa-draft-title-input"
+                  disabled={draftFrozen}
                   onChange={(e) => mutateDraft((prev) => ({ ...prev, title: e.target.value }))}
                 />
               </label>
@@ -1442,6 +1602,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   width="full"
                   aria-label="目标项目"
                   placeholder="不绑定项目"
+                  disabled={draftFrozen}
                   value={localDraft.projectWorkspaceId ?? ''}
                   options={projectRepos.map((repo) => ({ value: repo.id, label: repo.label }))}
                   onValueChange={(v) => {
@@ -1451,6 +1612,27 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                       projectWorkspaceId: repo?.id ?? null,
                       workspacePath: repo?.rootPath ?? prev.workspacePath ?? null,
                     }));
+                  }}
+                />
+              </label>
+
+              <label className="sa2-mc-draft-field sa2-mc-draft-field--rounds">
+                <span className="sa2-mc-draft-field__label">{t('superAgent.wave1.maxRounds')}</span>
+                <input
+                  type="number"
+                  className="sa2-mc-input sa2-mc-input--number"
+                  min={1}
+                  max={12}
+                  step={1}
+                  value={localDraft.maxRounds ?? 4}
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-max-rounds"
+                  aria-label={t('superAgent.wave1.maxRounds')}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(parsed)) {
+                      mutateDraft((prev) => ({ ...prev, maxRounds: Math.max(1, Math.min(12, parsed)) }));
+                    }
                   }}
                 />
               </label>
@@ -1622,7 +1804,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                       else edgePathElMapRef.current.delete(edge.id);
                     }}
                     d={edge.path}
-                    className={`sa2-mc-edge sa2-mc-edge--${edge.tone} ${edge.animated ? 'is-animated' : ''} ${edge.dashed ? 'is-dashed' : ''} ${isSpliceTarget ? 'is-splice-target' : ''}`}
+                    className={`sa2-mc-edge sa2-mc-edge--${edge.tone} ${edge.kind === 'reject_loop' ? 'sa2-mc-edge--reject' : ''} ${edge.animated ? 'is-animated' : ''} ${edge.dashed ? 'is-dashed' : ''} ${isSpliceTarget ? 'is-splice-target' : ''}`}
                   />
                 );
               })}
@@ -1634,6 +1816,18 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 />
               )}
             </svg>
+
+            {/* Reject-loop (back-arrow) count labels, below the forward curves. */}
+            {graph.edges.filter((edge) => edge.kind === 'reject_loop').map((edge) => (
+              <div
+                key={`label:${edge.id}`}
+                className="sa2-mc-edge-label"
+                data-testid={`sa-mc-edge-label-${edge.id}`}
+                style={{ left: `${edge.midX}px`, top: `${edge.midY}px` }}
+              >
+                {rejectLabel(edge)}
+              </div>
+            ))}
 
             {/* Splice Indicator Pill when dragging assistant onto an edge */}
             {dockDrag?.splicePoint && (
@@ -1781,7 +1975,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     </span>
                     <span className={`sa2-mc-status-badge sa2-mc-status-badge--${node.tone}`}>
                       <span className={`sa2-mc-status-dot sa2-mc-status-dot--${node.tone}`} />
-                      {isDropTarget ? '松手换人' : node.statusLabel}
+                      {isDropTarget ? t('superAgent.wave1.dropReplace') : statusLabel(node)}
                     </span>
                   </div>
 
@@ -1803,6 +1997,15 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                   </div>
 
                   <div className="sa2-mc-node__chips">
+                    {(node.badges ?? []).map((badge) => (
+                      <span
+                        key={`${badge.kind}:${badge.state}`}
+                        className={`sa2-mc-node-badge sa2-mc-node-badge--${badge.tone}`}
+                        data-badge-kind={badge.kind}
+                      >
+                        {badgeLabel(badge)}
+                      </span>
+                    ))}
                     {Boolean(node.artifactCount && node.artifactCount > 0) && node.mission && (
                       <button
                         type="button"
@@ -1936,7 +2139,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             <div className="sa2-mc-inspector__head">
               <div className="sa2-mc-inspector__title">
                 <span className="sa2-mc-status-dot sa2-mc-status-dot--draft" />
-                <strong>编辑步骤</strong>
+                <strong>{draftFrozen ? t('superAgent.wave1.editFrozen') : t('superAgent.wave1.editStep')}</strong>
               </div>
               <button
                 type="button"
@@ -1956,6 +2159,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 width="full"
                 aria-label="承接助理"
                 data-testid="sa-draft-step-assistant"
+                disabled={draftFrozen}
                 value={
                   assistants.find((a) => matchesAssistantId(selectedDraftStep.leadAssistantId, a))?.id
                   ?? selectedDraftStep.leadAssistantId
@@ -1986,6 +2190,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 value={selectedDraftStep.title}
                 placeholder="步骤标题"
                 data-testid="sa-draft-step-title"
+                disabled={draftFrozen}
                 onChange={(e) => {
                   const val = e.target.value;
                   mutateDraft((prev) => ({
@@ -2005,6 +2210,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 value={selectedDraftStep.summary}
                 placeholder="给这位助理的具体任务要求…"
                 data-testid="sa-draft-step-summary"
+                disabled={draftFrozen}
                 onChange={(e) => {
                   const val = e.target.value;
                   mutateDraft((prev) => ({
@@ -2024,6 +2230,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 className="sa2-mc-input"
                 value={selectedDraftStep.doneMeans ?? ''}
                 placeholder="什么算完成"
+                disabled={draftFrozen}
                 onChange={(e) => {
                   const val = e.target.value;
                   mutateDraft((prev) => ({
@@ -2036,6 +2243,120 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               />
             </div>
 
+            <details className="sa2-mc-inspector__wave1" data-testid="sa-draft-step-wave1">
+              <summary>{t('superAgent.wave1.settings')}</summary>
+              <div className="sa2-mc-inspector__field">
+                <label>{t('superAgent.wave1.allowed')}</label>
+                <textarea
+                  className="sa2-mc-textarea"
+                  {...multilineInput('rawAllowedPaths', selectedDraftStep.allowedPaths)}
+                  placeholder="src/web-ui/src/**"
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-allowed-paths"
+                />
+              </div>
+              <div className="sa2-mc-inspector__field">
+                <label>{t('superAgent.wave1.forbidden')}</label>
+                <textarea
+                  className="sa2-mc-textarea"
+                  {...multilineInput('rawForbiddenPaths', selectedDraftStep.forbiddenPaths)}
+                  placeholder="package.json"
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-forbidden-paths"
+                />
+              </div>
+              <div className="sa2-mc-inspector__field">
+                <label>{t('superAgent.wave1.commands')}</label>
+                <textarea
+                  className="sa2-mc-textarea"
+                  {...multilineInput('rawCheckCommands', selectedDraftStep.verifySpec?.checkCommands)}
+                  placeholder="npx tsc --noEmit"
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-check-commands"
+                />
+              </div>
+              <div className="sa2-mc-inspector__field sa2-mc-inspector__field--inline">
+                <label>{t('superAgent.wave1.repairs')}</label>
+                <input
+                  type="number"
+                  className="sa2-mc-input sa2-mc-input--number"
+                  min={1}
+                  max={5}
+                  step={1}
+                  value={selectedDraftStep.verifySpec?.maxRepairRounds ?? 2}
+                  disabled={draftFrozen || !selectedDraftStep.verifySpec}
+                  data-testid="sa-draft-step-max-repair-rounds"
+                  aria-label={t('superAgent.wave1.repairs')}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (selectedDraftStep.verifySpec && Number.isFinite(parsed)) {
+                      patchSelectedStep({
+                        verifySpec: { ...selectedDraftStep.verifySpec, maxRepairRounds: Math.max(1, Math.min(5, parsed)) },
+                      });
+                    }
+                  }}
+                />
+              </div>
+              <div className="sa2-mc-inspector__field">
+                <label>{t('superAgent.wave1.reviewStep')}</label>
+                <Select
+                  className="sa2-mc-select"
+                  size="sm"
+                  width="full"
+                  aria-label={t('superAgent.wave1.reviewTarget')}
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-review-of"
+                  value={selectedDraftStep.reviewOfStepId ?? ''}
+                  options={[
+                    { value: '', label: t('superAgent.wave1.noReview') },
+                    ...localDraft.steps
+                      .filter((s) => s.id !== selectedDraftStep.id)
+                      .map((s) => ({ value: s.id, label: s.title || s.id })),
+                  ]}
+                  onValueChange={(v) => patchSelectedStep({ reviewOfStepId: String(v) || null })}
+                />
+              </div>
+              <div className="sa2-mc-inspector__field">
+                <label>{t('superAgent.wave1.rejectStep')}</label>
+                <Select
+                  className="sa2-mc-select"
+                  size="sm"
+                  width="full"
+                  aria-label={t('superAgent.wave1.rejectTarget')}
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-on-reject"
+                  value={selectedDraftStep.onRejectStepId ?? ''}
+                  options={[
+                    { value: '', label: t('superAgent.wave1.noReject') },
+                    ...localDraft.steps
+                      .filter((s) => s.id !== selectedDraftStep.id)
+                      .map((s) => ({ value: s.id, label: s.title || s.id })),
+                  ]}
+                  onValueChange={(v) => patchSelectedStep({ onRejectStepId: String(v) || null })}
+                />
+              </div>
+              <div className="sa2-mc-inspector__field sa2-mc-inspector__field--inline">
+                <label>{t('superAgent.wave1.sendBackLimit')}</label>
+                <input
+                  type="number"
+                  className="sa2-mc-input sa2-mc-input--number"
+                  min={0}
+                  max={5}
+                  step={1}
+                  value={selectedDraftStep.sendBackLimit ?? 2}
+                  disabled={draftFrozen}
+                  data-testid="sa-draft-step-send-back-limit"
+                  aria-label={t('superAgent.wave1.sendBackLimit')}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(parsed)) {
+                      patchSelectedStep({ sendBackLimit: Math.max(0, Math.min(5, parsed)) });
+                    }
+                  }}
+                />
+              </div>
+            </details>
+
             <ExecutionSettings value={selectedDraftStep} onPatch={(patch) => mutateDraft((prev) => ({
               ...prev,
               steps: prev.steps.map((step) => step.id === selectedDraftStep.id ? { ...step, ...patch } : step),
@@ -2046,6 +2367,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                 <input
                   type="checkbox"
                   checked={Boolean(selectedDraftStep.readonly)}
+                  disabled={draftFrozen}
                   onChange={(e) => {
                     const checked = e.target.checked;
                     mutateDraft((prev) => ({
@@ -2064,6 +2386,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               <button
                 type="button"
                 className="sa2-ghost-btn sa2-ghost-btn--accent"
+                disabled={draftFrozen}
                 onClick={() => handleAddDraftStep(selectedDraftStep.id)}
               >
                 <ArrowRight size={11} />
@@ -2072,6 +2395,7 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
               <button
                 type="button"
                 className="sa2-ghost-btn sa2-ghost-btn--danger"
+                disabled={draftFrozen}
                 onClick={() => handleDeleteDraftStep(selectedDraftStep.id)}
                 title="删除该步骤"
               >
@@ -2109,11 +2433,41 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
             <div className="sa2-mc-inspector__meta">
               <span className="sa2-engine-chip">{selectedNode.ownerName}</span>
               <span className={`sa2-mc-status-badge sa2-mc-status-badge--${selectedNode.tone}`}>
-                {selectedNode.statusLabel}
+                {statusLabel(selectedNode)}
               </span>
             </div>
 
             <p className="sa2-mc-inspector__desc">{selectedNode.subtitle}</p>
+            {selectedNode.mission?.scopeAudit && (
+              <div className="sa2-mc-wave1-detail" data-testid="sa-mc-scope-audit">
+                <strong>{selectedNode.mission.scopeAudit.passed ? t('superAgent.wave1.auditPassed') : t('superAgent.wave1.auditFailed')}</strong>
+                {selectedNode.mission.scopeAudit.violations.length > 0 ? (
+                  <ul>
+                    {selectedNode.mission.scopeAudit.violations.map((v) => (
+                      <li key={`${v.kind}:${v.path}`}>{v.kind === 'hit_forbidden_path'
+                        ? t('superAgent.wave1.forbiddenHit', { path: v.path })
+                        : t('superAgent.wave1.outsideScope', { path: v.path })}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span>{t('superAgent.wave1.changes', { count: selectedNode.mission.scopeAudit.changedPaths.length })}</span>
+                )}
+              </div>
+            )}
+            {selectedNode.mission?.lastVerifyEvidence && (
+              <div className="sa2-mc-wave1-detail" data-testid="sa-mc-verify-evidence">
+                <strong>{selectedNode.mission.lastVerifyEvidence.passed
+                  ? t('superAgent.wave1.roundPassed', { round: selectedNode.mission.lastVerifyEvidence.round })
+                  : t('superAgent.wave1.roundFailed', { round: selectedNode.mission.lastVerifyEvidence.round })}</strong>
+                <span>{selectedNode.mission.lastVerifyEvidence.command}{selectedNode.mission.lastVerifyEvidence.exitCode !== null && selectedNode.mission.lastVerifyEvidence.exitCode !== undefined ? t('superAgent.wave1.exitCode', { code: selectedNode.mission.lastVerifyEvidence.exitCode }) : ''}</span>
+                {selectedNode.mission.lastVerifyEvidence.outputTail && (
+                  <pre>{selectedNode.mission.lastVerifyEvidence.outputTail}</pre>
+                )}
+              </div>
+            )}
+            {selectedNode.mission?.lastSendBackReason && (
+              <p className="sa2-mc-wave1-detail" data-testid="sa-mc-last-send-back">{t('superAgent.wave1.lastReason', { reason: selectedNode.mission.lastSendBackReason })}</p>
+            )}
             {selectedNode.delegation
               && (selectedNode.delegation.progress || selectedNode.delegation.activeJobs?.length) && (
               <>
@@ -2195,6 +2549,29 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
                     >
                       <RotateCcw size={11} />
                       重试
+                    </button>
+                  )}
+                  {selectedNode.kind === 'mission' && onRedoMission
+                    && ['running', 'failed', 'completed', 'interrupted'].includes(selectedNode.mission.status) && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn"
+                      data-testid="sa-mc-redo-btn"
+                      onClick={() => setReasonAction({ kind: 'redo', missionId: selectedNode.mission!.id })}
+                    >
+                      <RotateCcw size={11} />
+                      {t('superAgent.wave1.redo')}
+                    </button>
+                  )}
+                  {selectedNode.kind === 'mission' && onSendBackMission
+                    && (selectedNode.mission.onRejectMissionId || selectedNode.mission.reviewOfMissionId) && (
+                    <button
+                      type="button"
+                      className="sa2-ghost-btn sa2-ghost-btn--accent"
+                      data-testid="sa-mc-send-back-btn"
+                      onClick={() => setReasonAction({ kind: 'send-back', missionId: selectedNode.mission!.id })}
+                    >
+                      {t('superAgent.wave1.sendBack')}
                     </button>
                   )}
                 </>
@@ -2500,14 +2877,21 @@ const SuperAgentMissionCanvas: React.FC<SuperAgentMissionCanvasProps> = ({
           <span>{dockDrag.assistant.displayLabel}</span>
           <span className="sa2-mc-drag-ghost__hint">
             {dockDrag.hoverStepId
-              ? '松手换人'
+              ? t('superAgent.wave1.dropReplace')
               : dockDrag.hoverEdgeId
-                ? '松手插队'
+                ? t('superAgent.wave1.dropInsert')
                 : dockDrag.inCanvas
-                  ? '松手建卡'
-                  : '拖到画布'}
+                  ? t('superAgent.wave1.dropCreate')
+                  : t('superAgent.wave1.dragToCanvas')}
           </span>
         </div>
+      )}
+
+      {reasonAction && (
+        <MissionReasonDialog
+          action={reasonAction} busyAction={busyAction} onClose={() => setReasonAction(null)}
+          onRedoMission={onRedoMission} onSendBackMission={onSendBackMission}
+        />
       )}
     </section>
   );

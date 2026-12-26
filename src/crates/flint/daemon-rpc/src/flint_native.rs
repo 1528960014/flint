@@ -41,17 +41,21 @@ use flint_memory2::{
 };
 use flint_super_agent::store::ACTIVITY_WRITE_INTERVAL;
 use flint_super_agent::{
+    capture_git_tree_snapshot, now_rfc3339 as sa_now_rfc3339,
     select_reusable_assistant_session, AgentTier, ApprovalDecision, ApprovalStatus,
     AssistantSessionSummary, CancelMissionDetailedResult, ChiefConfigPatch, ChiefMemoryBridge,
     DelegationBinding, DelegationPhase, DelegationProgress, DelegationRecord, DelegationSettlement,
-    DelegationStatus, DispatchMissionRequest, DistillCooldownRequest, HandoffOutcome,
-    LaunchWorkflowDraftRequest, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
-    MergeExecutor, MergeOutcome, MergeRequest, MergeReview, MissionStatus, ProactiveAlertKind,
-    ReinforceSquadRequest, ResumeWorkerRequest, SessionReusePolicy, SessionWakeJobProbe,
-    SuperAgentCoordinator, SuperAgentStore, UpdateAssistantProfileRequest,
-    UpdateQueuedExecutionRequest, UpsertWorkflowDraftRequest, VectorModelConfigWrite,
-    WorkerHandoff, WorkerMandate, WorkerRunRecord, WorkerRunStatus, CHIEF_ALERT_EVENT,
-    DEFAULT_CHIEF_ID, SUPER_AGENT_UPDATED_EVENT,
+    DelegationStatus, DispatchMissionRequest, DistillCooldownRequest, FreezeWorkflowDraftRequest,
+    GitTreeSnapshot, HandoffOutcome, LaunchWorkflowDraftRequest, ListAssistantSessionsRequest,
+    ListAssistantSessionsResponse, MergeExecutor, MergeOutcome, MergeRequest, MergeReview,
+    MissionCheckLaunchOutcome, MissionCheckRunner, MissionRecord, MissionStatus,
+    MissionVerifyEvidence, ProactiveAlert, ProactiveAlertKind, ProactiveAlertStatus,
+    RedoMissionRequest, ReinforceSquadRequest, ResumeWorkerRequest, SendBackMissionRequest,
+    SessionReusePolicy, SessionWakeJobProbe, SuperAgentCoordinator, SuperAgentStore,
+    UpdateAssistantProfileRequest, UpdateQueuedExecutionRequest, UpsertWorkflowDraftRequest,
+    VectorModelConfigWrite, VerifyGateAction, WorkerHandoff, WorkerMandate, WorkerRunRecord,
+    WorkerRunStatus, WriteScopeAudit, CHIEF_ALERT_EVENT, DEFAULT_CHIEF_ID,
+    SUPER_AGENT_UPDATED_EVENT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1674,6 +1678,16 @@ async fn merge_worktree(req: &MergeRequest) -> Result<MergeOutcome, String> {
             });
         }
     }
+    // N05: Verify the worker checkout has ZERO uncommitted/untracked changes before
+    // merging the reviewed OID and later removing the worktree directory.
+    let wt_dirty = git_checked(&worktree.path, &["status", "--porcelain=v1", "-z", "-uall"]).await?;
+    if !wt_dirty.is_empty() {
+        return Ok(MergeOutcome::NeedsReview {
+            message:
+                "The worker worktree has uncommitted changes that differ from the reviewed commit; commit or discard them before approving merge"
+                    .into(),
+        });
+    }
     let result = merge_reviewed_oid(&root, merge_head, branch, review).await;
     Ok(result.unwrap_or_else(|message| MergeOutcome::NeedsReview { message }))
 }
@@ -1766,6 +1780,1215 @@ struct SuperAgentRuntimeCtx {
     runtime: Arc<StdMutex<Option<NativeRuntimeHandles>>>,
     tracked_worker_sessions: Arc<DashMap<String, String>>,
     tracked_delegation_sessions: Arc<DashMap<String, String>>,
+    /// Generation-scoped delegation ownership `(session_id, verify_attempt_id)` keyed
+    /// by `delegation_id` so stale post-send-back cleanup never removes or cancels a
+    /// newer attempt reusing the same session (N21).
+    tracked_delegation_attempts: Arc<DashMap<String, (String, Option<String>)>>,
+    /// Pre-run Git tree snapshots keyed by `delegation_id` so post-run write-scope
+    /// audits only inspect changes made by that delegation and never blame pre-existing
+    /// dirty files. Cleared once the delegation leaves active/waiting states.
+    delegation_baselines: Arc<DashMap<String, GitTreeSnapshot>>,
+    /// Active `(workspace_path, mandate)` cache keyed by `delegation_id`, used by
+    /// post-run write-scope audits and verify-gate auto-repair continuations.
+    delegation_mandates: Arc<DashMap<String, (Option<String>, WorkerMandate)>>,
+}
+
+fn mandate_requires_write_scope_audit(mandate: &WorkerMandate) -> bool {
+    mandate.readonly || !mandate.allowed_paths.is_empty() || !mandate.forbidden_paths.is_empty()
+}
+
+fn is_git_workspace_dir(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    flint_host_paths::create_command("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(path)
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
+        })
+}
+
+fn capture_delegation_write_scope_baseline(
+    ctx: &SuperAgentRuntimeCtx,
+    coord: &SuperAgentCoordinator,
+    delegation: &DelegationRecord,
+    workspace_path: Option<&str>,
+    mandate: &WorkerMandate,
+) {
+    ctx.delegation_mandates.insert(
+        delegation.delegation_id.clone(),
+        (workspace_path.map(ToString::to_string), mandate.clone()),
+    );
+    if !mandate_requires_write_scope_audit(mandate) {
+        return;
+    }
+    // P1-05: Invalidate any previously captured baseline (in memory AND SQLite)
+    // before attempting recapture so capture/persist failures never leave a stale baseline.
+    ctx.delegation_baselines.remove(&delegation.delegation_id);
+    if let Err(err) = coord
+        .store()
+        .clear_mission_baseline_snapshot(&delegation.mission_id)
+    {
+        log::warn!(
+            "Super-Agent failed to clear stale baseline snapshot for mission {}: {err:#}",
+            delegation.mission_id
+        );
+    }
+    let Some(ws) = workspace_path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let ws_path = Path::new(ws);
+    if !is_git_workspace_dir(ws_path) {
+        return;
+    }
+    match capture_git_tree_snapshot(ws_path) {
+        Ok(snapshot) => {
+            match coord
+                .store()
+                .set_mission_baseline_snapshot(&delegation.mission_id, &snapshot)
+            {
+                Ok(()) => {
+                    ctx.delegation_baselines
+                        .insert(delegation.delegation_id.clone(), snapshot);
+                }
+                Err(err) => {
+                    log::warn!(
+                        "Super-Agent failed to persist write-scope baseline for delegation {} in {}: {err:#}",
+                        delegation.delegation_id,
+                        ws_path.display()
+                    );
+                }
+            }
+        }
+        Err(err) => {
+            log::warn!(
+                "Super-Agent failed to capture write-scope baseline for delegation {} in {}: {err:#}",
+                delegation.delegation_id,
+                ws_path.display()
+            );
+        }
+    }
+}
+
+fn format_write_scope_block_message(audit: &WriteScopeAudit) -> String {
+    let items: Vec<String> = audit
+        .violations
+        .iter()
+        .map(|v| match v.rule.as_deref() {
+            Some(rule) if !rule.is_empty() => format!("- {} ({:?}, rule: {rule})", v.path, v.kind),
+            _ => format!("- {} ({:?})", v.path, v.kind),
+        })
+        .collect();
+    format!(
+        "Write-scope audit blocked completion ({} violation(s)):\n{}",
+        audit.violations.len(),
+        items.join("\n")
+    )
+}
+
+fn clear_delegation_runtime_caches(ctx: &SuperAgentRuntimeCtx, delegation_id: &str) {
+    ctx.delegation_baselines.remove(delegation_id);
+    ctx.delegation_mandates.remove(delegation_id);
+}
+
+fn emit_write_scope_alert(
+    coord: &SuperAgentCoordinator,
+    mission_id: &str,
+    assistant_id: &str,
+    summary: &str,
+) -> Option<ProactiveAlert> {
+    let cooldown = coord
+        .store()
+        .get_chief_config()
+        .map(|c| c.patrol_cooldown_secs)
+        .unwrap_or(300);
+    let now_dt = Utc::now();
+    let alert = ProactiveAlert {
+        id: format!("alt_{}", Uuid::new_v4().simple()),
+        kind: ProactiveAlertKind::CrossAssistantConflict,
+        dedup_key: format!("write_scope_violation:{mission_id}"),
+        severity: "error".to_string(),
+        title: format!("Write-scope violation blocked for mission {mission_id}"),
+        summary: summary.to_string(),
+        related_assistant_ids: vec![assistant_id.to_string()],
+        related_item_ids: Vec::new(),
+        requires_user_approval: true,
+        draft_action: Some(json!({
+            "action": "inspect_write_scope_violation",
+            "missionId": mission_id,
+        })),
+        status: ProactiveAlertStatus::Active,
+        created_at: now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        cooldown_until: (now_dt + chrono::Duration::seconds(cooldown))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    coord.store().upsert_proactive_alert(&alert).ok().flatten()
+}
+
+/// Host-side `MissionCheckRunner` wired to daemon `bg_jobs` so long verification
+/// commands (e.g. remote `gpu05` builds/tests) run asynchronously without blocking
+/// the RPC or event loop.
+struct DaemonMissionCheckRunner {
+    ctx: SuperAgentRuntimeCtx,
+}
+
+impl MissionCheckRunner for DaemonMissionCheckRunner {
+    fn run_check(
+        &self,
+        mission: &MissionRecord,
+        delegation_id: &str,
+        command: &str,
+        round: u32,
+        run_via_bg_job: bool,
+    ) -> anyhow::Result<MissionCheckLaunchOutcome> {
+        self.run_check_with_context(
+            mission,
+            delegation_id,
+            command,
+            round,
+            run_via_bg_job,
+            mission.verify_attempt_id.as_deref(),
+            mission.active_verify_cmd_index.unwrap_or(0),
+            mission.active_verify_job_id.as_deref(),
+        )
+    }
+
+    fn run_check_with_context(
+        &self,
+        mission: &MissionRecord,
+        delegation_id: &str,
+        command: &str,
+        round: u32,
+        run_via_bg_job: bool,
+        attempt_id_arg: Option<&str>,
+        cmd_index: usize,
+        reserved_job_id: Option<&str>,
+    ) -> anyhow::Result<MissionCheckLaunchOutcome> {
+        // P0-02: Load the authoritative persisted mission record from SQLite instead
+        // of trusting the caller-supplied `mission` clone for cwd, allowlist, or attempt.
+        let persisted_mission = self
+            .ctx
+            .super_agent_store
+            .get_mission(&mission.id)
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "Verify gate authorization denied: failed to load mission {}: {err:#}",
+                    mission.id
+                )
+            })?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Verify gate authorization denied: mission {} not found in ledger",
+                    mission.id
+                )
+            })?;
+        let is_manual_blocked = self
+            .ctx
+            .super_agent_store
+            .is_mission_manual_blocked(&persisted_mission.id)
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "Verify gate authorization denied: failed to check manual_blocked for {}: {err:#}",
+                    persisted_mission.id
+                )
+            })?;
+        if matches!(
+            persisted_mission.status,
+            MissionStatus::Cancelled | MissionStatus::Failed
+        ) || is_manual_blocked
+        {
+            return Err(anyhow::anyhow!(
+                "Verify gate authorization denied: mission {} is {} (manual_blocked={is_manual_blocked})",
+                persisted_mission.id,
+                persisted_mission.status.as_str()
+            ));
+        }
+        let allowed_commands: Vec<String> = persisted_mission
+            .verify_spec
+            .clone()
+            .and_then(|s| s.normalized())
+            .map(|s| s.check_commands)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Verify gate authorization denied: mission {} has no persisted verifySpec.checkCommands allowlist",
+                    persisted_mission.id
+                )
+            })?;
+
+        let cwd_str = mission
+            .workspace_path
+            .as_deref()
+            .or(persisted_mission.workspace_path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Mission {} has no workspacePath configured for verify gate command",
+                    mission.id
+                )
+            })?;
+        let cwd = PathBuf::from(cwd_str);
+        if !cwd.is_dir() {
+            return Err(anyhow::anyhow!(
+                "Verify gate workspacePath does not exist: {}",
+                cwd.display()
+            ));
+        }
+
+        // P0-02: Resolve subject mandate, active attempt token, and an INDEPENDENT
+        // trusted authorized root (never copied from the requested `cwd`).
+        // Default execution authorization is strictly fail-closed (`false`); ONLY an
+        // explicit `VerifyExecAuthDecision::Allow` from the live permission broker
+        // authorizes running the command.
+        let rt_opt = self.ctx.get_runtime();
+        let (mut is_readonly, expected_attempt_id, authorized_root, subject_session_id) =
+            match self.ctx.super_agent_store.delegation_mandate(&persisted_mission.id) {
+                Ok(Some(mandate)) => {
+                    let dlg = self
+                        .ctx
+                        .super_agent_store
+                        .get_delegation(delegation_id)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "Verify gate authorization denied: failed to load delegation {delegation_id}: {err:#}"
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Verify gate authorization denied: delegation {delegation_id} not found for mission {}",
+                                persisted_mission.id
+                            )
+                        })?;
+                    if dlg.mission_id != persisted_mission.id {
+                        return Err(anyhow::anyhow!(
+                            "Verify gate authorization denied: delegation {delegation_id} belongs to mission {}, not {}",
+                            dlg.mission_id,
+                            persisted_mission.id
+                        ));
+                    }
+                    if !matches!(
+                        dlg.status,
+                        DelegationStatus::Starting
+                            | DelegationStatus::Running
+                            | DelegationStatus::Waiting
+                    ) {
+                        return Err(anyhow::anyhow!(
+                            "Verify gate authorization denied: delegation {delegation_id} is not active ({})",
+                            dlg.status.as_str()
+                        ));
+                    }
+                    let expected_attempt = persisted_mission
+                        .verify_attempt_id
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Verify gate authorization denied: mission {} has no active verify_attempt_id",
+                                persisted_mission.id
+                            )
+                        })?;
+                    let auth_root = resolve_independent_verify_root(
+                        rt_opt.as_ref().map(|r| &r.workspaces),
+                        dlg.project_workspace_id.as_deref(),
+                        dlg.target_workspace_id.as_deref(),
+                        persisted_mission.workspace_path.as_deref(),
+                        &persisted_mission.lead_assistant_id,
+                    )?;
+                    (
+                        mandate.readonly,
+                        Some(expected_attempt),
+                        auth_root,
+                        dlg.session_id.clone(),
+                    )
+                }
+                Ok(None) => match self.ctx.super_agent_store.get_worker(delegation_id) {
+                    Ok(Some(worker)) => {
+                        if worker.mission_id != persisted_mission.id {
+                            return Err(anyhow::anyhow!(
+                                "Verify gate authorization denied: worker {delegation_id} belongs to mission {}, not {}",
+                                worker.mission_id,
+                                persisted_mission.id
+                            ));
+                        }
+                        if worker.superseded_by.is_some()
+                            || matches!(
+                                worker.status,
+                                flint_super_agent::WorkerRunStatus::Merged
+                                    | flint_super_agent::WorkerRunStatus::Completed
+                                    | flint_super_agent::WorkerRunStatus::Failed
+                                    | flint_super_agent::WorkerRunStatus::Stopped
+                            )
+                        {
+                            return Err(anyhow::anyhow!(
+                                "Verify gate authorization denied: worker {delegation_id} is no longer active"
+                            ));
+                        }
+                        let auth_root = if worker.uses_worktree {
+                            PathBuf::from(
+                                worker
+                                    .worktree_path
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "Verify gate authorization denied: worktree worker {delegation_id} has no persisted worktree_path"
+                                        )
+                                    })?,
+                            )
+                        } else {
+                            resolve_independent_verify_root(
+                                rt_opt.as_ref().map(|r| &r.workspaces),
+                                None,
+                                None,
+                                persisted_mission.workspace_path.as_deref(),
+                                &persisted_mission.lead_assistant_id,
+                            )?
+                        };
+                        let tracked_session = self
+                            .ctx
+                            .tracked_worker_sessions
+                            .get(&worker.id)
+                            .map(|entry| entry.value().clone());
+                        (
+                            worker.mandate.readonly,
+                            Some(format!("worker:{}", worker.id)),
+                            auth_root,
+                            tracked_session,
+                        )
+                    }
+                    Ok(None) => {
+                        return Err(anyhow::anyhow!(
+                            "Verify gate authorization denied: no mandate found for mission {} / subject {}",
+                            persisted_mission.id,
+                            delegation_id
+                        ));
+                    }
+                    Err(err) => {
+                        return Err(anyhow::anyhow!(
+                            "Verify gate authorization denied: failed to load worker mandate for {delegation_id}: {err:#}"
+                        ));
+                    }
+                },
+                Err(err) => {
+                    return Err(anyhow::anyhow!(
+                        "Verify gate authorization denied: failed to load delegation mandate for mission {}: {err:#}",
+                        persisted_mission.id
+                    ));
+                }
+            };
+
+        // P0-02: Strict fail-closed ExecShell authorization via live permission broker.
+        // Persisted `verifySpec.checkCommands` is ONLY an allowlist of intended commands;
+        // it NEVER constitutes execution authorization.
+        let (Some(rt), Some(sid)) = (
+            rt_opt.as_ref(),
+            subject_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) else {
+            return Err(anyhow::anyhow!(
+                "Verify gate authorization denied: missing runtime or session permission policy for ExecShell on mission {} / subject {}",
+                persisted_mission.id,
+                delegation_id
+            ));
+        };
+        let broker = rt.kernel.permission_broker();
+        if broker.session_mode(sid) == Some(crate::kernel::DaemonPermissionMode::ReadOnly) {
+            is_readonly = true;
+        }
+        let final_exec_authorized = match broker.evaluate_exec_shell_for_verify(sid, command, cwd_str)
+        {
+            crate::kernel::VerifyExecAuthDecision::Allow => true,
+            crate::kernel::VerifyExecAuthDecision::Ask(reason) => {
+                return Err(anyhow::anyhow!(
+                    "Verify gate authorization denied (approval required / Ask): {reason}"
+                ));
+            }
+            crate::kernel::VerifyExecAuthDecision::Deny(reason) => {
+                return Err(anyhow::anyhow!(
+                    "Verify gate authorization denied (policy Deny): {reason}"
+                ));
+            }
+        };
+
+        let attempt_id = attempt_id_arg.map(str::to_owned);
+        let auth = crate::mcp_orchestration::VerifyCommandAuthContext {
+            caller_subject: delegation_id,
+            mission_id: &persisted_mission.id,
+            attempt_id: attempt_id.as_deref(),
+            expected_attempt_id: expected_attempt_id.as_deref(),
+            readonly: is_readonly,
+            exec_authorized: final_exec_authorized,
+            authorized_root: &authorized_root,
+            allowed_commands: &allowed_commands,
+        };
+
+        if run_via_bg_job {
+            let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() else {
+                // P1-11: Do not silently fall back to blocking sync execution when bg mode was requested.
+                return Err(anyhow::anyhow!(
+                    "Background job adapter unavailable for verify gate command `{command}`"
+                ));
+            };
+            let mission_id = mission.id.clone();
+            let mission_title = mission.title.clone();
+            let dlg_id = delegation_id.to_string();
+            let cmd_owned = command.to_string();
+            let cb_ctx = self.ctx.clone();
+            let cb_mission_id = mission_id.clone();
+            let cb_dlg_id = dlg_id.clone();
+            let cb_cmd = cmd_owned.clone();
+            let cb_attempt_id = attempt_id.clone();
+            let cb_cmd_index = Some(cmd_index);
+            let cb_workspace = Some(cwd_str.to_string());
+            let session_id = self
+                .ctx
+                .super_agent_store
+                .get_delegation(&dlg_id)
+                .ok()
+                .flatten()
+                .and_then(|d| d.session_id)
+                .unwrap_or_default();
+            let title = format!("Verify gate (r{round}): {mission_title}");
+            let job_id = crate::mcp_orchestration::launch_verify_gate_bg_job(
+                adapter,
+                session_id,
+                cwd_str.to_string(),
+                cwd.clone(),
+                title,
+                cmd_owned.clone(),
+                &auth,
+                reserved_job_id.map(str::to_owned),
+                Arc::new(move |finished_job_id, exit_code, output_tail, cancelled| {
+                    let evidence = MissionVerifyEvidence {
+                        command: cb_cmd.clone(),
+                        command_index: cb_cmd_index,
+                        attempt_id: cb_attempt_id.clone(),
+                        exit_code,
+                        job_id: Some(finished_job_id.clone()),
+                        output_tail: (!output_tail.trim().is_empty()).then_some(output_tail),
+                        passed: !cancelled && exit_code == Some(0),
+                        round,
+                        verified_at: sa_now_rfc3339(),
+                    };
+                    let coord = cb_ctx.build_coordinator();
+                    let action = match coord.record_mission_verify_result_owned(
+                        &cb_mission_id,
+                        &cb_dlg_id,
+                        cb_attempt_id.as_deref(),
+                        Some(finished_job_id.as_str()),
+                        cb_cmd_index,
+                        cancelled,
+                        evidence,
+                        cb_workspace.as_deref(),
+                    ) {
+                        Ok(act) => act,
+                        Err(err) => {
+                            // N03: Subsequent command launch failures commit Failed before
+                            // returning Err; re-read persisted state and publish real terminal status.
+                            log::warn!(
+                                "Super-Agent verify gate callback errored for mission {cb_mission_id}: {err:#}"
+                            );
+                            if let (Some(rt), Ok(Some(dlg))) = (
+                                cb_ctx.get_runtime(),
+                                coord.store().get_delegation(&cb_dlg_id),
+                            ) {
+                                if !matches!(dlg.status, DelegationStatus::Waiting) {
+                                    clear_delegation_runtime_caches(&cb_ctx, &cb_dlg_id);
+                                    let wire =
+                                        crate::worktree_runtime::delegation_status_to_wire(
+                                            dlg.status,
+                                        );
+                                    if let Some(view) = cb_ctx.worker_runtime.set_status(
+                                        &cb_dlg_id,
+                                        wire,
+                                        Some(err.to_string()),
+                                    ) {
+                                        emit_worker_updated(&rt.events, &view);
+                                    }
+                                    rt.events.emit(
+                                        SUPER_AGENT_UPDATED_EVENT,
+                                        json!({
+                                            "delegationId": cb_dlg_id,
+                                            "missionId": cb_mission_id,
+                                            "status": dlg.status.as_str(),
+                                            "verifyJobId": finished_job_id,
+                                            "error": err.to_string(),
+                                        }),
+                                    );
+                                    if matches!(
+                                        dlg.status,
+                                        DelegationStatus::Completed | DelegationStatus::Failed
+                                    ) {
+                                        crate::chief_delivery::schedule_chief_delivery(
+                                            coord.store().clone(),
+                                            rt.delivery_router.clone(),
+                                            Arc::clone(&rt.sessions),
+                                            rt.events.clone(),
+                                            cb_dlg_id.clone(),
+                                            cb_mission_id.clone(),
+                                        );
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                    };
+                    if matches!(action, VerifyGateAction::StaleIgnored | VerifyGateAction::NotConfigured) {
+                        return;
+                    }
+                    let Some(rt) = cb_ctx.get_runtime() else {
+                        return;
+                    };
+                    match action {
+                        VerifyGateAction::Passed => {
+                            let actual_status = coord
+                                .store()
+                                .get_delegation(&cb_dlg_id)
+                                .ok()
+                                .flatten()
+                                .map(|d| d.status)
+                                .unwrap_or(DelegationStatus::Completed);
+                            if !matches!(actual_status, DelegationStatus::Waiting) {
+                                clear_delegation_runtime_caches(&cb_ctx, &cb_dlg_id);
+                            }
+                            let wire = crate::worktree_runtime::delegation_status_to_wire(
+                                actual_status,
+                            );
+                            if let Some(view) =
+                                cb_ctx.worker_runtime.set_status(&cb_dlg_id, wire, None)
+                            {
+                                emit_worker_updated(&rt.events, &view);
+                            }
+                            rt.events.emit(
+                                SUPER_AGENT_UPDATED_EVENT,
+                                json!({
+                                    "delegationId": cb_dlg_id,
+                                    "missionId": cb_mission_id,
+                                    "status": actual_status.as_str(),
+                                    "verifyJobId": finished_job_id,
+                                }),
+                            );
+                            if matches!(
+                                actual_status,
+                                DelegationStatus::Completed | DelegationStatus::Failed
+                            ) {
+                                crate::chief_delivery::schedule_chief_delivery(
+                                    coord.store().clone(),
+                                    rt.delivery_router.clone(),
+                                    Arc::clone(&rt.sessions),
+                                    rt.events.clone(),
+                                    cb_dlg_id.clone(),
+                                    cb_mission_id.clone(),
+                                );
+                            }
+                        }
+                        VerifyGateAction::DeferredToBgJob {
+                            job_id: next_job_id,
+                            command: next_cmd,
+                            round: next_round,
+                        } => {
+                            rt.events.emit(
+                                SUPER_AGENT_UPDATED_EVENT,
+                                json!({
+                                    "delegationId": cb_dlg_id,
+                                    "missionId": cb_mission_id,
+                                    "status": "waiting",
+                                    "verifyJobId": next_job_id,
+                                    "verifyCommand": next_cmd,
+                                    "verifyRound": next_round,
+                                }),
+                            );
+                        }
+                        VerifyGateAction::RepairRequested {
+                            round: repair_round,
+                            max_rounds,
+                            ..
+                        } => {
+                            rt.events.emit(
+                                SUPER_AGENT_UPDATED_EVENT,
+                                json!({
+                                    "delegationId": cb_dlg_id,
+                                    "missionId": cb_mission_id,
+                                    "status": "running",
+                                    "verifyRepairRound": repair_round,
+                                    "verifyMaxRounds": max_rounds,
+                                }),
+                            );
+                        }
+                        VerifyGateAction::CircuitBroken {
+                            round: fail_round,
+                            max_rounds,
+                            alert_id,
+                        } => {
+                            clear_delegation_runtime_caches(&cb_ctx, &cb_dlg_id);
+                            let msg = format!(
+                                "VerifyGate circuit breaker tripped after {fail_round}/{max_rounds} repair round(s)"
+                            );
+                            if let Some(view) = cb_ctx.worker_runtime.set_status(
+                                &cb_dlg_id,
+                                "failed",
+                                Some(msg.clone()),
+                            ) {
+                                emit_worker_updated(&rt.events, &view);
+                            }
+                            if let Some(aid) = alert_id.as_deref() {
+                                if let Ok(alerts) = coord.store().list_alerts(None) {
+                                    if let Some(alert) = alerts.into_iter().find(|a| a.id == aid)
+                                    {
+                                        if let Ok(payload) = to_json_value(&vec![alert]) {
+                                            rt.events.emit(CHIEF_ALERT_EVENT, payload);
+                                        }
+                                    }
+                                }
+                            }
+                            rt.events.emit(
+                                SUPER_AGENT_UPDATED_EVENT,
+                                json!({
+                                    "delegationId": cb_dlg_id,
+                                    "missionId": cb_mission_id,
+                                    "status": "failed",
+                                    "verifyCircuitBroken": true,
+                                }),
+                            );
+                            crate::chief_delivery::schedule_chief_delivery(
+                                coord.store().clone(),
+                                rt.delivery_router.clone(),
+                                Arc::clone(&rt.sessions),
+                                rt.events.clone(),
+                                cb_dlg_id.clone(),
+                                cb_mission_id.clone(),
+                            );
+                        }
+                        VerifyGateAction::Cancelled => {
+                            clear_delegation_runtime_caches(&cb_ctx, &cb_dlg_id);
+                            if let Some(view) = cb_ctx.worker_runtime.set_status(
+                                &cb_dlg_id,
+                                "interrupted",
+                                Some("Verify gate job cancelled".to_string()),
+                            ) {
+                                emit_worker_updated(&rt.events, &view);
+                            }
+                            rt.events.emit(
+                                SUPER_AGENT_UPDATED_EVENT,
+                                json!({
+                                    "delegationId": cb_dlg_id,
+                                    "missionId": cb_mission_id,
+                                    "status": "interrupted",
+                                    "verifyJobId": finished_job_id,
+                                    "verifyCancelled": true,
+                                }),
+                            );
+                        }
+                        VerifyGateAction::NotConfigured | VerifyGateAction::StaleIgnored => {}
+                    }
+                }),
+            )
+            .map_err(|msg| anyhow::anyhow!(msg))?;
+            return Ok(MissionCheckLaunchOutcome::DeferredToBgJob {
+                job_id,
+                command: cmd_owned,
+            });
+        }
+
+        let (exit_code, output_tail) =
+            crate::mcp_orchestration::run_verify_command_sync(&cwd, command, &auth)
+                .map_err(|msg| anyhow::anyhow!(msg))?;
+        Ok(MissionCheckLaunchOutcome::Completed(
+            MissionVerifyEvidence {
+                command: command.to_string(),
+                command_index: Some(cmd_index),
+                attempt_id,
+                exit_code,
+                job_id: None,
+                output_tail: (!output_tail.trim().is_empty()).then_some(output_tail),
+                passed: exit_code == Some(0),
+                round,
+                verified_at: sa_now_rfc3339(),
+            },
+        ))
+    }
+}
+
+fn spawn_daemon_delegation_repair(
+    ctx: SuperAgentRuntimeCtx,
+    delegation: DelegationRecord,
+    repair_prompt: String,
+) {
+    let Some(rt) = ctx.get_runtime() else {
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let Some(session_id) = delegation
+        .session_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        log::warn!(
+            "Super-Agent verify-gate repair cannot continue delegation {}: missing bound sessionId",
+            delegation.delegation_id
+        );
+        return;
+    };
+    let cached = ctx
+        .delegation_mandates
+        .get(&delegation.delegation_id)
+        .map(|entry| entry.value().clone());
+    let (workspace_path, mandate) = match cached {
+        Some(pair) => pair,
+        None => {
+            let mission_ws = ctx
+                .super_agent_store
+                .get_mission(&delegation.mission_id)
+                .ok()
+                .flatten()
+                .and_then(|m| m.workspace_path);
+            let fallback_mandate = WorkerMandate {
+                goal: delegation.title.clone(),
+                summary: delegation.summary.clone(),
+                model_id: None,
+                reasoning_effort: delegation.execution.reasoning_effort.clone(),
+                service_tier: delegation.execution.service_tier.clone(),
+                fast_mode: delegation.execution.fast_mode,
+                preset_id: delegation.execution.preset_id.clone(),
+                target_session_id: Some(session_id.clone()),
+                session_policy: Some(SessionReusePolicy::Reuse),
+                ..Default::default()
+            };
+            (mission_ws, fallback_mandate)
+        }
+    };
+    let my_attempt_id = ctx
+        .super_agent_store
+        .get_mission(&delegation.mission_id)
+        .ok()
+        .flatten()
+        .and_then(|m| m.verify_attempt_id);
+    ctx.tracked_delegation_attempts.insert(
+        delegation.delegation_id.clone(),
+        (session_id.clone(), my_attempt_id.clone()),
+    );
+    ctx.tracked_delegation_sessions
+        .insert(delegation.delegation_id.clone(), session_id.clone());
+    handle.spawn(async move {
+        let coord = ctx.build_coordinator();
+        if is_delegation_cancelled_or_terminal(
+            &coord,
+            &delegation.delegation_id,
+            &delegation.mission_id,
+        ) {
+            remove_delegation_tracking_if_attempt_matches(
+                &ctx,
+                &delegation.delegation_id,
+                &session_id,
+                &my_attempt_id,
+            );
+            return;
+        }
+        let _ = coord.transition_delegation(
+            &delegation.delegation_id,
+            DelegationStatus::Running,
+            None,
+        );
+        if let Some(view) =
+            ctx.worker_runtime
+                .set_status(&delegation.delegation_id, "working", None)
+        {
+            emit_worker_updated(&rt.events, &view);
+        }
+        rt.events.emit(
+            SUPER_AGENT_UPDATED_EVENT,
+            json!({
+                "delegationId": delegation.delegation_id,
+                "missionId": delegation.mission_id,
+                "sessionId": session_id,
+                "status": "running",
+                "verifyRepair": true,
+            }),
+        );
+
+        let assistant_ws =
+            resolve_assistant_workspace_info(&rt.workspaces, &delegation.target_assistant_id)
+                .await;
+        let target_dir = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| assistant_ws.as_ref().map(|ws| ws.root_path.clone()));
+        let ws_id = assistant_ws.as_ref().map(|ws| ws.id.as_str());
+        let owner = assistant_ws
+            .as_ref()
+            .map(|ws| ws.root_path.as_str())
+            .or(target_dir.as_deref());
+        let reused_meta = rt
+            .sessions
+            .load_session_metadata(
+                crate::sessions::SessionScope {
+                    workspace_id: ws_id.map(str::to_owned),
+                    workspace_path: owner.map(str::to_owned),
+                    ..Default::default()
+                },
+                &session_id,
+            )
+            .await
+            .ok()
+            .flatten();
+        let acp_client_id = resolve_delegation_acp_client_id(
+            &session_id,
+            reused_meta.as_ref(),
+            assistant_ws.as_ref(),
+            delegation.engine.as_deref(),
+        );
+        let turn_id = format!("dlg_rep_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let mut activity = TurnActivity::new(
+            &coord,
+            &rt.events,
+            ActivityRun::Delegation(&delegation),
+            &session_id,
+            &turn_id,
+            acp_client_id.is_some(),
+        );
+
+        let turn_res: Result<String, String> = if let Some(client_id) = acp_client_id {
+            let turn = rt.acp_bridge.run_delegated_acp_turn(
+                crate::acp_bridge::DelegatedAcpTurnRequest {
+                    client_id,
+                    session_id: session_id.clone(),
+                    turn_id: turn_id.clone(),
+                    prompt: repair_prompt.clone(),
+                    original_prompt: Some(mandate.goal.clone()),
+                    assistant_workspace: assistant_ws.clone(),
+                    workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
+                    workspace_path: target_dir.clone(),
+                    model_id: mandate.model_id.clone(),
+                    profile_dir: assistant_ws
+                        .as_ref()
+                        .and_then(|ws| ws.harness_profile_dir.clone()),
+                    reasoning_preset: mandate.effective_reasoning_effort(),
+                    fast_mode: mandate.effective_fast_mode(),
+                    session_name: Some(delegation.title.clone()),
+                    timeout_seconds: None,
+                    permission_ceiling: Some(if mandate.readonly {
+                        openbitfun_acp::client::AcpClientPermissionMode::ReadOnly
+                    } else {
+                        openbitfun_acp::client::AcpClientPermissionMode::AllowOnce
+                    }),
+                    is_worker_session: false,
+                },
+                &rt.workspaces,
+                &rt.events,
+            );
+            activity.wait_for_acp(turn).await
+        } else {
+            let mut rx = rt.events.subscribe();
+            let execution = resolve_native_selection(reused_meta.as_ref(), &mandate);
+            async {
+                let legacy_dir = rt
+                    .sessions
+                    .resolve_storage_directory(ws_id, owner, Some(&session_id))
+                    .await?;
+                let open_req = crate::kernel::OpenKernelSessionRequest {
+                    session_id: session_id.clone(),
+                    workspace_path: target_dir.clone(),
+                    workspace_id: ws_id.map(str::to_owned),
+                    permission_policy: Some(
+                        if mandate.readonly {
+                            "read_only"
+                        } else {
+                            "full_access"
+                        }
+                        .into(),
+                    ),
+                    assistant_id: Some(delegation.target_assistant_id.clone()),
+                    is_assistant_workspace: Some(
+                        workspace_path.is_none() && assistant_ws.is_some(),
+                    ),
+                    inject_chief_context: Some(false),
+                    legacy_session_dir: Some(legacy_dir.to_string_lossy().into_owned()),
+                    ..execution.open_fields()
+                };
+                let _ = rt
+                    .kernel
+                    .open_delegated_session(
+                        open_req,
+                        rt.events.clone(),
+                        assistant_ws.as_ref().map(|ws| Path::new(&ws.root_path)),
+                    )
+                    .await?;
+                rt.kernel.prepare_turn_context(
+                    &session_id,
+                    crate::kernel::TurnStartMetadata {
+                        user_input: repair_prompt.clone(),
+                        original_user_input: Some(mandate.goal.clone()),
+                        user_message_metadata: None,
+                        workspace_path: target_dir.clone(),
+                        workspace_id: assistant_ws.as_ref().map(|ws| ws.id.clone()),
+                        remote_connection_id: None,
+                    },
+                );
+                rt.kernel.submit_turn_with_id(
+                    &session_id,
+                    Some(turn_id.clone()),
+                    repair_prompt,
+                    Vec::new(),
+                )?;
+                activity
+                    .wait_for_kernel(
+                        &rt.kernel,
+                        &mut rx,
+                        Some((&ctx.worker_runtime, &delegation.delegation_id)),
+                    )
+                    .await
+            }
+            .await
+        };
+        activity.flush().await;
+        remove_delegation_tracking_if_attempt_matches(
+            &ctx,
+            &delegation.delegation_id,
+            &session_id,
+            &my_attempt_id,
+        );
+
+        if is_delegation_cancelled_or_terminal(
+            &coord,
+            &delegation.delegation_id,
+            &delegation.mission_id,
+        ) {
+            return;
+        }
+        let (final_status, report) = match turn_res {
+            Ok(output)
+                if flint_super_agent::detect_terminal_provider_error(&output).is_some() =>
+            {
+                (DelegationStatus::Failed, output)
+            }
+            Ok(output) => (
+                DelegationStatus::Completed,
+                if output.trim().is_empty() {
+                    format!("Completed repair turn: {}", delegation.title)
+                } else {
+                    output
+                },
+            ),
+            Err(err) if err == "cancelled" => (
+                DelegationStatus::Cancelled,
+                "Delegation cancelled".to_string(),
+            ),
+            Err(err) => (DelegationStatus::Failed, err),
+        };
+        settle_delegation(&ctx, &rt, &coord, &delegation, final_status, &report);
+    });
+}
+
+/// Stops any active worker/delegation runtimes, background wake jobs, and cached
+/// baseline snapshots bound to `mission_id` (used before `redo_mission` or
+/// `send_back_mission` re-runs a mission).
+pub(crate) async fn cleanup_mission_runtime(
+    store: &FlintNativeStore,
+    mission_id: &str,
+    reason: &str,
+) {
+    let runtime_handles = store.get_runtime();
+    let sa_store = store.super_agent_store.clone();
+    let mid = mission_id.to_string();
+    let (workers, delegations) = tokio::task::spawn_blocking(move || {
+        let workers = sa_store.list_workers_for_mission(&mid).unwrap_or_default();
+        let delegations = sa_store
+            .list_delegations()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.mission_id == mid)
+            .collect::<Vec<_>>();
+        (workers, delegations)
+    })
+    .await
+    .unwrap_or_default();
+
+    for w in workers {
+        store.worker_runtime.mark_stop_requested(&w.id);
+        if let Some((_, session_id)) = store.tracked_worker_sessions.remove(&w.id) {
+            if let Some(ref rt) = runtime_handles {
+                let _ = rt.kernel.cancel_turn(&session_id);
+                rt.kernel.close_session(&session_id);
+                let _ = rt.acp_bridge.cancel_session(&session_id).await;
+            }
+        }
+        let _ = store.worker_runtime.set_status(&w.id, "stopped", Some(reason.to_string()));
+    }
+
+    for d in delegations {
+        store.delegation_baselines.remove(&d.delegation_id);
+        store.delegation_mandates.remove(&d.delegation_id);
+        store.tracked_delegation_attempts.remove(&d.delegation_id);
+        let tracked_sid = store
+            .tracked_delegation_sessions
+            .remove(&d.delegation_id)
+            .map(|(_, sid)| sid)
+            .or(d.session_id);
+        if let Some(session_id) = tracked_sid {
+            if !session_id.trim().is_empty() {
+                DaemonSessionWakeJobProbe.cancel_session_jobs(&session_id);
+                if let Some(ref rt) = runtime_handles {
+                    let _ = rt.kernel.cancel_turn(&session_id);
+                    rt.kernel.close_session(&session_id);
+                    let _ = rt.acp_bridge.cancel_session(&session_id).await;
+                }
+            }
+        }
+    }
+}
+
+fn remove_delegation_tracking_if_attempt_matches(
+    ctx: &SuperAgentRuntimeCtx,
+    delegation_id: &str,
+    session_id: &str,
+    expected_attempt_id: &Option<String>,
+) -> bool {
+    let removed = ctx
+        .tracked_delegation_attempts
+        .remove_if(delegation_id, |_, v| {
+            v.0 == session_id && &v.1 == expected_attempt_id
+        })
+        .is_some();
+    if removed {
+        ctx.tracked_delegation_sessions
+            .remove_if(delegation_id, |_, sid| sid == session_id);
+    }
+    removed
+}
+
+/// Stops ONLY the runtimes and background jobs (including non-wake verify-gate
+/// jobs) owned by the atomically claimed/superseded attempt targets (P1-10 + P1-12 + N12 + N21).
+/// Never tears down a session that is currently owned by another active attempt.
+pub(crate) async fn cleanup_attempt_targets_from_ctx(
+    ctx: &SuperAgentRuntimeCtx,
+    target: &flint_super_agent::AttemptCleanupTarget,
+    reason: &str,
+) {
+    let runtime_handles = ctx.get_runtime();
+
+    if !target.verify_job_ids.is_empty() {
+        if let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() {
+            for job_id in &target.verify_job_ids {
+                let _ = adapter.cancel_bg_job_by_id(job_id).await;
+            }
+        }
+    }
+
+    for wid in &target.worker_ids {
+        ctx.worker_runtime.mark_stop_requested(wid);
+        if let Some((_, session_id)) = ctx.tracked_worker_sessions.remove(wid) {
+            let shared_with_other = ctx
+                .tracked_worker_sessions
+                .iter()
+                .any(|e| e.value() == &session_id)
+                || ctx
+                    .tracked_delegation_sessions
+                    .iter()
+                    .any(|e| e.value() == &session_id);
+            if !shared_with_other {
+                if let Some(ref rt) = runtime_handles {
+                    let _ = rt.kernel.cancel_turn(&session_id);
+                    rt.kernel.close_session(&session_id);
+                    let _ = rt.acp_bridge.cancel_session(&session_id).await;
+                }
+            }
+        }
+        let _ = ctx
+            .worker_runtime
+            .set_status(wid, "stopped", Some(reason.to_string()));
+    }
+
+    let gen_targets: Vec<flint_super_agent::DelegationCleanupTarget> =
+        if !target.delegation_generations.is_empty() {
+            target.delegation_generations.clone()
+        } else {
+            target
+                .delegation_sessions
+                .iter()
+                .map(|(dlg_id, sid, tid)| flint_super_agent::DelegationCleanupTarget {
+                    delegation_id: dlg_id.clone(),
+                    session_id: sid.clone(),
+                    old_turn_id: tid.clone(),
+                    old_attempt_id: None,
+                })
+                .collect()
+        };
+
+    for entry in &gen_targets {
+        let dlg_id = &entry.delegation_id;
+        let session_id = &entry.session_id;
+        let target_turn_id = &entry.old_turn_id;
+        // N21: Never delete or cancel a reused session that has already been
+        // pre-registered by a newer attempt (whose `verify_attempt_id` rotated).
+        if let Some(tracked) = ctx.tracked_delegation_attempts.get(dlg_id) {
+            if tracked.value().0 != *session_id || tracked.value().1 != entry.old_attempt_id {
+                continue;
+            }
+        }
+        let current_dlg = ctx.super_agent_store.get_delegation(dlg_id).ok().flatten();
+        if let Some(ref cur) = current_dlg {
+            // If a newer attempt was already claimed in SQLite (active status) before
+            // its in-memory pre-registration finished, leave it untouched (N21).
+            if cur.status.is_active() {
+                let turn_mismatch = target_turn_id
+                    .as_deref()
+                    .is_some_and(|old_tid| cur.turn_id.as_deref() != Some(old_tid));
+                if turn_mismatch || !ctx.tracked_delegation_attempts.contains_key(dlg_id) {
+                    continue;
+                }
+            }
+        }
+        let removed_tracked = remove_delegation_tracking_if_attempt_matches(
+            ctx,
+            dlg_id,
+            session_id,
+            &entry.old_attempt_id,
+        );
+        // Only clear baselines/mandates when no newer attempt holds this delegation.
+        if !ctx.tracked_delegation_attempts.contains_key(dlg_id) {
+            ctx.delegation_baselines.remove(dlg_id);
+            ctx.delegation_mandates.remove(dlg_id);
+        }
+        let owned_by_newer_attempt = ctx
+            .tracked_delegation_attempts
+            .get(dlg_id)
+            .is_some_and(|e| e.value().1 != entry.old_attempt_id);
+        let still_owned_by_other = owned_by_newer_attempt
+            || ctx
+                .tracked_delegation_sessions
+                .iter()
+                .any(|e| e.key() != dlg_id && e.value() == session_id)
+            || ctx
+                .tracked_worker_sessions
+                .iter()
+                .any(|e| e.value() == session_id);
+        if !still_owned_by_other && removed_tracked && !session_id.trim().is_empty() {
+            DaemonSessionWakeJobProbe.cancel_session_jobs(session_id);
+            if let Some(ref rt) = runtime_handles {
+                let _ = rt.kernel.cancel_turn(session_id);
+                rt.kernel.close_session(session_id);
+                let _ = rt.acp_bridge.cancel_session(session_id).await;
+            }
+        }
+    }
+}
+
+pub(crate) async fn cleanup_attempt_targets(
+    store: &FlintNativeStore,
+    target: &flint_super_agent::AttemptCleanupTarget,
+    reason: &str,
+) {
+    let ctx = store.runtime_ctx();
+    cleanup_attempt_targets_from_ctx(&ctx, target, reason).await;
 }
 
 /// Daemon-side probe for session-bound `wake_on_complete` background jobs.
@@ -1888,80 +3111,133 @@ fn settle_deferred_delegations_for_session(
             }
             continue;
         }
-        // Final settlement: the wake turn's real report, or — when nothing was
-        // observed — the stored report with the waiting suffix stripped (the
-        // pre-existing fallback for graceful timeouts).
-        let (final_status, report): (DelegationStatus, Option<String>) =
-            if wake.is_some_and(|wake| wake.turn_failed) {
-                (
-                    DelegationStatus::Failed,
-                    Some(observation_report.clone().unwrap_or_else(|| {
-                        format!(
-                            "Wake turn failed in session {session_id} for background job(s) {active_wake:?}"
-                        )
-                    })),
-                )
-            } else {
-                (
-                    DelegationStatus::Completed,
-                    observation_report.clone().or_else(|| {
-                        delegation
-                            .last_report
-                            .as_deref()
-                            .map(flint_super_agent::strip_deferred_waiting_suffix)
-                            .filter(|report| !report.trim().is_empty())
-                    }),
-                )
-            };
+        // N01: Strictly distinguish wake waiting from verify-gate waiting using persisted
+        // waiting metadata; never touch a delegation waiting on a verify gate.
+        let waiting_binding = ctx
+            .super_agent_store
+            .get_delegation_waiting_binding(&delegation.delegation_id)
+            .ok()
+            .flatten();
+        let is_verify_waiting = waiting_binding
+            .as_ref()
+            .and_then(|b| b.kind.as_deref())
+            == Some("verify")
+            || delegation
+                .last_report
+                .as_deref()
+                .is_some_and(|r| r.contains("[flint: verify gate pending"))
+            || ctx
+                .super_agent_store
+                .get_mission(&delegation.mission_id)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.active_verify_job_id.is_some());
+        if is_verify_waiting {
+            continue;
+        }
+        // N01: Only an explicit terminal `turn_succeeded` from a delivered wakeup turn
+        // may request Completed. Failed delivery, timeout, cancellation, or missing
+        // terminal proof fail closed instead of releasing downstream work.
+        let (final_status, report): (DelegationStatus, Option<String>) = match wake {
+            Some(obs) if obs.turn_failed => (
+                DelegationStatus::Failed,
+                Some(observation_report.clone().unwrap_or_else(|| {
+                    format!(
+                        "Wake turn failed in session {session_id} for background job(s) {:?}",
+                        obs.job_id
+                    )
+                })),
+            ),
+            Some(obs) if obs.turn_cancelled => (
+                DelegationStatus::Failed,
+                Some(format!(
+                    "Wake turn was cancelled in session {session_id}; downstream remains blocked"
+                )),
+            ),
+            Some(obs) if !obs.wake_dispatched => (
+                DelegationStatus::Failed,
+                Some(observation_report.clone().unwrap_or_else(|| {
+                    format!(
+                        "Wake turn could not be delivered in session {session_id}; downstream remains blocked"
+                    )
+                })),
+            ),
+            Some(obs) if obs.timed_out => (
+                DelegationStatus::Failed,
+                Some(format!(
+                    "Wake turn timed out without terminal completion in session {session_id}; downstream remains blocked"
+                )),
+            ),
+            Some(obs) if obs.turn_succeeded => {
+                let turn_verified = match obs.expected_turn_id.as_deref() {
+                    Some(exp) => obs.turn_id.as_deref() == Some(exp),
+                    None => true,
+                };
+                if turn_verified {
+                    (
+                        DelegationStatus::Completed,
+                        observation_report.clone().or_else(|| {
+                            delegation
+                                .last_report
+                                .as_deref()
+                                .map(flint_super_agent::strip_deferred_waiting_suffix)
+                                .filter(|report| !report.trim().is_empty())
+                        }),
+                    )
+                } else {
+                    (
+                        DelegationStatus::Failed,
+                        Some(format!(
+                            "Wake turn completion in session {session_id} did not match expected turnId {:?} (observed {:?}); downstream remains blocked",
+                            obs.expected_turn_id, obs.turn_id
+                        )),
+                    )
+                }
+            }
+            _ => (
+                DelegationStatus::Failed,
+                Some(format!(
+                    "Wake settlement lacked verified terminal turn completion in session {session_id}; downstream remains blocked"
+                )),
+            ),
+        };
         if resumed.contains(&delegation.delegation_id) {
             record_wake_round_progress(ctx, &delegation, wake, acp_round_offset);
         }
         let coord = ctx.build_coordinator();
-        match coord.transition_delegation(
-            &delegation.delegation_id,
-            final_status,
-            report.as_deref(),
-        ) {
-            Ok(true) => {
-                log::info!(
-                    "Super-Agent settled deferred delegation {} as {} after its wake turn closed",
-                    delegation.delegation_id,
-                    final_status.as_str()
+        let report_text = report.unwrap_or_else(|| "Completed delegation".to_string());
+        if let Some(rt) = ctx.get_runtime() {
+            // Re-enter the unified gated settlement entry point so write-scope
+            // auditing, verify gates, and review verdict atomic send-back always run.
+            let settled = settle_delegation(
+                ctx,
+                &rt,
+                &coord,
+                &delegation,
+                final_status,
+                &report_text,
+            );
+            log::info!(
+                "Super-Agent wake settlement re-entered gated path for delegation {} (requested={}, settled={settled})",
+                delegation.delegation_id,
+                final_status.as_str()
+            );
+        } else {
+            let resolved_ws = ctx
+                .delegation_mandates
+                .get(&delegation.delegation_id)
+                .and_then(|e| e.value().0.clone());
+            if let Err(error) = coord.settle_delegation_turn_with_workspace(
+                &delegation.delegation_id,
+                final_status,
+                Some(&report_text),
+                resolved_ws.as_deref(),
+            ) {
+                log::warn!(
+                    "Super-Agent deferred settlement for delegation {} failed: {error:#}",
+                    delegation.delegation_id
                 );
-                let worker_report = report
-                    .clone()
-                    .unwrap_or_else(|| "Completed delegation".to_string());
-                if let Some(rt) = ctx.get_runtime() {
-                    if let Some(view) = ctx.worker_runtime.set_status(
-                        &delegation.delegation_id,
-                        crate::worktree_runtime::delegation_status_to_wire(final_status),
-                        Some(worker_report),
-                    ) {
-                        emit_worker_updated(&rt.events, &view);
-                    }
-                    rt.events.emit(
-                        SUPER_AGENT_UPDATED_EVENT,
-                        json!({
-                            "delegationId": delegation.delegation_id,
-                            "missionId": delegation.mission_id,
-                            "status": final_status.as_str(),
-                        }),
-                    );
-                    crate::chief_delivery::schedule_chief_delivery(
-                        coord.store().clone(),
-                        rt.delivery_router.clone(),
-                        Arc::clone(&rt.sessions),
-                        rt.events.clone(),
-                        delegation.delegation_id.clone(),
-                        delegation.mission_id.clone(),
-                    );
-                }
             }
-            Ok(false) => {}
-            Err(error) => log::warn!(
-                "Super-Agent deferred settlement for delegation {} failed: {error:#}",
-                delegation.delegation_id
-            ),
         }
     }
 }
@@ -2029,9 +3305,11 @@ fn resume_delegations_for_wake(ctx: &SuperAgentRuntimeCtx, session_id: &str, job
         }
     };
     for delegation in rows {
+        // N01: Only resume delegations explicitly parked in `waiting_kind = 'wake'`
+        // for this session and job_id; never touch verify-gate waiting delegations.
         if !matches!(
             ctx.super_agent_store
-                .transition_delegation(&delegation.delegation_id, DelegationStatus::Running, None),
+                .resume_wake_delegation_cas(&delegation.delegation_id, session_id, job_id),
             Ok(true)
         ) {
             continue;
@@ -2253,6 +3531,9 @@ impl SuperAgentRuntimeCtx {
                 fail_waiting_delegations_after_cancelled_wake(&cancel_hook_ctx, session_id, job_id);
             },
         ));
+        let check_ctx = self.clone();
+        let repair_ctx = self.clone();
+        let cleanup_ctx = self.clone();
         SuperAgentCoordinator::new(
             self.super_agent_store.clone(),
             memory,
@@ -2261,6 +3542,25 @@ impl SuperAgentRuntimeCtx {
             }),
         )
         .with_session_probe(Arc::new(DaemonSessionWakeJobProbe))
+        .with_check_runner(Arc::new(DaemonMissionCheckRunner { ctx: check_ctx }))
+        .with_repair_continue_hook(Arc::new(move |delegation, prompt| {
+            spawn_daemon_delegation_repair(repair_ctx.clone(), delegation, prompt);
+        }))
+        .with_attempt_cleanup_hook(Arc::new(move |target, reason| {
+            let ctx = cleanup_ctx.clone();
+            let reason = reason.to_owned();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                    let _ = tokio::task::block_in_place(|| {
+                        handle.block_on(cleanup_attempt_targets_from_ctx(&ctx, &target, &reason))
+                    });
+                } else {
+                    handle.spawn(async move {
+                        cleanup_attempt_targets_from_ctx(&ctx, &target, &reason).await;
+                    });
+                }
+            }
+        }))
         .with_worker_launch_hook(Arc::new(move |workspace_path, worker| {
             spawn_daemon_worker(worker_ctx.clone(), workspace_path, worker);
         }))
@@ -3247,7 +4547,15 @@ async fn resolve_delegation_session(
     workspace_path: Option<&str>,
     mandate: &WorkerMandate,
 ) -> Result<(String, Option<crate::sessions::SessionMetadata>), String> {
-    let fresh_id = || format!("flint-delegation-{}", delegation.delegation_id);
+    // P1-12: Include a unique per-attempt suffix so a redone/bounced attempt under
+    // the same delegationId never collides with an old attempt's session ID.
+    let fresh_id = || {
+        format!(
+            "flint-delegation-{}-{}",
+            delegation.delegation_id,
+            &Uuid::new_v4().simple().to_string()[..8]
+        )
+    };
     let policy = mandate.session_policy;
     if policy == Some(SessionReusePolicy::New) {
         return Ok((fresh_id(), None));
@@ -3408,6 +4716,121 @@ pub(crate) async fn resolve_lead_assistant_for_dispatch(
     Ok(trimmed.to_string())
 }
 
+pub(crate) async fn validate_dispatch_verify_workspace(
+    workspaces: &crate::workspace::WorkspaceStore,
+    explicit_workspace_path: Option<&str>,
+    project_workspace_id: Option<&str>,
+) -> Result<(), String> {
+    let Some(explicit) = explicit_workspace_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(proj_id) = project_workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(ws) = workspaces.find_workspace_any(proj_id).await else {
+        return Err(format!(
+            "Verify gate dispatch rejected: unknown projectWorkspaceId '{proj_id}'"
+        ));
+    };
+    let root = dunce::canonicalize(&ws.root_path).map_err(|err| {
+        format!(
+            "Verify gate dispatch rejected: cannot canonicalize registered workspace '{}': {err}",
+            ws.root_path
+        )
+    })?;
+    let target = dunce::canonicalize(explicit).map_err(|err| {
+        format!(
+            "Verify gate dispatch rejected: cannot canonicalize explicit workspacePath '{explicit}': {err}"
+        )
+    })?;
+    if target != root && !target.starts_with(&root) {
+        return Err(format!(
+            "Verify gate dispatch rejected: workspacePath '{}' escapes registered projectWorkspaceId '{}' root '{}'",
+            target.display(),
+            proj_id,
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves an independent authorized root directory for verify-gate execution
+/// strictly from registered `WorkspaceStore` entries (when runtime is attached)
+/// or persisted SQLite mission bindings — never from the caller's `cwd` argument (P0-02).
+fn resolve_independent_verify_root(
+    workspaces: Option<&Arc<crate::workspace::WorkspaceStore>>,
+    project_workspace_id: Option<&str>,
+    target_workspace_id: Option<&str>,
+    persisted_workspace_path: Option<&str>,
+    lead_assistant_id: &str,
+) -> anyhow::Result<PathBuf> {
+    if let Some(ws_store) = workspaces {
+        let ws_store = Arc::clone(ws_store);
+        let proj_id = project_workspace_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let tgt_id = target_workspace_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let persisted_ws = persisted_workspace_path.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let assistant_id = lead_assistant_id.trim().to_owned();
+        let found = crate::mcp_orchestration::block_on_daemon(async move {
+            if let Some(pid) = proj_id.as_deref() {
+                if let Some(ws) = ws_store.find_workspace_any(pid).await {
+                    if !ws.root_path.trim().is_empty() {
+                        return Some(PathBuf::from(ws.root_path));
+                    }
+                }
+            }
+            if let Some(tid) = tgt_id.as_deref() {
+                if let Some(ws) = ws_store.find_workspace_any(tid).await {
+                    if !ws.root_path.trim().is_empty() {
+                        return Some(PathBuf::from(ws.root_path));
+                    }
+                }
+            }
+            if let Some(pws) = persisted_ws.as_deref() {
+                if let Some(ws) = ws_store.find_workspace_by_path(pws).await {
+                    if !ws.root_path.trim().is_empty() {
+                        return Some(PathBuf::from(ws.root_path));
+                    }
+                }
+            }
+            if !assistant_id.is_empty() {
+                let assistants = ws_store.get_assistant_workspaces().await;
+                if let Some(ws) = assistants.into_iter().find(|ws| {
+                    ws.id == assistant_id
+                        || ws.assistant_id.as_deref() == Some(assistant_id.as_str())
+                        || ws.name.trim().eq_ignore_ascii_case(&assistant_id)
+                }) {
+                    if !ws.root_path.trim().is_empty() {
+                        return Some(PathBuf::from(ws.root_path));
+                    }
+                }
+            }
+            None
+        })
+        .map_err(|err| anyhow::anyhow!("Verify gate authorization denied: {err}"))?;
+        return found.ok_or_else(|| {
+            anyhow::anyhow!(
+                "Verify gate authorization denied: no registered workspace root authorizes mission workspace {:?}",
+                persisted_workspace_path
+            )
+        });
+    }
+    persisted_workspace_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Verify gate authorization denied: mission has no persisted workspacePath root"
+            )
+        })
+}
+
 pub(crate) async fn resolve_project_workspace_path(
     workspaces: &crate::workspace::WorkspaceStore,
     workspace_path: Option<String>,
@@ -3476,7 +4899,8 @@ fn spawn_daemon_worker(
             ) {
                 emit_worker_updated(&rt.events, &view);
             }
-            let _ = coord.runtime_finished(&worker.id);
+            ctx.tracked_worker_sessions.remove(&worker.id);
+        let _ = coord.runtime_finished(&worker.id);
             return;
         }
 
@@ -3495,7 +4919,8 @@ fn spawn_daemon_worker(
             ) {
                 emit_worker_updated(&rt.events, &view);
             }
-            let _ = coord.runtime_finished(&worker.id);
+            ctx.tracked_worker_sessions.remove(&worker.id);
+        let _ = coord.runtime_finished(&worker.id);
             return;
         }
 
@@ -3589,6 +5014,18 @@ fn spawn_daemon_worker(
                                     .await;
                                 Err(attach_err)
                             } else {
+                                // P1-06: Pin this worker attempt's Git baseline RIGHT AFTER
+                                // its isolated worktree is created and before its first turn runs.
+                                let wt_path_buf = PathBuf::from(&wt_handle.worktree_path);
+                                if let Err(err) = coord
+                                    .record_worker_baseline_snapshot(&worker.id, &wt_path_buf)
+                                {
+                                    log::warn!(
+                                        "Super-Agent failed to pin baseline snapshot for worker {} in {}: {err:#}",
+                                        worker.id,
+                                        wt_handle.worktree_path
+                                    );
+                                }
                                 Ok(wt_handle)
                             }
                         }
@@ -3623,7 +5060,8 @@ fn spawn_daemon_worker(
                         ) {
                             emit_worker_updated(&rt.events, &view);
                         }
-                        let _ = coord.runtime_finished(&worker.id);
+                        ctx.tracked_worker_sessions.remove(&worker.id);
+        let _ = coord.runtime_finished(&worker.id);
                         return;
                     }
                     if let Some(view) = ctx
@@ -3660,7 +5098,8 @@ fn spawn_daemon_worker(
                     ) {
                         emit_worker_updated(&rt.events, &view);
                     }
-                    let _ = coord.runtime_finished(&worker.id);
+                    ctx.tracked_worker_sessions.remove(&worker.id);
+        let _ = coord.runtime_finished(&worker.id);
                     rt.events.emit(
                         SUPER_AGENT_UPDATED_EVENT,
                         json!({
@@ -3672,12 +5111,31 @@ fn spawn_daemon_worker(
                 }
             }
         } else {
-            workspace_path
+            let resolved_dir = workspace_path
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .or_else(|| assistant_ws.as_ref().map(|ws| ws.root_path.clone()))
+                .or_else(|| assistant_ws.as_ref().map(|ws| ws.root_path.clone()));
+            // P1-05: When a non-worktree restricted worker falls back to the assistant
+            // workspace root, pin its baseline against that ACTUAL execution root.
+            if mandate_requires_write_scope_audit(&worker.mandate) {
+                if let Some(ref dir) = resolved_dir {
+                    let dir_path = PathBuf::from(dir);
+                    if is_git_workspace_dir(&dir_path) {
+                        if let Err(err) =
+                            coord.record_worker_baseline_snapshot(&worker.id, &dir_path)
+                        {
+                            log::warn!(
+                                "Super-Agent failed to pin baseline snapshot for non-worktree worker {} in {}: {err:#}",
+                                worker.id,
+                                dir
+                            );
+                        }
+                    }
+                }
+            }
+            resolved_dir
         };
 
         if let Some(view) = ctx.worker_runtime.set_status(&worker.id, "working", None) {
@@ -3829,7 +5287,9 @@ fn spawn_daemon_worker(
             other => other,
         };
 
-        ctx.tracked_worker_sessions.remove(&worker.id);
+        // P0-02: Keep `tracked_worker_sessions` alive across `record_worker_handoff`
+        // so verify-gate authorization can inspect the worker's live session permission
+        // policy before closing/detaching the worker session.
         rt.kernel.close_session(&session_id);
 
         let current_record = coord.store().get_worker(&worker.id).ok().flatten();
@@ -3854,40 +5314,54 @@ fn spawn_daemon_worker(
 
             let handoff = match turn_res {
                 Ok(output) => {
-                    if let Some(ref wt) = active_worktree {
-                        if let Err(commit_err) = commit_dirty_worktree_changes(
+                    // N05: Auto-commit failure must block handoff and preserve the worktree;
+                    // never warn and proceed to merge a stale source_oid.
+                    let commit_failure = if let Some(ref wt) = active_worktree {
+                        commit_dirty_worktree_changes(
                             &wt.worktree_path,
                             &format!("flint(worker): {}", worker.title),
                         )
                         .await
-                        {
-                            log::warn!(
-                                "Super-Agent worker {} auto-commit failed before handoff: {commit_err}",
-                                worker.id
-                            );
-                        }
-                    }
-                    let summary = if output.trim().is_empty() {
-                        format!("Completed worker task: {}", worker.title)
+                        .err()
                     } else {
-                        output
+                        None
                     };
-                    if let Some(view) =
-                        ctx.worker_runtime
-                            .set_status(&worker.id, "completed", Some(summary.clone()))
-                    {
-                        emit_worker_updated(&rt.events, &view);
-                    }
-                    WorkerHandoff {
-                        worker_id: worker.id.clone(),
-                        mission_id: worker.mission_id.clone(),
-                        lead_assistant_id: worker.lead_assistant_id.clone(),
-                        engine: worker.engine.clone(),
-                        outcome: Some(HandoffOutcome::Succeeded),
-                        summary,
-                        files_changed,
-                        diff_stats,
-                        ..Default::default()
+                    if let Some(commit_err) = commit_failure {
+                        let msg = format!(
+                            "Auto-commit failed before handoff; worktree preserved for inspection: {commit_err}"
+                        );
+                        log::error!(
+                            "Super-Agent worker {} auto-commit failed before handoff: {commit_err}",
+                            worker.id
+                        );
+                        WorkerHandoff {
+                            worker_id: worker.id.clone(),
+                            mission_id: worker.mission_id.clone(),
+                            lead_assistant_id: worker.lead_assistant_id.clone(),
+                            engine: worker.engine.clone(),
+                            outcome: Some(HandoffOutcome::Failed),
+                            summary: msg,
+                            files_changed,
+                            diff_stats,
+                            ..Default::default()
+                        }
+                    } else {
+                        let summary = if output.trim().is_empty() {
+                            format!("Completed worker task: {}", worker.title)
+                        } else {
+                            output
+                        };
+                        WorkerHandoff {
+                            worker_id: worker.id.clone(),
+                            mission_id: worker.mission_id.clone(),
+                            lead_assistant_id: worker.lead_assistant_id.clone(),
+                            engine: worker.engine.clone(),
+                            outcome: Some(HandoffOutcome::Succeeded),
+                            summary,
+                            files_changed,
+                            diff_stats,
+                            ..Default::default()
+                        }
                     }
                 }
                 Err(err) if err == "cancelled" => {
@@ -3902,13 +5376,6 @@ fn spawn_daemon_worker(
                             )
                             .await;
                     }
-                    if let Some(view) = ctx.worker_runtime.set_status(
-                        &worker.id,
-                        "stopped",
-                        Some("Worker execution cancelled".to_string()),
-                    ) {
-                        emit_worker_updated(&rt.events, &view);
-                    }
                     WorkerHandoff {
                         worker_id: worker.id.clone(),
                         mission_id: worker.mission_id.clone(),
@@ -3919,41 +5386,55 @@ fn spawn_daemon_worker(
                         ..Default::default()
                     }
                 }
-                Err(err) => {
-                    if let Some(view) =
-                        ctx.worker_runtime
-                            .set_status(&worker.id, "failed", Some(err.clone()))
-                    {
-                        emit_worker_updated(&rt.events, &view);
-                    }
-                    WorkerHandoff {
-                        worker_id: worker.id.clone(),
-                        mission_id: worker.mission_id.clone(),
-                        lead_assistant_id: worker.lead_assistant_id.clone(),
-                        engine: worker.engine.clone(),
-                        outcome: Some(HandoffOutcome::Failed),
-                        summary: err,
-                        files_changed,
-                        diff_stats,
-                        ..Default::default()
-                    }
-                }
+                Err(err) => WorkerHandoff {
+                    worker_id: worker.id.clone(),
+                    mission_id: worker.mission_id.clone(),
+                    lead_assistant_id: worker.lead_assistant_id.clone(),
+                    engine: worker.engine.clone(),
+                    outcome: Some(HandoffOutcome::Failed),
+                    summary: err,
+                    files_changed,
+                    diff_stats,
+                    ..Default::default()
+                },
             };
-            if let Err(err) = coord
+            // N13: Publish worker status ONLY AFTER `record_worker_handoff` persists
+            // the gated outcome so UI/observers never see a premature `completed`.
+            let handoff_summary = handoff.summary.clone();
+            match coord
                 .record_worker_handoff(handoff, assistant_ws_path.as_deref())
                 .await
             {
-                let _ = coord.settle_worker_exit(
-                    &worker.id,
-                    WorkerRunStatus::Failed,
-                    format!("Handoff settlement failed: {err}"),
-                );
-                if let Some(view) = ctx.worker_runtime.set_status(
-                    &worker.id,
-                    "failed",
-                    Some(format!("Handoff settlement failed: {err}")),
-                ) {
-                    emit_worker_updated(&rt.events, &view);
+                Ok(approval) => {
+                    let persisted_status = coord
+                        .store()
+                        .get_worker(&worker.id)
+                        .ok()
+                        .flatten()
+                        .map(|w| crate::worktree_runtime::worker_run_status_to_wire(w.status))
+                        .unwrap_or("failed");
+                    if let Some(view) = ctx.worker_runtime.set_status(
+                        &worker.id,
+                        persisted_status,
+                        Some(approval.summary.clone()),
+                    ) {
+                        emit_worker_updated(&rt.events, &view);
+                    }
+                }
+                Err(err) => {
+                    let msg = format!("Handoff settlement failed: {err}");
+                    let _ = coord.settle_worker_exit(
+                        &worker.id,
+                        WorkerRunStatus::Failed,
+                        msg.clone(),
+                    );
+                    if let Some(view) = ctx.worker_runtime.set_status(
+                        &worker.id,
+                        "failed",
+                        Some(if msg.trim().is_empty() { handoff_summary } else { msg }),
+                    ) {
+                        emit_worker_updated(&rt.events, &view);
+                    }
                 }
             }
         } else {
@@ -3984,6 +5465,7 @@ fn spawn_daemon_worker(
                 emit_worker_updated(&rt.events, &view);
             }
         }
+        ctx.tracked_worker_sessions.remove(&worker.id);
         let _ = coord.runtime_finished(&worker.id);
         rt.events.emit(
             SUPER_AGENT_UPDATED_EVENT,
@@ -4003,20 +5485,54 @@ fn settle_delegation(
     status: DelegationStatus,
     report: &str,
 ) -> bool {
-    // `Completed` is gated on the bound session's wake_on_complete background
-    // jobs: while any is active (or its wakeup turn is still open) the
-    // delegation parks in `Waiting`, and neither downstream missions nor Chief
-    // delivery may be released.
-    let settlement =
-        coord.settle_delegation_turn(&delegation.delegation_id, status, Some(report));
+    let effective_status = status;
+    let effective_report = report.to_string();
+
+    // Ensure any cached pre-run GitTreeSnapshot is persisted before entering the
+    // single authoritative gated settlement path (P0-01 + P0-02 + P1-05).
+    let resolved_ws = ctx
+        .delegation_mandates
+        .get(&delegation.delegation_id)
+        .and_then(|entry| entry.value().0.clone());
+    if effective_status == DelegationStatus::Completed {
+        if let Some(snap) = ctx
+            .delegation_baselines
+            .get(&delegation.delegation_id)
+            .map(|entry| entry.value().clone())
+        {
+            if let Err(err) = coord
+                .store()
+                .set_mission_baseline_snapshot(&delegation.mission_id, &snap)
+            {
+                // P1-05: Never proceed with a stale DB baseline when syncing fails.
+                log::warn!(
+                    "Super-Agent failed to persist cached baseline for mission {}: {err:#}",
+                    delegation.mission_id
+                );
+                let _ = coord
+                    .store()
+                    .clear_mission_baseline_snapshot(&delegation.mission_id);
+            }
+        }
+    }
+
+    // `Completed` is gated on wake jobs, fail-closed write-scope audit,
+    // verify-gate checks (+ post-verify write-scope audit), and atomic review
+    // send-back inside `settle_delegation_turn_with_workspace`.
+    let settlement = coord.settle_delegation_turn_with_workspace(
+        &delegation.delegation_id,
+        effective_status,
+        Some(&effective_report),
+        resolved_ws.as_deref(),
+    );
     match settlement {
         Ok(DelegationSettlement::DeferredToBackgroundJobs { job_ids }) => {
             log::info!(
-                "Delegation {} deferred; session waits on wake job(s) {job_ids:?}",
+                "Delegation {} deferred; session waits on wake/verify job(s) {job_ids:?}",
                 delegation.delegation_id
             );
             let waiting_note =
-                flint_super_agent::deferred_waiting_report(Some(report), &job_ids);
+                flint_super_agent::deferred_waiting_report(Some(&effective_report), &job_ids);
             if let Some(view) = ctx
                 .worker_runtime
                 .set_status(&delegation.delegation_id, "waiting", Some(waiting_note))
@@ -4034,21 +5550,90 @@ fn settle_delegation(
             );
             true
         }
-        Ok(DelegationSettlement::Settled)
-            if matches!(status, DelegationStatus::Completed | DelegationStatus::Failed) =>
-        {
-            crate::chief_delivery::schedule_chief_delivery(
-                coord.store().clone(),
-                rt.delivery_router.clone(),
-                Arc::clone(&rt.sessions),
-                rt.events.clone(),
-                delegation.delegation_id.clone(),
-                delegation.mission_id.clone(),
+        Ok(DelegationSettlement::Settled) => {
+            let latest = coord
+                .store()
+                .get_delegation(&delegation.delegation_id)
+                .ok()
+                .flatten();
+            let actual_status = latest
+                .as_ref()
+                .map(|d| d.status)
+                .unwrap_or(effective_status);
+            let actual_report = latest
+                .and_then(|d| d.last_report)
+                .unwrap_or_else(|| effective_report.clone());
+            // Keep baseline/mandate caches alive while waiting on verify-gate or repair rounds.
+            if !matches!(actual_status, DelegationStatus::Waiting | DelegationStatus::Running) {
+                clear_delegation_runtime_caches(ctx, &delegation.delegation_id);
+            }
+            let wire_status = crate::worktree_runtime::delegation_status_to_wire(actual_status);
+            if let Some(view) = ctx.worker_runtime.set_status(
+                &delegation.delegation_id,
+                wire_status,
+                Some(actual_report),
+            ) {
+                emit_worker_updated(&rt.events, &view);
+            }
+            rt.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "delegationId": delegation.delegation_id,
+                    "missionId": delegation.mission_id,
+                    "status": actual_status.as_str(),
+                }),
             );
-            false
+            if matches!(
+                actual_status,
+                DelegationStatus::Completed | DelegationStatus::Failed
+            ) {
+                crate::chief_delivery::schedule_chief_delivery(
+                    coord.store().clone(),
+                    rt.delivery_router.clone(),
+                    Arc::clone(&rt.sessions),
+                    rt.events.clone(),
+                    delegation.delegation_id.clone(),
+                    delegation.mission_id.clone(),
+                );
+            }
+            true
         }
-        Ok(DelegationSettlement::Settled) => false,
-        Err(_) => {
+        Err(err) => {
+            // P1-11: Emit the TRUE persisted status instead of letting callers
+            // broadcast a fake `Completed` event when verify-gate startup or
+            // settlement failed.
+            let latest = coord
+                .store()
+                .get_delegation(&delegation.delegation_id)
+                .ok()
+                .flatten();
+            let actual_status = latest
+                .as_ref()
+                .map(|d| d.status)
+                .unwrap_or(DelegationStatus::Failed);
+            let actual_report = latest
+                .and_then(|d| d.last_report)
+                .unwrap_or_else(|| format!("Settlement failed: {err}"));
+            if !matches!(actual_status, DelegationStatus::Waiting | DelegationStatus::Running) {
+                clear_delegation_runtime_caches(ctx, &delegation.delegation_id);
+            }
+            let wire_status = crate::worktree_runtime::delegation_status_to_wire(actual_status);
+            if let Some(view) = ctx.worker_runtime.set_status(
+                &delegation.delegation_id,
+                wire_status,
+                Some(actual_report),
+            ) {
+                emit_worker_updated(&rt.events, &view);
+            }
+            rt.events.emit(
+                SUPER_AGENT_UPDATED_EVENT,
+                json!({
+                    "delegationId": delegation.delegation_id,
+                    "missionId": delegation.mission_id,
+                    "status": actual_status.as_str(),
+                    "error": err.to_string(),
+                }),
+            );
             crate::chief_delivery::log_delivery(
                 &delegation.delegation_id,
                 &delegation.mission_id,
@@ -4057,7 +5642,7 @@ fn settle_delegation(
                 "",
                 "transition_failed",
             );
-            false
+            true
         }
     }
 }
@@ -4075,7 +5660,11 @@ fn spawn_daemon_delegation(
         return;
     };
     let provisional_session_id = if mandate.session_policy == Some(SessionReusePolicy::New) {
-        format!("flint-delegation-{}", delegation.delegation_id)
+        format!(
+            "flint-delegation-{}-{}",
+            delegation.delegation_id,
+            &Uuid::new_v4().simple().to_string()[..8]
+        )
     } else {
         mandate
             .target_session_id
@@ -4083,17 +5672,35 @@ fn spawn_daemon_delegation(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .unwrap_or_else(|| format!("flint-delegation-{}", delegation.delegation_id))
+            .unwrap_or_else(|| {
+                format!(
+                    "flint-delegation-{}-{}",
+                    delegation.delegation_id,
+                    &Uuid::new_v4().simple().to_string()[..8]
+                )
+            })
     };
     // Pre-register synchronously BEFORE spawning so an immediate cancel RPC always
-    // sees and cancels this delegation before any turn starts.
+    // sees and cancels this delegation before any turn starts. Record the attempt
+    // generation FIRST so stale cleanup from an earlier send-back sees the mismatch
+    // and never deletes this attempt's reused-session registration (N21).
+    let my_attempt_id = ctx
+        .super_agent_store
+        .get_mission(&delegation.mission_id)
+        .ok()
+        .flatten()
+        .and_then(|m| m.verify_attempt_id);
+    ctx.tracked_delegation_attempts.insert(
+        delegation.delegation_id.clone(),
+        (provisional_session_id.clone(), my_attempt_id.clone()),
+    );
     ctx.tracked_delegation_sessions
         .insert(delegation.delegation_id.clone(), provisional_session_id.clone());
     let initial_dlg_view = ctx
         .worker_runtime
         .upsert_view(worker_summary_from_delegation(
             &delegation,
-            Some(provisional_session_id),
+            Some(provisional_session_id.clone()),
         ));
     emit_worker_updated(&rt.events, &initial_dlg_view);
 
@@ -4107,8 +5714,12 @@ fn spawn_daemon_delegation(
             .tracked_delegation_sessions
             .contains_key(&delegation.delegation_id)
         {
-            ctx.tracked_delegation_sessions
-                .remove(&delegation.delegation_id);
+            remove_delegation_tracking_if_attempt_matches(
+                &ctx,
+                &delegation.delegation_id,
+                &provisional_session_id,
+                &my_attempt_id,
+            );
             return;
         }
 
@@ -4126,8 +5737,12 @@ fn spawn_daemon_delegation(
         {
             Ok(resolved) => resolved,
             Err(err) => {
-                ctx.tracked_delegation_sessions
-                    .remove(&delegation.delegation_id);
+                remove_delegation_tracking_if_attempt_matches(
+                    &ctx,
+                    &delegation.delegation_id,
+                    &provisional_session_id,
+                    &my_attempt_id,
+                );
                 settle_delegation(&ctx, &rt, &coord, &delegation, DelegationStatus::Failed, &err);
                 if let Some(view) = ctx.worker_runtime.set_status(
                     &delegation.delegation_id,
@@ -4156,11 +5771,19 @@ fn spawn_daemon_delegation(
             .tracked_delegation_sessions
             .contains_key(&delegation.delegation_id)
         {
-            ctx.tracked_delegation_sessions
-                .remove(&delegation.delegation_id);
+            remove_delegation_tracking_if_attempt_matches(
+                &ctx,
+                &delegation.delegation_id,
+                &provisional_session_id,
+                &my_attempt_id,
+            );
             return;
         }
 
+        ctx.tracked_delegation_attempts.insert(
+            delegation.delegation_id.clone(),
+            (session_id.clone(), my_attempt_id.clone()),
+        );
         ctx.tracked_delegation_sessions
             .insert(delegation.delegation_id.clone(), session_id.clone());
 
@@ -4211,8 +5834,12 @@ fn spawn_daemon_delegation(
             .tracked_delegation_sessions
             .contains_key(&delegation.delegation_id)
         {
-            ctx.tracked_delegation_sessions
-                .remove(&delegation.delegation_id);
+            remove_delegation_tracking_if_attempt_matches(
+                &ctx,
+                &delegation.delegation_id,
+                &session_id,
+                &my_attempt_id,
+            );
             return;
         }
         rt.events.emit(
@@ -4231,6 +5858,16 @@ fn spawn_daemon_delegation(
         {
             emit_worker_updated(&rt.events, &view);
         }
+
+        // Capture pre-run GitTreeSnapshot baseline using the SAME resolved execution
+        // root (`target_dir`) that the delegated turn runs in (P1-05).
+        capture_delegation_write_scope_baseline(
+            &ctx,
+            &coord,
+            &delegation,
+            target_dir.as_deref(),
+            &mandate,
+        );
 
         let prompt = mandate.execution_prompt();
         let mut activity = TurnActivity::new(
@@ -4391,8 +6028,12 @@ fn spawn_daemon_delegation(
         };
         activity.flush().await;
 
-        ctx.tracked_delegation_sessions
-            .remove(&delegation.delegation_id);
+        remove_delegation_tracking_if_attempt_matches(
+            &ctx,
+            &delegation.delegation_id,
+            &session_id,
+            &my_attempt_id,
+        );
 
         if is_delegation_cancelled_or_terminal(
             &coord,
@@ -4499,6 +6140,9 @@ pub struct FlintNativeStore {
     runtime: Arc<StdMutex<Option<NativeRuntimeHandles>>>,
     tracked_worker_sessions: Arc<DashMap<String, String>>,
     tracked_delegation_sessions: Arc<DashMap<String, String>>,
+    tracked_delegation_attempts: Arc<DashMap<String, (String, Option<String>)>>,
+    delegation_baselines: Arc<DashMap<String, GitTreeSnapshot>>,
+    delegation_mandates: Arc<DashMap<String, (Option<String>, WorkerMandate)>>,
     scheduler_wakeup: Arc<Notify>,
     scheduler_started: AtomicBool,
     scheduler_shutdown: Arc<AtomicBool>,
@@ -4599,6 +6243,9 @@ impl FlintNativeStore {
             runtime: Arc::new(StdMutex::new(None)),
             tracked_worker_sessions: Arc::new(DashMap::new()),
             tracked_delegation_sessions: Arc::new(DashMap::new()),
+            tracked_delegation_attempts: Arc::new(DashMap::new()),
+            delegation_baselines: Arc::new(DashMap::new()),
+            delegation_mandates: Arc::new(DashMap::new()),
             scheduler_wakeup: Arc::new(Notify::new()),
             scheduler_started: AtomicBool::new(false),
             scheduler_shutdown: Arc::new(AtomicBool::new(false)),
@@ -4788,6 +6435,9 @@ impl FlintNativeStore {
             runtime: Arc::clone(&self.runtime),
             tracked_worker_sessions: Arc::clone(&self.tracked_worker_sessions),
             tracked_delegation_sessions: Arc::clone(&self.tracked_delegation_sessions),
+            tracked_delegation_attempts: Arc::clone(&self.tracked_delegation_attempts),
+            delegation_baselines: Arc::clone(&self.delegation_baselines),
+            delegation_mandates: Arc::clone(&self.delegation_mandates),
         }
     }
 
@@ -7188,6 +8838,18 @@ async fn stop_unified_worker(
 
     if let Some(delegation) = sa_delegation {
         store.worker_runtime.mark_stop_requested(trimmed_id);
+        // P1-10: Capture owned verify-gate job IDs BEFORE transition clears waiting metadata.
+        let owned_verify_job_ids: Vec<String> = {
+            let sa_store_pre = store.super_agent_store.clone();
+            let mid = delegation.mission_id.clone();
+            tokio::task::spawn_blocking(move || {
+                sa_store_pre
+                    .active_verify_job_ids_for_missions(&[mid])
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        };
         let coord = store.coordinator();
         let did = trimmed_id.to_string();
         let note_for_dlg = stop_note.clone();
@@ -7199,6 +8861,9 @@ async fn stop_unified_worker(
         .map_err(|err| err.to_string())?;
 
         let mut stopped_live = false;
+        store.delegation_baselines.remove(trimmed_id);
+        store.delegation_mandates.remove(trimmed_id);
+        store.tracked_delegation_attempts.remove(trimmed_id);
         if let Some((_, session_id)) = store.tracked_delegation_sessions.remove(trimmed_id) {
             stopped_live = true;
             if let Some(rt) = store.get_runtime() {
@@ -7207,15 +8872,17 @@ async fn stop_unified_worker(
                 let _ = rt.acp_bridge.cancel_session(&session_id).await;
             }
         }
-        // Cancellation must not leave orphaned wake jobs or an eternal wait:
-        // tear down every running wake_on_complete job bound to the session
-        // (tracked map first, then the persisted binding for deferred waits).
-        let wake_session = delegation
-            .session_id
-            .clone()
-            .filter(|session| !session.trim().is_empty());
-        if let Some(wake_session) = wake_session {
-            if let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() {
+        // Cancellation must not leave orphaned wake jobs or non-wake verify jobs:
+        // stop every exact owned verify-gate job ID AND every wake job bound to the session.
+        if let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() {
+            for job_id in &owned_verify_job_ids {
+                let _ = adapter.cancel_bg_job_by_id(job_id).await;
+            }
+            let wake_session = delegation
+                .session_id
+                .clone()
+                .filter(|session| !session.trim().is_empty());
+            if let Some(wake_session) = wake_session {
                 let cancelled = adapter.cancel_session_wake_jobs(&wake_session).await;
                 if !cancelled.is_empty() {
                     log::info!(
@@ -8419,6 +10086,20 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                 let store = Arc::clone(&store);
                 async move {
                     let mut request: DispatchMissionRequest = parse_request(&params)?;
+                    // P0-02: Validate verify_spec commands at the direct RPC dispatch boundary too.
+                    if let Some(ref spec) = request.verify_spec {
+                        let is_readonly = !request.template_ids.is_empty()
+                            && request
+                                .template_ids
+                                .iter()
+                                .all(|t| t.eq_ignore_ascii_case("researcher"));
+                        for cmd in &spec.check_commands {
+                            crate::mcp_orchestration::validate_verify_command_safety(
+                                cmd,
+                                is_readonly,
+                            )?;
+                        }
+                    }
                     if let Some(rt) = store.get_runtime() {
                         let caller_tier = request.caller_tier.unwrap_or(AgentTier::Assistant);
                         request.lead_assistant_id = resolve_lead_assistant_for_dispatch(
@@ -8427,12 +10108,21 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                             caller_tier,
                         )
                         .await?;
+                        let explicit_ws = request.workspace_path.clone();
                         request.workspace_path = resolve_project_workspace_path(
                             &rt.workspaces,
                             request.workspace_path.take(),
                             request.project_workspace_id.as_deref(),
                         )
                         .await;
+                        if request.verify_spec.is_some() {
+                            validate_dispatch_verify_workspace(
+                                &rt.workspaces,
+                                explicit_ws.as_deref(),
+                                request.project_workspace_id.as_deref(),
+                            )
+                            .await?;
+                        }
                     }
                     let coord = store.coordinator();
                     let result =
@@ -8476,6 +10166,36 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                 async move {
                     let request: CancelMissionRequest = parse_request(&params)?;
                     let coord = store.coordinator();
+                    // P1-10: Capture owned verify-gate job IDs BEFORE cancel clears them in SQLite.
+                    let owned_verify_job_ids: Vec<String> = {
+                        let sa_store_pre = store.super_agent_store.clone();
+                        let clear_interrupted = request.clear_interrupted;
+                        let target_mid = request.mission_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let mids: Vec<String> = if clear_interrupted {
+                                sa_store_pre
+                                    .list_missions(false)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|m| m.status == MissionStatus::Interrupted)
+                                    .map(|m| m.id)
+                                    .collect()
+                            } else if let Some(mid) = target_mid
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                            {
+                                vec![mid.to_owned()]
+                            } else {
+                                Vec::new()
+                            };
+                            sa_store_pre
+                                .active_verify_job_ids_for_missions(&mids)
+                                .unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    };
                     let result = if request.clear_interrupted {
                         let reason = request
                             .reason
@@ -8498,6 +10218,8 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                             let mut seen_cascaded = HashSet::new();
                             let mut cancelled_worker_ids = Vec::new();
                             let mut seen_workers = HashSet::new();
+                            let mut cancelled_verify_job_ids = Vec::new();
+                            let mut seen_verify_jobs = HashSet::new();
                             for mid in interrupted_ids {
                                 let part = coord
                                     .cancel_mission_detailed(&mid, Some(&reason))
@@ -8517,12 +10239,18 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                                         cancelled_worker_ids.push(id);
                                     }
                                 }
+                                for id in part.cancelled_verify_job_ids {
+                                    if seen_verify_jobs.insert(id.clone()) {
+                                        cancelled_verify_job_ids.push(id);
+                                    }
+                                }
                             }
                             Ok(CancelMissionDetailedResult {
                                 cancelled_count: cancelled_mission_ids.len(),
                                 cancelled_mission_ids,
                                 cascaded_downstream_mission_ids,
                                 cancelled_worker_ids,
+                                cancelled_verify_job_ids,
                             })
                         })
                         .await
@@ -8638,6 +10366,19 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                         }
                     }
 
+                    let mut all_verify_job_ids = owned_verify_job_ids;
+                    for jid in &result.cancelled_verify_job_ids {
+                        if !all_verify_job_ids.contains(jid) {
+                            all_verify_job_ids.push(jid.clone());
+                        }
+                    }
+                    if !all_verify_job_ids.is_empty() {
+                        if let Some(adapter) = crate::mcp_orchestration::live_bg_job_adapter() {
+                            for job_id in &all_verify_job_ids {
+                                let _ = adapter.cancel_bg_job_by_id(job_id).await;
+                            }
+                        }
+                    }
                     if let Ok(delegations) = store.super_agent_store.list_delegations() {
                         let cancelled_missions: HashSet<&str> = result
                             .cancelled_mission_ids
@@ -8646,6 +10387,11 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                             .collect();
                         for delegation in delegations {
                             if cancelled_missions.contains(delegation.mission_id.as_str()) {
+                                store.delegation_baselines.remove(&delegation.delegation_id);
+                                store.delegation_mandates.remove(&delegation.delegation_id);
+                                store
+                                    .tracked_delegation_attempts
+                                    .remove(&delegation.delegation_id);
                                 if let Some((_, session_id)) = store
                                     .tracked_delegation_sessions
                                     .remove(&delegation.delegation_id)
@@ -8750,11 +10496,17 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                                         }
                                     }
                                 }
-                                let _ = commit_dirty_worktree_changes(
+                                // N05: Propagate commit failure loudly and preserve the worktree.
+                                commit_dirty_worktree_changes(
                                     wt_path,
                                     &format!("flint(worker): {}", w.title),
                                 )
-                                .await;
+                                .await
+                                .map_err(|err| {
+                                    format!(
+                                        "Failed to commit dirty worktree changes before handoff (worktree preserved): {err}"
+                                    )
+                                })?;
                             }
                         }
                     }
@@ -9172,13 +10924,14 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                     let result = if let Some(rt) = store.get_runtime() {
                         let draft_id = request.draft_id.clone();
                         let sa_store = store.super_agent_store.clone();
-                        let draft = tokio::task::spawn_blocking(move || {
-                            sa_store.get_workflow_draft(&draft_id)
+                        let (draft, expected_revision) = tokio::task::spawn_blocking(move || {
+                            sa_store.get_workflow_draft_with_revision(&draft_id)
                         })
                         .await
                         .map_err(|err| err.to_string())?
                         .map_err(|err| err.to_string())?
                         .ok_or_else(|| format!("Workflow draft not found: {}", request.draft_id))?;
+                        let expected_updated_at = draft.updated_at.clone();
 
                         let resolved_ws_path = resolve_project_workspace_path(
                             &rt.workspaces,
@@ -9198,8 +10951,10 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
                         }
                         let project_ws_id = draft.project_workspace_id.clone();
                         tokio::task::spawn_blocking(move || {
-                            coord.launch_workflow_draft_resolved(
+                            coord.launch_workflow_draft_resolved_at_revision(
                                 &request.draft_id,
+                                Some(&expected_updated_at),
+                                Some(expected_revision),
                                 resolved_steps,
                                 project_ws_id,
                                 resolved_ws_path,
@@ -9264,6 +11019,142 @@ fn register_super_agent_commands(router: &mut DaemonRouter, store: Arc<FlintNati
             },
         );
     }
+
+    {
+        let store = Arc::clone(&store);
+        router.register(
+            "flint_super_agent_freeze_workflow_draft",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let request: FreezeWorkflowDraftRequest = parse_request(&params)?;
+                    let draft = freeze_workflow_draft_with_resolution(
+                        &store,
+                        &request.draft_id,
+                        request.freeze,
+                    )
+                    .await?;
+                    let value = to_json_value(&draft)?;
+                    events.emit(SUPER_AGENT_UPDATED_EVENT, value.clone());
+                    Ok(value)
+                }
+            },
+        );
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register(
+            "flint_super_agent_redo_mission",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let request: RedoMissionRequest = parse_request(&params)?;
+                    // P1-12: Validate & atomically claim redo in SQLite BEFORE stopping
+                    // any live runtime or verify job. Rejected requests have zero side effects.
+                    let coord = store.coordinator();
+                    let (result, cleanup) =
+                        tokio::task::spawn_blocking(move || coord.redo_mission_with_cleanup(request))
+                            .await
+                            .map_err(|err| err.to_string())?
+                            .map_err(|err| err.to_string())?;
+                    cleanup_attempt_targets(&store, &cleanup, "Mission discarded & redone").await;
+                    // P1-12: Schedule replacement ONLY after old-attempt cleanup finishes.
+                    store.coordinator().schedule_unlocked();
+                    let value = to_json_value(&result)?;
+                    events.emit(SUPER_AGENT_UPDATED_EVENT, value.clone());
+                    Ok(value)
+                }
+            },
+        );
+    }
+
+    {
+        let store = Arc::clone(&store);
+        router.register(
+            "flint_super_agent_send_back_mission",
+            move |params, events| {
+                let store = Arc::clone(&store);
+                async move {
+                    let request: SendBackMissionRequest = parse_request(&params)?;
+                    // P1-12 + P1-16: Validate & atomically apply send-back (or trip
+                    // circuit breaker) BEFORE stopping any runtime.
+                    let coord = store.coordinator();
+                    let (result, cleanup) = tokio::task::spawn_blocking(move || {
+                        coord.send_back_mission_with_cleanup(request)
+                    })
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| err.to_string())?;
+                    cleanup_attempt_targets(&store, &cleanup, "Mission sent back for rework").await;
+                    // P1-12: Schedule bounced target ONLY after old-attempt cleanup finishes.
+                    if !result.circuit_broken {
+                        store.coordinator().schedule_unlocked();
+                    }
+                    let value = to_json_value(&result)?;
+                    events.emit(SUPER_AGENT_UPDATED_EVENT, value.clone());
+                    Ok(value)
+                }
+            },
+        );
+    }
+}
+
+pub(crate) async fn freeze_workflow_draft_with_resolution(
+    store: &FlintNativeStore,
+    draft_id: &str,
+    freeze: bool,
+) -> Result<flint_super_agent::WorkflowDraftRecord, String> {
+    let coord = store.coordinator();
+    let draft_id_owned = draft_id.to_owned();
+    if freeze {
+        if let Some(rt) = store.get_runtime() {
+            let sa_store = store.super_agent_store.clone();
+            let lookup_id = draft_id_owned.clone();
+            let (existing, expected_revision) =
+                tokio::task::spawn_blocking(move || sa_store.get_workflow_draft_with_revision(&lookup_id))
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| err.to_string())?
+                    .ok_or_else(|| format!("Workflow draft not found: {draft_id_owned}"))?;
+            let expected_updated_at = existing.updated_at.clone();
+            let resolved_ws_path = resolve_project_workspace_path(
+                &rt.workspaces,
+                existing.workspace_path.clone(),
+                existing.project_workspace_id.as_deref(),
+            )
+            .await;
+            let mut resolved_steps = Vec::with_capacity(existing.steps.len());
+            for mut step in existing.steps {
+                step.lead_assistant_id = resolve_lead_assistant_for_dispatch(
+                    &rt.workspaces,
+                    &step.lead_assistant_id,
+                    AgentTier::Chief,
+                )
+                .await?;
+                resolved_steps.push(step);
+            }
+            let project_ws_id = existing.project_workspace_id.clone();
+            return tokio::task::spawn_blocking(move || {
+                coord.freeze_workflow_draft_resolved_at_revision(
+                    &draft_id_owned,
+                    true,
+                    Some(&expected_updated_at),
+                    Some(expected_revision),
+                    Some(resolved_steps),
+                    project_ws_id,
+                    resolved_ws_path,
+                )
+            })
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string());
+        }
+    }
+    tokio::task::spawn_blocking(move || coord.freeze_workflow_draft(&draft_id_owned, freeze))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
 }
 
 fn register_automations_and_cron_commands(
@@ -11754,6 +13645,8 @@ mod tests {
                 max_model_round_index: Some(2),
                 phase: Some(DelegationPhase::Responding),
                 final_report: Some("Second-round final report".to_string()),
+                turn_succeeded: true,
+                wake_dispatched: true,
                 ..Default::default()
             }),
         );
@@ -14077,6 +15970,7 @@ mod tests {
                 preset_id: None,
                 target_session_id: None,
                 session_policy: None,
+                ..Default::default()
             })
             .expect("dispatch active delegation");
         let active_dlg_id = dispatch
@@ -14211,6 +16105,7 @@ mod tests {
                 preset_id: None,
                 target_session_id: None,
                 session_policy: None,
+                ..Default::default()
             })
             .expect("dispatch waiting delegation");
         let waiting_dlg_id = dispatch_waiting
@@ -14715,5 +16610,1035 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn init_wave1_git_repo(dir: &Path) {
+        let run = |args: &[&str]| {
+            let status = flint_host_paths::create_command("git")
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "--quiet"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test"]);
+        fs::create_dir_all(dir.join("allowed")).unwrap();
+        fs::create_dir_all(dir.join("forbidden")).unwrap();
+        fs::write(dir.join("allowed/keep.txt"), "initial\n").unwrap();
+        fs::write(dir.join("forbidden/secret.txt"), "secret\n").unwrap();
+        fs::write(dir.join("dirty.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "--quiet", "-m", "init"]);
+    }
+
+    fn wave1_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flint-{label}-{}",
+            &Uuid::new_v4().simple().to_string()[..10]
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn wave1_rpc_freeze_redo_and_send_back_emit_updates() {
+        let dir = wave1_temp_dir("wave1-rpc-freeze-redo-sendback");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let mut router = DaemonRouter::new();
+        register_super_agent_commands(&mut router, Arc::clone(&store));
+        let events = DaemonEventBus::new(64);
+        let mut rx = events.subscribe();
+
+        // 1. Propose draft -> freeze -> launch.
+        let draft_val = router
+            .dispatch(
+                "flint_super_agent_upsert_workflow_draft",
+                json!({
+                    "request": {
+                        "title": "Wave 1 DAG",
+                        "summary": "Implement then review",
+                        "maxRounds": 4,
+                        "steps": [
+                            {
+                                "id": "impl",
+                                "title": "Implement",
+                                "summary": "Write code",
+                                "leadAssistantId": "coder",
+                                "dependsOnStepIds": [],
+                                "readonly": false
+                            },
+                            {
+                                "id": "rev",
+                                "title": "Review",
+                                "summary": "Audit code",
+                                "leadAssistantId": "reviewer",
+                                "dependsOnStepIds": ["impl"],
+                                "readonly": true,
+                                "reviewOfStepId": "impl",
+                                "onRejectStepId": "impl",
+                                "sendBackLimit": 2
+                            }
+                        ]
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("upsert draft");
+        let draft_id = draft_val["id"].as_str().unwrap().to_string();
+
+        let frozen = router
+            .dispatch(
+                "flint_super_agent_freeze_workflow_draft",
+                json!({ "request": { "draftId": draft_id, "freeze": true } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("freeze draft");
+        assert_eq!(frozen["status"], "frozen");
+        assert!(frozen["planHash"].as_str().is_some_and(|h| !h.is_empty()));
+        assert!(frozen["frozenAt"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Launch frozen draft -> two missions (impl -> rev).
+        let launched = router
+            .dispatch(
+                "flint_super_agent_launch_workflow_draft",
+                json!({ "request": { "draftId": frozen["id"] } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("launch frozen draft");
+        let missions = launched["missions"].as_array().unwrap();
+        assert_eq!(missions.len(), 2);
+        let impl_id = missions
+            .iter()
+            .find(|m| m["title"] == "Implement")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rev_id = missions
+            .iter()
+            .find(|m| m["title"] == "Review")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. Send back review mission -> resets upstream impl mission & increments counters.
+        let bounced = router
+            .dispatch(
+                "flint_super_agent_send_back_mission",
+                json!({
+                    "request": {
+                        "missionId": rev_id,
+                        "reason": "Missing boundary check"
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("send back mission");
+        assert_eq!(bounced["bouncedToMissionId"], impl_id);
+        assert_eq!(bounced["sendBackCount"], 1);
+        assert_eq!(bounced["workflowRound"], 1);
+        assert_eq!(bounced["circuitBroken"], false);
+
+        let impl_after = store
+            .super_agent_store()
+            .get_mission(&impl_id)
+            .unwrap()
+            .expect("impl mission exists");
+        assert!(impl_after.summary.contains("Missing boundary check"));
+
+        // 3. Redo mission -> creates clean replacement attempt & cleans cached runtime maps.
+        store
+            .delegation_baselines
+            .insert("dlg_stale".to_string(), GitTreeSnapshot::default());
+        let redone = router
+            .dispatch(
+                "flint_super_agent_redo_mission",
+                json!({
+                    "request": {
+                        "missionId": impl_id,
+                        "discardReason": "Polluted branch state",
+                        "overrideModelId": "gpt-6.2-astra",
+                        "resetVerifyRounds": true
+                    }
+                }),
+                events.clone(),
+            )
+            .await
+            .result
+            .expect("redo mission");
+        assert_eq!(redone["mission"]["redoneFromMissionId"], impl_id);
+        assert_ne!(redone["mission"]["id"], impl_id);
+
+        // Confirm SUPER_AGENT_UPDATED_EVENT broadcasts occurred.
+        let mut update_events = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event == SUPER_AGENT_UPDATED_EVENT {
+                update_events += 1;
+            }
+        }
+        assert!(update_events >= 4, "expected >=4 update events, got {update_events}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave1_write_scope_baseline_ignores_dirty_files_and_blocks_violations() {
+        let dir = wave1_temp_dir("wave1-write-scope-audit");
+        let repo_dir = dir.join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        init_wave1_git_repo(&repo_dir);
+
+        // Pre-existing dirty file MUST NOT be blamed after the run.
+        fs::write(repo_dir.join("dirty.txt"), "pre-existing dirty edit\n").unwrap();
+
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let events = DaemonEventBus::new(64);
+        let cfg = Arc::new(crate::config::ConfigStore::new(dir.join("cfg.json")));
+        let ws = Arc::new(crate::workspace::WorkspaceStore::new(dir.join("ws.json")));
+        let sess = Arc::new(crate::sessions::SessionStore::new(dir.join("sessions")));
+        let rt = NativeRuntimeHandles {
+            delivery_router: std::sync::Weak::new(),
+            kernel: Arc::new(crate::kernel::DaemonKernelManager::new(
+                dir.clone(),
+                Arc::clone(&cfg),
+                Arc::clone(&ws),
+                Arc::clone(&sess),
+            )),
+            workspaces: ws,
+            sessions: sess,
+            acp_bridge: Arc::new(crate::acp_bridge::DaemonAcpBridge::new()),
+            events: events.clone(),
+        };
+        let ctx = store.runtime_ctx();
+        let coord = ctx.build_coordinator();
+
+        // Dispatch a Chief delegation with allowed=allowed/**, forbidden=forbidden/**.
+        let dispatched = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Scoped change".to_string(),
+                summary: Some("Only edit allowed/**".to_string()),
+                workspace_path: Some(repo_dir.to_string_lossy().into_owned()),
+                allowed_paths: vec!["allowed/**".to_string()],
+                forbidden_paths: vec!["forbidden/**".to_string()],
+                ..Default::default()
+            })
+            .expect("dispatch scoped mission");
+        let dlg = dispatched.delegation.expect("delegation");
+        let mandate = WorkerMandate {
+            goal: "Scoped change".to_string(),
+            allowed_paths: vec!["allowed/**".to_string()],
+            forbidden_paths: vec!["forbidden/**".to_string()],
+            ..Default::default()
+        };
+
+        capture_delegation_write_scope_baseline(
+            &ctx,
+            &coord,
+            &dlg,
+            Some(repo_dir.to_str().unwrap()),
+            &mandate,
+        );
+        assert!(ctx.delegation_baselines.contains_key(&dlg.delegation_id));
+
+        // 1. Modify only allowed/keep.txt (dirty.txt untouched since baseline) -> PASS.
+        fs::write(repo_dir.join("allowed/keep.txt"), "allowed update\n").unwrap();
+        let _ = coord.transition_delegation(&dlg.delegation_id, DelegationStatus::Running, None);
+        assert!(settle_delegation(
+            &ctx,
+            &rt,
+            &coord,
+            &dlg,
+            DelegationStatus::Completed,
+            "done"
+        ));
+        let ok_mission = store
+            .super_agent_store()
+            .get_mission(&dispatched.mission.id)
+            .unwrap()
+            .unwrap();
+        let ok_audit = ok_mission.scope_audit.expect("scope audit persisted");
+        assert!(ok_audit.passed, "expected pass, got {ok_audit:?}");
+        assert!(!ok_audit.changed_paths.contains(&"dirty.txt".to_string()));
+        assert!(!ctx.delegation_baselines.contains_key(&dlg.delegation_id));
+
+        // 2. Touch forbidden/secret.txt -> HARD BLOCK (Failed + alert + scope_audit persisted).
+        let bad = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Bad scoped change".to_string(),
+                summary: Some("Should be blocked".to_string()),
+                workspace_path: Some(repo_dir.to_string_lossy().into_owned()),
+                allowed_paths: vec!["allowed/**".to_string()],
+                forbidden_paths: vec!["forbidden/**".to_string()],
+                ..Default::default()
+            })
+            .expect("dispatch bad mission");
+        let bad_dlg = bad.delegation.expect("bad delegation");
+        capture_delegation_write_scope_baseline(
+            &ctx,
+            &coord,
+            &bad_dlg,
+            Some(repo_dir.to_str().unwrap()),
+            &mandate,
+        );
+        fs::write(repo_dir.join("forbidden/secret.txt"), "tampered\n").unwrap();
+        let _ = coord.transition_delegation(&bad_dlg.delegation_id, DelegationStatus::Running, None);
+        assert!(settle_delegation(
+            &ctx,
+            &rt,
+            &coord,
+            &bad_dlg,
+            DelegationStatus::Completed,
+            "claimed done"
+        ));
+        let bad_after = store
+            .super_agent_store()
+            .get_delegation(&bad_dlg.delegation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_after.status, DelegationStatus::Failed);
+        assert!(bad_after
+            .last_report
+            .as_deref()
+            .unwrap_or_default()
+            .contains("forbidden/secret.txt"));
+        let bad_mission = store
+            .super_agent_store()
+            .get_mission(&bad.mission.id)
+            .unwrap()
+            .unwrap();
+        let bad_audit = bad_mission.scope_audit.expect("bad scope audit persisted");
+        assert!(!bad_audit.passed);
+        assert!(!ctx.delegation_baselines.contains_key(&bad_dlg.delegation_id));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave1_review_verdict_request_changes_auto_bounces_upstream() {
+        let dir = wave1_temp_dir("wave1-auto-bounce");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let launched = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
+        let launched_cb = Arc::clone(&launched);
+        let coord = store
+            .coordinator()
+            .with_delegation_launch_hook(Arc::new(move |dlg, _ws, mandate| {
+                launched_cb
+                    .lock()
+                    .unwrap()
+                    .push((dlg.mission_id, mandate.summary));
+            }));
+
+        let upstream = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Build feature".to_string(),
+                summary: Some("Initial spec".to_string()),
+                ..Default::default()
+            })
+            .expect("upstream");
+        let review = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "reviewer".to_string(),
+                title: "Independent review".to_string(),
+                depends_on_mission_ids: vec![upstream.mission.id.clone()],
+                review_of_mission_id: Some(upstream.mission.id.clone()),
+                on_reject_mission_id: Some(upstream.mission.id.clone()),
+                send_back_limit: Some(2),
+                max_rounds: Some(4),
+                ..Default::default()
+            })
+            .expect("review");
+
+        let up_dlg = upstream.delegation.unwrap();
+        coord
+            .store()
+            .bind_delegation(
+                &up_dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "coder",
+                    project_workspace_id: None,
+                    session_id: "sess-up",
+                    turn_id: "turn-up",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .expect("bind upstream");
+        assert!(coord
+            .transition_delegation(&up_dlg.delegation_id, DelegationStatus::Running, None)
+            .expect("up running"));
+        assert!(coord
+            .transition_delegation(
+                &up_dlg.delegation_id,
+                DelegationStatus::Completed,
+                Some("implemented"),
+            )
+            .expect("up completed"));
+
+        let rev_dlg = review.delegation.unwrap();
+        coord
+            .store()
+            .bind_delegation(
+                &rev_dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "reviewer",
+                    project_workspace_id: None,
+                    session_id: "sess-rev",
+                    turn_id: "turn-rev",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .expect("bind review");
+        assert!(coord
+            .transition_delegation(&rev_dlg.delegation_id, DelegationStatus::Running, None)
+            .expect("rev running"));
+        launched.lock().unwrap().clear();
+
+        assert!(coord
+            .transition_delegation(
+                &rev_dlg.delegation_id,
+                DelegationStatus::Completed,
+                Some("Found edge case.\nVERDICT: REQUEST CHANGES\nFix null handling."),
+            )
+            .expect("rev completed"));
+
+        let bounced_launches = launched.lock().unwrap().clone();
+        assert!(
+            bounced_launches.iter().any(|(mid, summary)| {
+                mid == &upstream.mission.id && summary.contains("Review Sent Back")
+            }),
+            "expected upstream mission re-launch with bounce feedback, got {bounced_launches:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave1_mission_check_runner_sync_passes_and_trips_circuit_breaker() {
+        let dir = wave1_temp_dir("wave1-check-runner-sync");
+        let other = wave1_temp_dir("wave1-check-runner-escape");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        // P0-02: Attach a live runtime & permission broker so the test explicitly
+        // verifies broker-authorized execution (no implicit `true` default).
+        let test_roots = FlintStorageRoots::from_test_root(dir.clone());
+        let test_cfg = Arc::new(crate::config::ConfigStore::new(
+            dir.join("config").join("app.json"),
+        ));
+        let test_ws = Arc::new(crate::workspace::WorkspaceStore::with_roots(
+            test_roots.clone(),
+        ));
+        let _ = test_ws.open_path(&dir.to_string_lossy()).await.unwrap();
+        let test_sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            test_roots.clone(),
+            Some(Arc::clone(&test_ws)),
+        ));
+        let test_acp = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(test_roots));
+        let test_kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            dir.join("kernel-sessions"),
+            test_cfg,
+            Arc::clone(&test_ws),
+            Arc::clone(&test_sessions),
+        ));
+        test_kernel.permission_broker().set_session_mode(
+            "sess-sync-vg",
+            Some(crate::kernel::DaemonPermissionMode::FullAccess),
+        );
+        store.attach_runtime(
+            test_kernel,
+            test_ws,
+            test_sessions,
+            test_acp,
+            DaemonEventBus::new(16),
+        );
+        let runner = DaemonMissionCheckRunner {
+            ctx: store.runtime_ctx(),
+        };
+        let coord = store.coordinator();
+
+        let dispatched = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Verify check".to_string(),
+                workspace_path: Some(dir.to_string_lossy().into_owned()),
+                verify_spec: Some(flint_super_agent::MissionVerifySpec {
+                    check_commands: vec!["exit 0".to_string(), "exit 7".to_string()],
+                    max_repair_rounds: 1,
+                    run_via_bg_job: false,
+                }),
+                ..Default::default()
+            })
+            .expect("dispatch");
+        let dlg = dispatched.delegation.unwrap();
+        store
+            .super_agent_store()
+            .bind_delegation(
+                &dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: "sess-sync-vg",
+                    turn_id: "t-sync-vg",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        assert!(store
+            .super_agent_store()
+            .prepare_verify_attempt(&dispatched.mission.id, &dlg.delegation_id, "att_sync_1", "waiting")
+            .unwrap());
+        let mut live_mission = store
+            .super_agent_store()
+            .get_mission(&dispatched.mission.id)
+            .unwrap()
+            .unwrap();
+
+        let ok = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect("run sync pass");
+        match ok {
+            MissionCheckLaunchOutcome::Completed(ev) => {
+                assert!(ev.passed);
+                assert_eq!(ev.exit_code, Some(0));
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+
+        let fail = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 7", 1, false)
+            .expect("run sync fail");
+        match fail {
+            MissionCheckLaunchOutcome::Completed(ev) => {
+                assert!(!ev.passed);
+                assert_eq!(ev.exit_code, Some(7));
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+
+        // P0-02: Non-allowlisted command, stale attempt, and escaped cwd MUST be rejected.
+        assert!(runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 99", 1, false)
+            .is_err());
+        assert!(runner
+            .run_check_with_context(
+                &live_mission,
+                &dlg.delegation_id,
+                "exit 0",
+                1,
+                false,
+                Some("att_stale"),
+                0,
+                None,
+            )
+            .is_err());
+        live_mission.workspace_path = Some(other.to_string_lossy().into_owned());
+        assert!(runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[tokio::test]
+    async fn r3_n01_wake_settlement_fails_closed_without_turn_succeeded() {
+        let dir = wave1_temp_dir("r3-n01-wake");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let ctx = store.runtime_ctx();
+        let coord = store.coordinator();
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Wake proof test".to_string(),
+                ..Default::default()
+            })
+            .expect("dispatch");
+        let dlg = d.delegation.unwrap();
+        store
+            .super_agent_store()
+            .bind_delegation(
+                &dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: "wake-fail-closed",
+                    turn_id: "turn-1",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        assert!(store
+            .super_agent_store()
+            .defer_delegation_to_waiting_with_binding(
+                &dlg.delegation_id,
+                "waiting",
+                Some("wake"),
+                Some(&["job_w1".to_string()]),
+                None,
+            )
+            .unwrap());
+
+        // Timeout/undelivered observation MUST NOT settle as Completed.
+        settle_deferred_delegations_for_session(
+            &ctx,
+            "wake-fail-closed",
+            Some(&crate::mcp_orchestration::WakeTurnObservation {
+                timed_out: true,
+                wake_dispatched: true,
+                turn_succeeded: false,
+                ..Default::default()
+            }),
+        );
+        let after = store
+            .super_agent_store()
+            .get_delegation(&dlg.delegation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.status, DelegationStatus::Failed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r3_p1_05_recapture_baseline_clears_stale_snapshot_on_failure() {
+        let dir = wave1_temp_dir("r3-p1-05-baseline");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let ctx = store.runtime_ctx();
+        let coord = store.coordinator();
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Stale baseline clear".to_string(),
+                ..Default::default()
+            })
+            .expect("dispatch");
+        let dlg = d.delegation.unwrap();
+        let fake_snap = GitTreeSnapshot {
+            head: Some("deadbeef".to_string()),
+            dirty_paths: Default::default(),
+        };
+        store
+            .super_agent_store()
+            .set_mission_baseline_snapshot(&d.mission.id, &fake_snap)
+            .unwrap();
+        ctx.delegation_baselines
+            .insert(dlg.delegation_id.clone(), fake_snap);
+
+        // Recapture on a non-git dir MUST clear both memory cache and SQLite baseline.
+        let mandate = WorkerMandate {
+            goal: "restricted".to_string(),
+            readonly: true,
+            ..Default::default()
+        };
+        capture_delegation_write_scope_baseline(
+            &ctx,
+            &coord,
+            &dlg,
+            Some(dir.to_str().unwrap()),
+            &mandate,
+        );
+        assert!(!ctx.delegation_baselines.contains_key(&dlg.delegation_id));
+        assert!(store
+            .super_agent_store()
+            .get_mission(&d.mission.id)
+            .unwrap()
+            .unwrap()
+            .baseline_snapshot
+            .is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r3_n05_merge_worktree_rejects_dirty_worker_checkout() {
+        let dir = wave1_temp_dir("r3-n05-dirty-wt");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let st = flint_host_paths::create_command("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .expect("git");
+            assert!(st.success(), "git {args:?} failed in {}", cwd.display());
+        };
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.email", "test@flint.local"]);
+        run_git(&repo, &["config", "user.name", "Flint Test"]);
+        fs::write(repo.join("README.md"), "base\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "init"]);
+
+        let wt_mgr = DaemonWorktreeManager::new(Some(dir.clone()));
+        let handle = wt_mgr
+            .create_isolated_worktree(&repo.to_string_lossy(), "wrk_n05", None, Some("n05"))
+            .await
+            .expect("create worktree");
+        let wt_path = Path::new(&handle.worktree_path);
+        fs::write(wt_path.join("committed.txt"), "ok\n").unwrap();
+        run_git(wt_path, &["add", "committed.txt"]);
+        run_git(wt_path, &["commit", "-m", "worker commit"]);
+
+        let executor = DaemonGitMergeExecutor {
+            base_dir: Some(dir.clone()),
+        };
+        let req = MergeRequest {
+            approval_id: "apr_n05".to_string(),
+            mission_id: "msn_n05".to_string(),
+            worker_id: "wrk_n05".to_string(),
+            lead_assistant_id: "coder".to_string(),
+            item_id: None,
+            worktree_id: Some(handle.worktree_id.clone()),
+            worktree_path: Some(handle.worktree_path.clone()),
+            branch: Some(handle.branch.clone()),
+            claim_key: None,
+            project_workspace_path: Some(repo.to_string_lossy().into_owned()),
+            review: None,
+        };
+        let review = executor.capture_review(&req).await.expect("capture review");
+        // Introduce an uncommitted edit AFTER review capture.
+        fs::write(wt_path.join("uncommitted.txt"), "do not lose me\n").unwrap();
+        let req_with_review = MergeRequest {
+            review: Some(review),
+            ..req
+        };
+        match executor.execute_merge(&req_with_review).await {
+            MergeOutcome::NeedsReview { message } => {
+                assert!(message.contains("uncommitted"), "unexpected message: {message}");
+            }
+            other => panic!("expected NeedsReview for dirty worktree, got {other:?}"),
+        }
+        let _ = wt_mgr
+            .cleanup_worktree_with_id(
+                &handle.repo_root,
+                &handle.worktree_path,
+                Some(&handle.branch),
+                Some(&handle.worktree_id),
+            )
+            .await;
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r4_n01_wake_settlement_rejects_mismatched_expected_turn_id() {
+        let dir = wave1_temp_dir("r4-n01-turn-mismatch");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let ctx = store.runtime_ctx();
+        let coord = store.coordinator();
+        let d = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Wake turn mismatch test".to_string(),
+                ..Default::default()
+            })
+            .expect("dispatch");
+        let dlg = d.delegation.unwrap();
+        store
+            .super_agent_store()
+            .bind_delegation(
+                &dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: "wake-turn-mismatch",
+                    turn_id: "turn-1",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        assert!(store
+            .super_agent_store()
+            .defer_delegation_to_waiting_with_binding(
+                &dlg.delegation_id,
+                "waiting",
+                Some("wake"),
+                Some(&["job_b".to_string()]),
+                None,
+            )
+            .unwrap());
+
+        let mismatched = crate::mcp_orchestration::WakeTurnObservation {
+            wake_dispatched: true,
+            turn_succeeded: true,
+            expected_turn_id: Some("turn_B".to_string()),
+            turn_id: Some("turn_A".to_string()),
+            job_id: Some("job_b".to_string()),
+            final_report: Some("wrong turn report".to_string()),
+            ..Default::default()
+        };
+        settle_deferred_delegations_for_session(&ctx, "wake-turn-mismatch", Some(&mismatched));
+        let after = store
+            .super_agent_store()
+            .get_delegation(&dlg.delegation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after.status,
+            DelegationStatus::Failed,
+            "N01: mismatched turn_id must fail closed instead of releasing Completed"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r5_p0_02_verify_auth_strict_fail_closed_for_ask_deny_missing_and_allow() {
+        let dir = wave1_temp_dir("r5-p0-02-auth");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let coord = store.coordinator();
+        let dispatched = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Strict ExecShell auth".to_string(),
+                workspace_path: Some(dir.to_string_lossy().into_owned()),
+                verify_spec: Some(flint_super_agent::MissionVerifySpec {
+                    check_commands: vec!["exit 0".to_string(), "git status".to_string()],
+                    max_repair_rounds: 1,
+                    run_via_bg_job: false,
+                }),
+                ..Default::default()
+            })
+            .expect("dispatch");
+        let dlg = dispatched.delegation.unwrap();
+        let sid = "sess-r5-p0-02";
+        store
+            .super_agent_store()
+            .bind_delegation(
+                &dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: sid,
+                    turn_id: "t-r5-p0-02",
+                    engine: "standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        assert!(store
+            .super_agent_store()
+            .prepare_verify_attempt(&dispatched.mission.id, &dlg.delegation_id, "att_r5_auth", "waiting")
+            .unwrap());
+        let live_mission = store
+            .super_agent_store()
+            .get_mission(&dispatched.mission.id)
+            .unwrap()
+            .unwrap();
+        let runner = DaemonMissionCheckRunner {
+            ctx: store.runtime_ctx(),
+        };
+
+        // 1. No runtime attached -> MUST fail closed (never default to true).
+        let err_no_rt = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect_err("missing runtime must deny verify execution");
+        assert!(
+            err_no_rt.to_string().contains("missing runtime or session permission policy"),
+            "unexpected error: {err_no_rt}"
+        );
+
+        // Attach runtime with live permission broker.
+        let roots = FlintStorageRoots::from_test_root(dir.clone());
+        let cfg = Arc::new(crate::config::ConfigStore::new(dir.join("config").join("app.json")));
+        let ws = Arc::new(crate::workspace::WorkspaceStore::with_roots(roots.clone()));
+        let _ = ws.open_path(&dir.to_string_lossy()).await.unwrap();
+        let sessions = Arc::new(crate::sessions::SessionStore::with_roots(
+            roots.clone(),
+            Some(Arc::clone(&ws)),
+        ));
+        let acp = Arc::new(crate::acp_bridge::DaemonAcpBridge::with_roots(roots));
+        let kernel = Arc::new(crate::kernel::DaemonKernelManager::new(
+            dir.join("kernel-sessions"),
+            cfg,
+            Arc::clone(&ws),
+            Arc::clone(&sessions),
+        ));
+        let kernel_ref = Arc::clone(&kernel);
+        let broker = kernel_ref.permission_broker();
+        store.attach_runtime(kernel, ws, sessions, acp, DaemonEventBus::new(16));
+        let runner = DaemonMissionCheckRunner {
+            ctx: store.runtime_ctx(),
+        };
+
+        // 2. Missing session mode / no grant -> Ask -> MUST fail closed.
+        let err_missing_mode = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect_err("missing session policy must deny verify execution");
+        assert!(
+            err_missing_mode.to_string().contains("Ask"),
+            "unexpected error: {err_missing_mode}"
+        );
+
+        // 3. Explicit Ask mode without grant -> MUST fail closed.
+        broker.set_session_mode(sid, Some(crate::kernel::DaemonPermissionMode::Ask));
+        let err_ask = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect_err("Ask mode without grant must deny verify execution");
+        assert!(err_ask.to_string().contains("Ask"), "unexpected error: {err_ask}");
+
+        // 4. Explicit Ask mode WITH matching Allow grant -> MUST succeed.
+        let allow_grant = broker.grant_permission(sid, "ExecShell", Some("exit 0".to_string()), true);
+        let ok_grant = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect("explicit Allow grant must permit verify execution");
+        assert!(matches!(ok_grant, MissionCheckLaunchOutcome::Completed(ev) if ev.passed));
+        // Unapproved sibling command in Ask mode MUST still be rejected.
+        assert!(runner
+            .run_check(&live_mission, &dlg.delegation_id, "git status", 1, false)
+            .is_err());
+
+        // 5. Explicit Deny grant overrides even FullAccess!
+        broker.revoke_permission(sid, Some(&allow_grant.id), None, None);
+        broker.set_session_mode(sid, Some(crate::kernel::DaemonPermissionMode::FullAccess));
+        broker.grant_permission(sid, "ExecShell", Some("exit 0".to_string()), false);
+        let err_deny = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect_err("explicit Deny grant must override FullAccess");
+        assert!(
+            err_deny.to_string().contains("Deny"),
+            "unexpected error: {err_deny}"
+        );
+
+        // 6. ReadOnly mode blocks non-read-only command with Deny.
+        broker.revoke_permission(sid, None, None, None);
+        broker.set_session_mode(sid, Some(crate::kernel::DaemonPermissionMode::ReadOnly));
+        let err_ro = runner
+            .run_check(&live_mission, &dlg.delegation_id, "exit 0", 1, false)
+            .expect_err("ReadOnly mode must deny mutating/unknown command");
+        assert!(
+            err_ro.to_string().contains("Deny"),
+            "unexpected error: {err_ro}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r5_n21_reused_session_stale_cleanup_preserves_new_attempt_tracking() {
+        let dir = wave1_temp_dir("r5-n21-reused");
+        let store = Arc::new(FlintNativeStore::new(dir.clone()));
+        let ctx = store.runtime_ctx();
+        let coord = store.coordinator();
+
+        let shared_sid = "sess-reused-r5-n21".to_string();
+        let a = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Target A reused session".to_string(),
+                target_session_id: Some(shared_sid.clone()),
+                session_policy: Some(SessionReusePolicy::Reuse),
+                ..Default::default()
+            })
+            .expect("dispatch A");
+        let a_dlg = a.delegation.unwrap();
+        store
+            .super_agent_store()
+            .bind_delegation(
+                &a_dlg.delegation_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: &shared_sid,
+                    turn_id: "turn-old",
+                    engine: "standard",
+                    reused_session: true,
+                },
+            )
+            .unwrap();
+        assert!(store
+            .super_agent_store()
+            .prepare_verify_attempt(&a.mission.id, &a_dlg.delegation_id, "att_old", "waiting")
+            .unwrap());
+        coord
+            .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("done"))
+            .unwrap();
+
+        let r = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "reviewer".to_string(),
+                title: "Review R".to_string(),
+                depends_on_mission_ids: vec![a.mission.id.clone()],
+                review_of_mission_id: Some(a.mission.id.clone()),
+                on_reject_mission_id: Some(a.mission.id.clone()),
+                ..Default::default()
+            })
+            .expect("dispatch R");
+
+        // Send-back captures old attempt cleanup target (`att_old`) and rotates A to a new attempt.
+        let (_res, cleanup) = coord
+            .send_back_mission_with_cleanup(SendBackMissionRequest {
+                mission_id: r.mission.id.clone(),
+                reason: "rework".into(),
+            })
+            .unwrap();
+        let a_new_attempt = store
+            .super_agent_store()
+            .get_mission(&a.mission.id)
+            .unwrap()
+            .unwrap()
+            .verify_attempt_id;
+        assert_ne!(a_new_attempt.as_deref(), Some("att_old"));
+
+        // Simulate concurrent schedule() claiming A (status=Starting, turn_id=None) and
+        // pre-registering the SAME reused session `shared_sid` under the NEW attempt.
+        let claimed = coord.claim_runnable_delegations().unwrap();
+        assert!(claimed.iter().any(|(d, _, _)| d.delegation_id == a_dlg.delegation_id));
+        ctx.tracked_delegation_attempts.insert(
+            a_dlg.delegation_id.clone(),
+            (shared_sid.clone(), a_new_attempt.clone()),
+        );
+        ctx.tracked_delegation_sessions
+            .insert(a_dlg.delegation_id.clone(), shared_sid.clone());
+        ctx.delegation_mandates
+            .insert(a_dlg.delegation_id.clone(), (None, WorkerMandate::default()));
+
+        // Now the stale cleanup from `att_old` runs; it MUST leave the new attempt intact!
+        cleanup_attempt_targets_from_ctx(&ctx, &cleanup, "stale send-back cleanup").await;
+
+        assert_eq!(
+            ctx.tracked_delegation_sessions
+                .get(&a_dlg.delegation_id)
+                .map(|e| e.value().clone())
+                .as_deref(),
+            Some(shared_sid.as_str()),
+            "N21: stale cleanup must NOT delete the new attempt's reused-session registration"
+        );
+        assert_eq!(
+            ctx.tracked_delegation_attempts
+                .get(&a_dlg.delegation_id)
+                .map(|e| e.value().clone()),
+            Some((shared_sid, a_new_attempt)),
+            "N21: stale cleanup must NOT delete the new attempt's generation entry"
+        );
+        assert!(
+            ctx.delegation_mandates.contains_key(&a_dlg.delegation_id),
+            "N21: stale cleanup must NOT wipe the new attempt's mandate cache"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

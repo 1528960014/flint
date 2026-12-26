@@ -45,6 +45,7 @@ pub type DispatchRequestNormalizer =
     Arc<dyn Fn(DispatchMissionRequest) -> Result<DispatchMissionRequest, String> + Send + Sync>;
 pub type StateChangedHook = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
 pub type WorkerStopHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+pub type VerifyJobStopHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 enum SuperAgentCoordinatorSource {
     Static(SuperAgentCoordinator),
@@ -55,6 +56,7 @@ pub struct SuperAgentMcpBackend {
     source: SuperAgentCoordinatorSource,
     on_workers_launched: Option<WorkerLaunchHook>,
     on_workers_stopped: Option<WorkerStopHook>,
+    on_verify_jobs_stopped: Option<VerifyJobStopHook>,
     resolve_assistant_workspace: Option<AssistantWorkspaceResolver>,
     list_assistant_sessions: Option<AssistantSessionLister>,
     archive_assistant_sessions: Option<AssistantSessionArchiver>,
@@ -68,6 +70,7 @@ impl SuperAgentMcpBackend {
             source: SuperAgentCoordinatorSource::Static(coordinator),
             on_workers_launched: None,
             on_workers_stopped: None,
+            on_verify_jobs_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
             archive_assistant_sessions: None,
@@ -81,6 +84,7 @@ impl SuperAgentMcpBackend {
             source: SuperAgentCoordinatorSource::Host(coordinator),
             on_workers_launched: None,
             on_workers_stopped: None,
+            on_verify_jobs_stopped: None,
             resolve_assistant_workspace: None,
             list_assistant_sessions: None,
             archive_assistant_sessions: None,
@@ -96,6 +100,11 @@ impl SuperAgentMcpBackend {
 
     pub fn with_worker_stop_hook(mut self, hook: WorkerStopHook) -> Self {
         self.on_workers_stopped = Some(hook);
+        self
+    }
+
+    pub fn with_verify_job_stop_hook(mut self, hook: VerifyJobStopHook) -> Self {
+        self.on_verify_jobs_stopped = Some(hook);
         self
     }
 
@@ -133,6 +142,15 @@ impl SuperAgentMcpBackend {
     fn emit_state(&self, event: &'static str, payload: Value) {
         if let Some(hook) = &self.on_state_changed {
             hook(event, payload);
+        }
+    }
+
+    fn stop_verify_jobs(&self, job_ids: Vec<String>) {
+        if job_ids.is_empty() {
+            return;
+        }
+        if let Some(hook) = &self.on_verify_jobs_stopped {
+            hook(job_ids);
         }
     }
 
@@ -535,6 +553,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
         let mut cancelled_mission_ids = Vec::new();
         let mut cascaded_downstream_mission_ids = Vec::new();
         let mut cancelled_worker_ids = Vec::new();
+        let mut cancelled_verify_job_ids = Vec::new();
         let mut skipped_missions: Vec<Value> = Vec::new();
 
         if let Some(id) = mission_id {
@@ -559,6 +578,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
             cancelled_mission_ids = detail.cancelled_mission_ids;
             cascaded_downstream_mission_ids = detail.cascaded_downstream_mission_ids;
             cancelled_worker_ids = detail.cancelled_worker_ids;
+            cancelled_verify_job_ids = detail.cancelled_verify_job_ids;
         } else {
             let interrupted_ids: Vec<String> = coord
                 .store()
@@ -598,6 +618,11 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
                                 cancelled_worker_ids.push(wid);
                             }
                         }
+                        for jid in detail.cancelled_verify_job_ids {
+                            if !cancelled_verify_job_ids.contains(&jid) {
+                                cancelled_verify_job_ids.push(jid);
+                            }
+                        }
                     }
                     Err(error) => {
                         skipped_missions.push(json!({
@@ -609,6 +634,9 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
             }
         }
 
+        // P1-10: Stop exact verify-gate job IDs (including wake_on_complete=false)
+        // returned atomically by the cancel transaction before clearing DB ownership.
+        self.stop_verify_jobs(cancelled_verify_job_ids.clone());
         self.stop_workers(cancelled_worker_ids.clone());
 
         let remaining_active = coord
@@ -625,6 +653,7 @@ impl SuperAgentBackend for SuperAgentMcpBackend {
             "cancelledMissionIds": cancelled_mission_ids,
             "cascadedDownstreamMissionIds": cascaded_downstream_mission_ids,
             "cancelledWorkerIds": cancelled_worker_ids,
+            "cancelledVerifyJobIds": cancelled_verify_job_ids,
             "remainingActiveMissions": remaining_active.len(),
             "remainingInterruptedMissions": remaining_interrupted,
         });

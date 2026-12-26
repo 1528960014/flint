@@ -41,9 +41,12 @@ use flint_memory2::mcp_tools::{
 };
 use flint_memory2::{MemoryRoots, VaultSecretStore};
 use flint_super_agent::{
-    AssistantSessionSummary, DelegationActiveJobView, DelegationBgJobPatrolInput, DelegationPhase,
-    DelegationRecord, DelegationStatus, ListAssistantSessionsRequest, ListAssistantSessionsResponse,
-    SuperAgentStore, DEFAULT_BG_JOB_STALLED_SILENT_SECS,
+    AgentTier, AssistantSessionSummary, ChiefDeliveryTarget, DelegationActiveJobView,
+    DelegationBgJobPatrolInput, DelegationPhase, DelegationRecord, DelegationStatus,
+    DispatchMissionRequest, FreezeWorkflowDraftRequest, ListAssistantSessionsRequest,
+    ListAssistantSessionsResponse, MissionVerifySpec, RedoMissionRequest, SendBackMissionRequest,
+    SuperAgentStore, UpsertWorkflowDraftRequest, DEFAULT_BG_JOB_STALLED_SILENT_SECS,
+    SUPER_AGENT_UPDATED_EVENT,
 };
 use openbitfun_core::flint_mcp_orchestration::{
     acp_injection::authenticate_loopback_caller, build_injection, generate_session_token,
@@ -627,6 +630,10 @@ pub(crate) struct WakeCommit {
     jobs: Arc<TokioMutex<LiveBackgroundJobs>>,
     job: DaemonBackgroundJobView,
     cancel: CancellationToken,
+    /// When true, atomically registers `(job_id -> inflight_wake_turns)` and the
+    /// retraction sender inside `commit` under the exact same `jobs` mutex (N01 + N20).
+    track_inflight: bool,
+    retract_tx: Option<watch::Sender<bool>>,
 }
 
 impl WakeCommit {
@@ -635,14 +642,34 @@ impl WakeCommit {
         WAKE_COMMIT.try_with(|cap| cap.clone()).ok().filter(|cap| cap.job.session_id == session)
     }
 
-    // No await between consuming the generation and the actual queue mutation.
-    // Do not hold the jobs lock through RPC dispatch, persistence or queue drain.
-    pub(crate) async fn commit(&self, enqueue: impl FnOnce()) -> bool {
+    // No await between consuming the generation, recording inflight ownership, and
+    // the actual queue mutation. Do not hold the jobs lock through RPC dispatch,
+    // persistence or queue drain (N01 + N20).
+    pub(crate) async fn commit(&self, enqueue: impl FnOnce() -> Option<String>) -> bool {
         let mut jobs = self.jobs.lock().await;
         if self.cancel.is_cancelled() || !jobs.claim_wakeup(&self.job) { return false; }
-        enqueue();
+        let prompt_id = enqueue();
+        if self.track_inflight {
+            jobs.inflight_wake_turns.insert(
+                self.job.id.clone(),
+                InflightWakeTurn {
+                    session_id: self.job.session_id.clone(),
+                    prompt_id,
+                },
+            );
+            if let Some(tx) = &self.retract_tx {
+                jobs.wake_retract_senders
+                    .insert(self.job.id.clone(), tx.clone());
+            }
+        }
         true
     }
+}
+
+#[derive(Debug, Clone)]
+struct InflightWakeTurn {
+    session_id: String,
+    prompt_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -650,6 +677,17 @@ struct LiveBackgroundJobs {
     closing: bool,
     by_id: HashMap<String, Arc<TokioMutex<LiveBackgroundJob>>>,
     latest_wakeup: HashMap<BgWakeKey, String>,
+    /// Tracks wake jobs whose wakeup prompt was atomically enqueued/dispatched and
+    /// whose terminal turn event (or explicit retraction) has not yet been observed (N01).
+    inflight_wake_turns: HashMap<String, InflightWakeTurn>,
+    /// Per-job retraction signal notified when `job_status(sessionId)` withdraws a
+    /// pending wake prompt so the observer exits immediately instead of timing out (N20).
+    wake_retract_senders: HashMap<String, watch::Sender<bool>>,
+    /// Jobs currently between pre-spawn reservation and `by_id` publication (P1-10).
+    starting_job_ids: HashMap<String, watch::Receiver<bool>>,
+    /// Tombstones for job IDs cancelled before `by_id` publication so a racing
+    /// `launch_verify_gate_bg_job` aborts or immediately kills its child (P1-10).
+    pre_cancelled_job_ids: HashSet<String>,
 }
 
 // Only a rerun of the same operation supersedes its predecessor. Distinct
@@ -730,23 +768,53 @@ async fn cancel_live_bg_job(
 /// turn's host events while it runs: round/tool/text events build a live
 /// [`WakeTurnObservation`] (flushed through `on_progress` at a throttled
 /// interval) and the terminal event captures the final round's real report
-/// text. Bounded by [`BG_JOB_WAKEUP_TURN_GRACE`] so deferred settlements can
-/// never wait forever; the partial observation is returned either way.
+/// text. When `expected_turn_id` is provided, events from any other turn in the
+/// same session are ignored so concurrent wake turns can never steal each
+/// other's terminal outcome (N01). Bounded by [`BG_JOB_WAKEUP_TURN_GRACE`] so
+/// deferred settlements can never wait forever.
 async fn observe_wake_turn_close(
     rx: &mut tokio::sync::broadcast::Receiver<crate::HostEventEnvelope>,
     session_id: &str,
+    expected_turn_id: Option<&str>,
     mut on_progress: impl FnMut(&WakeTurnObservation),
 ) -> WakeTurnObservation {
     let deadline = tokio::time::Instant::now() + BG_JOB_WAKEUP_TURN_GRACE;
-    let mut observation = WakeTurnObservation::default();
+    let normalized_expected = expected_turn_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut observation = WakeTurnObservation {
+        wake_dispatched: true,
+        expected_turn_id: normalized_expected.map(str::to_owned),
+        ..Default::default()
+    };
     let mut last_flush = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return observation,
+            _ = tokio::time::sleep_until(deadline) => {
+                observation.timed_out = true;
+                return observation;
+            }
             recv = rx.recv() => match recv {
                 Ok(env) => {
                     if env.payload.get("sessionId").and_then(Value::as_str) != Some(session_id) {
                         continue;
+                    }
+                    let event_turn_id = env
+                        .payload
+                        .get("turnId")
+                        .or_else(|| env.payload.get("turn_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    // N01: Strictly match the owning wake turnId when known so an earlier
+                    // turn's completion in the same session cannot prematurely settle a
+                    // queued/concurrent wake job.
+                    if let Some(expected) = normalized_expected {
+                        if event_turn_id != Some(expected) {
+                            continue;
+                        }
+                        observation.turn_id = Some(expected.to_owned());
+                    } else if let Some(tid) = event_turn_id {
+                        observation.turn_id.get_or_insert_with(|| tid.to_owned());
                     }
                     match env.event.as_str() {
                         "agentic://model-round-started" => {
@@ -780,6 +848,7 @@ async fn observe_wake_turn_close(
                             });
                         }
                         "agentic://dialog-turn-completed" => {
+                            observation.turn_succeeded = true;
                             observation.final_report = env.payload["finalText"]
                                 .as_str()
                                 .map(str::trim)
@@ -812,7 +881,10 @@ async fn observe_wake_turn_close(
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return observation,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    observation.timed_out = true;
+                    return observation;
+                }
             },
         }
     }
@@ -826,6 +898,38 @@ async fn observe_wake_turn_close(
 pub type WakeSettlementHook = Arc<dyn Fn(&str, Option<WakeTurnObservation>) + Send + Sync>;
 
 static LIVE_BG_JOB_ADAPTER: StdMutex<Option<DaemonMcpRuntimeAdapter>> = StdMutex::new(None);
+
+/// Callback invoked when a verification-gate background job finishes:
+/// `(job_id, exit_code, output_tail, cancelled)`.
+pub(crate) type VerifyGateJobCallback =
+    Arc<dyn Fn(String, Option<i32>, String, bool) + Send + Sync>;
+
+thread_local! {
+    static CURRENT_DELIVERY_SOURCE: std::cell::RefCell<Option<ChiefDeliveryTarget>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn with_tracked_delivery_source<R>(
+    source: Option<ChiefDeliveryTarget>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Reset(Option<ChiefDeliveryTarget>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            CURRENT_DELIVERY_SOURCE.with(|cell| {
+                *cell.borrow_mut() = prev;
+            });
+        }
+    }
+    let prev = CURRENT_DELIVERY_SOURCE.with(|cell| cell.replace(source.clone()));
+    let _reset = Reset(prev);
+    with_delivery_source(source, f)
+}
+
+fn current_delivery_source() -> Option<ChiefDeliveryTarget> {
+    CURRENT_DELIVERY_SOURCE.with(|cell| cell.borrow().clone())
+}
 
 /// Process-wide adapter for the Super-Agent runtime's session wake-job probe.
 /// Registered by the first `job_start` (the only way background jobs come to
@@ -866,8 +970,20 @@ pub struct WakeTurnObservation {
     pub last_tool_name: Option<String>,
     /// `finalText` of a completed turn, or the failure text of a failed one.
     pub final_report: Option<String>,
+    /// Explicit terminal success flag set only on `dialog-turn-completed` (N01).
+    pub turn_succeeded: bool,
     pub turn_failed: bool,
     pub turn_cancelled: bool,
+    /// True when the event stream timed out or closed before a terminal event (N01).
+    pub timed_out: bool,
+    /// True only when the wakeup turn was successfully dispatched to the session (N01).
+    pub wake_dispatched: bool,
+    pub job_id: Option<String>,
+    pub turn_id: Option<String>,
+    /// The exact queue/turn ID expected for this wake delivery (N01).
+    pub expected_turn_id: Option<String>,
+    /// Job IDs coalesced into the same wakeup prompt (N01).
+    pub merged_job_ids: Vec<String>,
 }
 
 pub type WakeResumeHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
@@ -1324,7 +1440,106 @@ impl DaemonMcpRuntimeAdapter {
                 ids.push(id.clone());
             }
         }
+        // N01: A job whose wakeup prompt is already queued or running inside the
+        // session (awaiting its matching turnId terminal event) must keep holding
+        // settlement open even after `latest_wakeup` was consumed on enqueue.
+        for (id, entry) in &jobs.inflight_wake_turns {
+            if entry.session_id == session_id && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
         ids
+    }
+
+    /// Best-effort cancellation of ANY active or reserved background job by ID
+    /// (including non-wake verification-gate jobs whose `wake_on_complete` is `false`).
+    /// If the job is still in the pre-spawn / spawn window, records a cancellation
+    /// tombstone so the spawning task aborts or kills the child immediately (P1-10).
+    pub async fn cancel_bg_job_by_id(&self, job_id: &str) -> bool {
+        let trimmed = job_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        enum Lookup {
+            Live(Arc<TokioMutex<LiveBackgroundJob>>),
+            Starting(watch::Receiver<bool>),
+            NotLive,
+        }
+        let first = {
+            let mut jobs = self.live_bg_jobs.lock().await;
+            if let Some(live) = jobs.by_id.get(trimmed).cloned() {
+                Lookup::Live(live)
+            } else if let Some(rx) = jobs.starting_job_ids.get(trimmed).cloned() {
+                jobs.pre_cancelled_job_ids.insert(trimmed.to_owned());
+                Lookup::Starting(rx)
+            } else {
+                Lookup::NotLive
+            }
+        };
+        match first {
+            Lookup::Live(live) => {
+                let active = live.lock().await.view.status.is_active();
+                if !active {
+                    return false;
+                }
+                return cancel_live_bg_job(live, false).await.is_ok();
+            }
+            Lookup::Starting(mut rx) => {
+                let _ = rx.wait_for(|done| *done).await;
+                return true;
+            }
+            Lookup::NotLive => {}
+        }
+
+        // Check if this job already finished and persisted a terminal metadata file.
+        let jobs_dir = self.flint_native.bg_jobs_dir().to_path_buf();
+        let meta_path = jobs_dir.join(format!("{}.json", sanitize_id_component(trimmed)));
+        let already_terminal = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DaemonBackgroundJobView>(&raw).ok())
+            .is_some_and(|view| !view.status.is_active());
+        if already_terminal {
+            return false;
+        }
+
+        // Re-check under the lock and either cancel the newly published job, wait on
+        // a newly started spawn, or plant a pre-spawn tombstone (P1-10).
+        let second = {
+            let mut jobs = self.live_bg_jobs.lock().await;
+            if let Some(live) = jobs.by_id.get(trimmed).cloned() {
+                Lookup::Live(live)
+            } else if let Some(rx) = jobs.starting_job_ids.get(trimmed).cloned() {
+                jobs.pre_cancelled_job_ids.insert(trimmed.to_owned());
+                Lookup::Starting(rx)
+            } else {
+                jobs.pre_cancelled_job_ids.insert(trimmed.to_owned());
+                Lookup::NotLive
+            }
+        };
+        match second {
+            Lookup::Live(live) => {
+                let active = live.lock().await.view.status.is_active();
+                if !active {
+                    return false;
+                }
+                cancel_live_bg_job(live, false).await.is_ok()
+            }
+            Lookup::Starting(mut rx) => {
+                let _ = rx.wait_for(|done| *done).await;
+                true
+            }
+            Lookup::NotLive => true,
+        }
+    }
+
+    /// Releases inflight tracking and wakes the observer for `job_id` after
+    /// `job_status(sessionId)` confirmed its pending wake prompt was retracted (N20).
+    async fn notify_wake_retracted(&self, job_id: &str) {
+        let mut jobs = self.live_bg_jobs.lock().await;
+        jobs.inflight_wake_turns.remove(job_id);
+        if let Some(tx) = jobs.wake_retract_senders.remove(job_id) {
+            let _ = tx.send(true);
+        }
     }
 
     /// Best-effort cancellation of the session's running wake jobs. Returns
@@ -3609,6 +3824,14 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     };
 
                     let mut wake_dispatched = false;
+                    let mut wake_expected_turn_id: Option<String> = None;
+                    let mut wake_merged_job_ids: Vec<String> = vec![final_view.id.clone()];
+                    let (wake_retract_tx, wake_retract_rx) = if wake_watch_rx.is_some() {
+                        let (tx, rx) = watch::channel(false);
+                        (Some(tx), Some(rx))
+                    } else {
+                        (None, None)
+                    };
                     if eligible && should_wake && !cancel_token.is_cancelled() {
                         let wakeup_prompt =
                             build_bg_wakeup_prompt(&final_view, &tail_for_wakeup, elapsed);
@@ -3630,32 +3853,85 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                             params["workspacePath"] = json!(final_view.workspace_path);
                         }
                         let capability = WakeCommit {
-                            jobs: adapter.live_bg_jobs.clone(), job: final_view.clone(), cancel: cancel_token.clone(),
+                            jobs: adapter.live_bg_jobs.clone(),
+                            job: final_view.clone(),
+                            cancel: cancel_token.clone(),
+                            track_inflight: wake_watch_rx.is_some(),
+                            retract_tx: wake_retract_tx.clone(),
                         };
-                        if let Err(error) = WAKE_COMMIT.scope(capability,
+                        match WAKE_COMMIT.scope(capability,
                             adapter.try_dispatch_command("flint_turn_enqueue_or_steer", params)
                         ).await
                         {
-                            log::warn!(
-                                "Daemon background job {} wakeup delivery failed for session {}: {}",
-                                final_view.id,
-                                final_view.session_id,
-                                error
-                            );
-                        } else {
-                            wake_dispatched = true;
-                            // The session is about to run the continuation
-                            // round: resume parked delegations right away so
-                            // their status/progress reflect the live turn
-                            // instead of freezing at the first turn.
-                            if let Some(resume) = wake_resume_hook() {
-                                let session = final_view.session_id.clone();
-                                let job = final_view.id.clone();
-                                handle.spawn(async move {
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        resume(&session, &job)
-                                    });
-                                });
+                            Err(error) => {
+                                // Clean up inflight entry if persistence/dispatch errored after commit (N01).
+                                let mut jobs = adapter.live_bg_jobs.lock().await;
+                                jobs.inflight_wake_turns.remove(&final_view.id);
+                                jobs.wake_retract_senders.remove(&final_view.id);
+                                log::warn!(
+                                    "Daemon background job {} wakeup delivery failed for session {}: {}",
+                                    final_view.id,
+                                    final_view.session_id,
+                                    error
+                                );
+                            }
+                            Ok(response_opt) => {
+                                let response = response_opt.unwrap_or(Value::Null);
+                                if response.is_null() {
+                                    let mut jobs = adapter.live_bg_jobs.lock().await;
+                                    jobs.inflight_wake_turns.remove(&final_view.id);
+                                    jobs.wake_retract_senders.remove(&final_view.id);
+                                    log::info!(
+                                        "Daemon background job {} wakeup commit was superseded/skipped for session {}",
+                                        final_view.id,
+                                        final_view.session_id
+                                    );
+                                } else {
+                                    wake_dispatched = true;
+                                    wake_expected_turn_id = response
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_owned);
+                                    if let Some(arr) = response.get("bgJobIds").and_then(Value::as_array) {
+                                        let ids: Vec<String> = arr
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .map(str::to_owned)
+                                            .collect();
+                                        if !ids.is_empty() {
+                                            wake_merged_job_ids = ids;
+                                        }
+                                    }
+                                    if wake_watch_rx.is_some() {
+                                        let mut jobs = adapter.live_bg_jobs.lock().await;
+                                        jobs.inflight_wake_turns
+                                            .entry(final_view.id.clone())
+                                            .or_insert_with(|| InflightWakeTurn {
+                                                session_id: final_view.session_id.clone(),
+                                                prompt_id: wake_expected_turn_id.clone(),
+                                            });
+                                        if let Some(tx) = &wake_retract_tx {
+                                            jobs.wake_retract_senders
+                                                .entry(final_view.id.clone())
+                                                .or_insert_with(|| tx.clone());
+                                        }
+                                    }
+                                    // The session is about to run the continuation
+                                    // round: resume parked delegations right away so
+                                    // their status/progress reflect the live turn
+                                    // instead of freezing at the first turn.
+                                    if let Some(resume) = wake_resume_hook() {
+                                        let session = final_view.session_id.clone();
+                                        let job = final_view.id.clone();
+                                        handle.spawn(async move {
+                                            let _ = tokio::task::spawn_blocking(move || {
+                                                resume(&session, &job)
+                                            });
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -3701,8 +3977,29 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                                 .try_dispatch_command("flint_turn_enqueue_or_steer", params)
                                 .await
                             {
-                                Ok(_) => {
+                                Ok(response_opt) => {
+                                    let response = response_opt.unwrap_or(Value::Null);
                                     cancel_notice_dispatched = true;
+                                    wake_expected_turn_id = response
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_owned);
+                                    if wake_watch_rx.is_some() {
+                                        let mut jobs = adapter.live_bg_jobs.lock().await;
+                                        jobs.inflight_wake_turns.insert(
+                                            final_view.id.clone(),
+                                            InflightWakeTurn {
+                                                session_id: final_view.session_id.clone(),
+                                                prompt_id: wake_expected_turn_id.clone(),
+                                            },
+                                        );
+                                        if let Some(tx) = &wake_retract_tx {
+                                            jobs.wake_retract_senders
+                                                .insert(final_view.id.clone(), tx.clone());
+                                        }
+                                    }
                                     // The notice turn must end in a rerun (a
                                     // new wake job clears the marker in
                                     // `job_start`) or an explicit failure; a
@@ -3751,18 +4048,22 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
 
                     if let Some(hook) = wake_hook {
                         let session = final_view.session_id.clone();
+                        let finished_job_id = final_view.id.clone();
+                        let adapter_for_inflight = adapter.clone();
                         handle.spawn(async move {
-                            let mut wake: Option<WakeTurnObservation> = None;
+                            let wake: Option<WakeTurnObservation>;
+                            let mut retracted = false;
                             if wake_dispatched || cancel_notice_dispatched {
                                 match wake_watch_rx.as_mut() {
-                                    Some(rx) => {
+                                    Some(rx) if wake_expected_turn_id.is_some() => {
                                         let progress_hook = wake_progress_hook();
                                         let progress_session = session.clone();
-                                        wake = Some(
-                                            observe_wake_turn_close(rx, &session, |observation| {
+                                        let observe_fut = observe_wake_turn_close(
+                                            rx,
+                                            &session,
+                                            wake_expected_turn_id.as_deref(),
+                                            |observation| {
                                                 if let Some(progress) = progress_hook.as_ref() {
-                                                    // Own the hook clone: spawn_blocking
-                                                    // requires 'static captures.
                                                     let hook = Arc::clone(progress);
                                                     let session = progress_session.clone();
                                                     let observation = observation.clone();
@@ -3770,21 +4071,78 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                                                         hook(&session, observation)
                                                     });
                                                 }
-                                            })
-                                            .await,
+                                            },
                                         );
+                                        let observed = if let Some(mut rrx) = wake_retract_rx {
+                                            tokio::select! {
+                                                obs = observe_fut => Some(obs),
+                                                _ = rrx.wait_for(|flag| *flag) => {
+                                                    retracted = true;
+                                                    None
+                                                }
+                                            }
+                                        } else {
+                                            Some(observe_fut.await)
+                                        };
+                                        if let Some(mut obs) = observed {
+                                            obs.job_id = Some(finished_job_id.clone());
+                                            obs.merged_job_ids = wake_merged_job_ids.clone();
+                                            obs.wake_dispatched = wake_dispatched;
+                                            wake = Some(obs);
+                                        } else {
+                                            wake = None;
+                                        }
                                     }
-                                    // No event bus: bounded grace so the wakeup
-                                    // turn can still close before settlement.
+                                    // N01: Fail closed if either event bus or turnId proof is missing.
+                                    Some(_) => {
+                                        wake = Some(WakeTurnObservation {
+                                            timed_out: true,
+                                            wake_dispatched,
+                                            job_id: Some(finished_job_id.clone()),
+                                            merged_job_ids: wake_merged_job_ids.clone(),
+                                            final_report: Some(format!(
+                                                "Wake job {finished_job_id} lacked an enqueue turnId binding in session {session}; downstream remains blocked"
+                                            )),
+                                            ..Default::default()
+                                        });
+                                    }
+                                    // No event bus: report timeout explicitly instead of silent success (N01).
                                     None => {
                                         tokio::time::sleep(BG_JOB_WAKEUP_TURN_GRACE).await;
+                                        wake = Some(WakeTurnObservation {
+                                            timed_out: true,
+                                            wake_dispatched,
+                                            job_id: Some(finished_job_id.clone()),
+                                            merged_job_ids: wake_merged_job_ids.clone(),
+                                            ..Default::default()
+                                        });
                                     }
                                 }
+                            } else {
+                                // Wakeup turn failed to deliver; never settle as Completed (N01).
+                                wake = Some(WakeTurnObservation {
+                                    wake_dispatched: false,
+                                    job_id: Some(finished_job_id.clone()),
+                                    merged_job_ids: wake_merged_job_ids.clone(),
+                                    final_report: Some(format!(
+                                        "Wake job {finished_job_id} finished but wakeup turn could not be delivered to session {session}"
+                                    )),
+                                    ..Default::default()
+                                });
                             }
-                            // Probe-gated: the hook re-defers when a new wake
-                            // job appeared, so speculative calls are safe. The
-                            // observation carries the final round's real report
-                            // (None when no wake turn ran or nothing streamed).
+                            // Release inflight tracking & retract sender BEFORE calling settlement_hook
+                            // so the probe sees whether any OTHER wake turn is still pending/running.
+                            {
+                                let mut jobs = adapter_for_inflight.live_bg_jobs.lock().await;
+                                jobs.inflight_wake_turns.remove(&finished_job_id);
+                                jobs.wake_retract_senders.remove(&finished_job_id);
+                            }
+                            if retracted {
+                                log::info!(
+                                    "Daemon background job {finished_job_id} wake observer exited after job_status retracted pending wake for session {session}"
+                                );
+                                return;
+                            }
                             let _ = tokio::task::spawn_blocking(move || hook(&session, wake));
                         });
                     }
@@ -3854,12 +4212,24 @@ impl BackgroundJobBackend for DaemonBackgroundJobBackend {
                     && detail.job.session_id == reader
                 {
                     adapter.revoke_terminal_wakeup(&detail.job).await;
-                    let _ = adapter
+                    if let Ok(Some(cancel_res)) = adapter
                         .try_dispatch_command(
                             "flint_turn_queue_cancel_bg_job",
                             json!({"sessionId": detail.job.session_id, "bgJobId": detail.job.id}),
                         )
-                        .await;
+                        .await
+                    {
+                        let retracted = cancel_res
+                            .get("retractedPrompts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        if retracted > 0 {
+                            // N20: Pending wake prompt was withdrawn because this session
+                            // already read the result; release its inflight observer immediately
+                            // without affecting sibling jobs in a coalesced prompt.
+                            adapter.notify_wake_retracted(&detail.job.id).await;
+                        }
+                    }
                 }
             }
             Ok(detail)
@@ -4321,6 +4691,7 @@ impl DaemonMcpOrchestrationServer {
         let adapter_for_sessions = self.adapter.clone();
         let adapter_for_archive = self.adapter.clone();
         let adapter_for_stop = self.adapter.clone();
+        let adapter_for_verify_stop = self.adapter.clone();
         let adapter_for_events = self.adapter.clone();
 
         let super_agent = Arc::new(
@@ -4464,6 +4835,16 @@ impl DaemonMcpOrchestrationServer {
                 })
                 .map_err(|err| err.message)?
             }))
+            .with_verify_job_stop_hook(Arc::new(move |verify_job_ids| {
+                // P1-10: Cancel exact verify-gate jobs (including wake_on_complete=false)
+                // and wait for exit confirmation before returning cancelled from MCP.
+                let adapter = adapter_for_verify_stop.clone();
+                let _ = block_on_daemon(async move {
+                    for job_id in verify_job_ids {
+                        let _ = adapter.cancel_bg_job_by_id(&job_id).await;
+                    }
+                });
+            }))
             .with_worker_stop_hook(Arc::new(move |worker_ids| {
                 let adapter = adapter_for_stop.clone();
                 if let Some(handle) = adapter.runtime_handle() {
@@ -4498,7 +4879,7 @@ impl DaemonMcpOrchestrationServer {
         });
         let weixin_backend = Arc::new(DaemonWeixinBackend {
             adapter: self.adapter.clone(),
-            workspace_root: bound_workspace_root,
+            workspace_root: bound_workspace_root.clone(),
         });
 
         let inner_provider: Arc<dyn ToolProvider> = Arc::new(
@@ -4510,8 +4891,13 @@ impl DaemonMcpOrchestrationServer {
                 .with_weixin(weixin_backend)
                 .with_default_workspace_root(workspace_key.clone()),
         );
+        let wave1_provider: Arc<dyn ToolProvider> = Arc::new(SuperAgentWave1OverlayProvider::new(
+            inner_provider,
+            self.adapter.clone(),
+            bound_workspace_root,
+        ));
         let provider: Arc<dyn ToolProvider> =
-            Arc::new(SparkToolsOverlayProvider::new(inner_provider));
+            Arc::new(SparkToolsOverlayProvider::new(wave1_provider));
         let server = Arc::new(
             McpServer::new(Arc::clone(&provider), generate_session_token())
                 .with_workspace_root(workspace_key),
@@ -4657,6 +5043,7 @@ impl DaemonMcpOrchestrationServer {
         };
 
         self.adapter.live_bg_jobs.lock().await.closing = false;
+        register_live_bg_job_adapter(self.adapter.clone());
         let url = format!("http://127.0.0.1:{}/mcp", bound.port());
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             self.adapter.set_runtime_handle(handle);
@@ -4794,7 +5181,7 @@ impl DaemonMcpOrchestrationServer {
         let mut arguments = if args.is_null() { json!({}) } else { args };
         normalize_tool_arguments(tool_name, &mut arguments);
         tokio::task::spawn_blocking(move || {
-            with_delivery_source(source, || provider.call_tool(&name, &arguments))
+            with_tracked_delivery_source(source, || provider.call_tool(&name, &arguments))
         })
         .await
         .map_err(|err| format!("In-process MCP tool task failed: {err}"))?
@@ -4849,6 +5236,978 @@ impl DaemonMcpOrchestrationServer {
             injection.http_url = Some(endpoint.url);
         }
         build_injection(injection).map_err(|error| error.to_string())
+    }
+}
+
+/// Execution-boundary authorization context required before launching ANY
+/// verification-gate command (P0-02). Binds the exact caller subject, mission,
+/// active attempt token vs authoritative persisted attempt token, task
+/// read-only policy, independent execution-authorization verdict, trusted
+/// canonical root directory (NEVER copied from the requested `cwd`), and
+/// exact persisted `verifySpec.checkCommands` allowlist.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifyCommandAuthContext<'a> {
+    pub caller_subject: &'a str,
+    pub mission_id: &'a str,
+    pub attempt_id: Option<&'a str>,
+    pub expected_attempt_id: Option<&'a str>,
+    pub readonly: bool,
+    pub exec_authorized: bool,
+    pub authorized_root: &'a Path,
+    pub allowed_commands: &'a [String],
+}
+
+fn contains_readonly_unsafe_shell_meta(command: &str) -> bool {
+    command.contains('\n')
+        || command.contains('\r')
+        || command.contains(';')
+        || command.contains("&&")
+        || command.contains("||")
+        || command.contains('|')
+        || command.contains('>')
+        || command.contains('<')
+        || command.contains('`')
+        || command.contains("$(")
+}
+
+/// Validates a verification-gate shell command against command-level safety
+/// policies before execution (P0-02):
+/// - Rejects empty commands
+/// - Rejects dangerous shell commands unconditionally
+/// - Restricts `readonly` tasks to single `CommandSafety::SafeReadOnly` commands
+///   without chaining, redirection, or substitution metacharacters.
+pub(crate) fn validate_verify_command_safety(command: &str, readonly: bool) -> Result<(), String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Verify gate command must not be empty".to_string());
+    }
+    if let Some(reason) = flint_kernel::shell::classify_dangerous_command(trimmed) {
+        return Err(format!(
+            "Verify gate command `{trimmed}` blocked by high-risk command policy: {reason}"
+        ));
+    }
+    if readonly {
+        if contains_readonly_unsafe_shell_meta(trimmed) {
+            return Err(format!(
+                "Verify gate command `{trimmed}` blocked on read-only task: shell chaining, redirection, or substitution is forbidden"
+            ));
+        }
+        if !matches!(
+            flint_kernel::shell::classify_command_safety(trimmed),
+            flint_kernel::shell::CommandSafety::SafeReadOnly
+        ) {
+            return Err(format!(
+                "Verify gate command `{trimmed}` blocked on read-only task: only read-only commands are permitted"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Unified execution-boundary permission check invoked right before spawning
+/// ANY verify-gate command (sync or async bg_job) (P0-02).
+pub(crate) fn validate_verify_command_authorization(
+    command: &str,
+    cwd: &Path,
+    auth: &VerifyCommandAuthContext<'_>,
+) -> Result<(), String> {
+    if auth.caller_subject.trim().is_empty() || auth.mission_id.trim().is_empty() {
+        return Err("Verify gate execution rejected: missing authorized subject or mission binding".to_string());
+    }
+    if !auth.exec_authorized {
+        return Err(
+            "Verify gate execution rejected: missing independent execution authorization".to_string(),
+        );
+    }
+    let attempt_id = auth
+        .attempt_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Verify gate execution rejected: missing active attempt_id".to_string())?;
+    let expected_attempt = auth
+        .expected_attempt_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Verify gate execution rejected: missing authoritative attempt_id binding".to_string()
+        })?;
+    if attempt_id != expected_attempt {
+        return Err(format!(
+            "Verify gate execution rejected: attempt_id '{attempt_id}' does not match active attempt '{expected_attempt}'"
+        ));
+    }
+    let trimmed_cmd = command.trim();
+    if trimmed_cmd.is_empty() {
+        return Err("Verify gate command must not be empty".to_string());
+    }
+    if !auth
+        .allowed_commands
+        .iter()
+        .any(|allowed| allowed.trim() == trimmed_cmd)
+    {
+        return Err(format!(
+            "Verify gate execution rejected: command `{trimmed_cmd}` is not allowlisted in mission verifySpec.checkCommands"
+        ));
+    }
+    if !cwd.is_dir() {
+        return Err(format!(
+            "Verify gate cwd does not exist or is not a directory: {}",
+            cwd.display()
+        ));
+    }
+    let canon_cwd = dunce::canonicalize(cwd).map_err(|err| {
+        format!(
+            "Verify gate execution rejected: cannot canonicalize cwd {}: {err}",
+            cwd.display()
+        )
+    })?;
+    let canon_auth = dunce::canonicalize(auth.authorized_root).map_err(|err| {
+        format!(
+            "Verify gate execution rejected: cannot canonicalize authorized root {}: {err}",
+            auth.authorized_root.display()
+        )
+    })?;
+    if canon_cwd != canon_auth && !canon_cwd.starts_with(&canon_auth) {
+        return Err(format!(
+            "Verify gate execution rejected: cwd {} escapes authorized root {}",
+            canon_cwd.display(),
+            canon_auth.display()
+        ));
+    }
+    validate_verify_command_safety(command, auth.readonly)
+}
+
+/// Launches a non-blocking, host-managed `bg_jobs` command for an orchestrator
+/// verification gate (`MissionVerifySpec`), without injecting a normal session
+/// wakeup prompt. Instead, `on_complete(job_id, exit_code, output_tail, cancelled)`
+/// fires once the process tree exits and final output drains.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_verify_gate_bg_job(
+    adapter: DaemonMcpRuntimeAdapter,
+    session_id: String,
+    workspace_path: String,
+    cwd: PathBuf,
+    title: String,
+    command: String,
+    auth: &VerifyCommandAuthContext<'_>,
+    reserved_job_id: Option<String>,
+    on_complete: VerifyGateJobCallback,
+) -> Result<String, String> {
+    validate_verify_command_authorization(&command, &cwd, auth)?;
+    let handle = adapter
+        .runtime_handle()
+        .or_else(|| tokio::runtime::Handle::try_current().ok())
+        .ok_or_else(|| "No Tokio runtime available for verify-gate background job".to_string())?;
+    register_live_bg_job_adapter(adapter.clone());
+    let jobs_dir = adapter.flint_native.bg_jobs_dir().to_path_buf();
+    let job_id = reserved_job_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("job_vg_{}", &Uuid::new_v4().simple().to_string()[..10]));
+    let log_path = jobs_dir.join(format!("{job_id}.log"));
+    let shell = BgJobShell::Auto;
+    let now = Utc::now().to_rfc3339();
+    let view = DaemonBackgroundJobView {
+        id: job_id.clone(),
+        session_id,
+        workspace_path,
+        title,
+        command: command.clone(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        status: BackgroundJobStatus::Running,
+        exit_code: None,
+        started_at: now.clone(),
+        updated_at: now,
+        finished_at: None,
+        log_path: log_path.to_string_lossy().into_owned(),
+        log_truncated: false,
+        last_output_line: None,
+        line_count: 0,
+        output_bytes: 0,
+        last_output_at: None,
+        on_complete_prompt: None,
+        wake_on_complete: false,
+        shell: Some(shell.label(cfg!(windows)).to_string()),
+        dismissed: false,
+    };
+
+    let ret_job_id = job_id.clone();
+    let spawned = block_on_daemon(async move {
+        // P1-10: Reserve `starting` slot BEFORE directory/log I/O and check pre-cancel
+        // tombstones so cancellation racing during spawn always stops the child.
+        struct StartingJobGuard {
+            tx: Option<watch::Sender<bool>>,
+        }
+        impl StartingJobGuard {
+            fn finish(&mut self) {
+                if let Some(tx) = self.tx.take() {
+                    let _ = tx.send(true);
+                }
+            }
+        }
+        impl Drop for StartingJobGuard {
+            fn drop(&mut self) {
+                self.finish();
+            }
+        }
+        let (start_tx, start_rx) = watch::channel(false);
+        {
+            let mut jobs = adapter.live_bg_jobs.lock().await;
+            if jobs.closing {
+                return Err(McpToolError::internal(
+                    "Background job supervisor is shutting down",
+                ));
+            }
+            if jobs.pre_cancelled_job_ids.remove(&job_id) {
+                return Err(McpToolError::internal(format!(
+                    "Verify-gate background job {job_id} was cancelled before spawn"
+                )));
+            }
+            jobs.starting_job_ids.insert(job_id.clone(), start_rx);
+        }
+        let mut start_guard = StartingJobGuard { tx: Some(start_tx) };
+
+        if let Err(err) = tokio::fs::create_dir_all(&jobs_dir).await {
+            adapter.live_bg_jobs.lock().await.starting_job_ids.remove(&job_id);
+            start_guard.finish();
+            return Err(McpToolError::internal(format!("create bg_jobs dir: {err}")));
+        }
+        let log_file = match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&log_path)
+            .await
+        {
+            Ok(file) => file,
+            Err(err) => {
+                adapter.live_bg_jobs.lock().await.starting_job_ids.remove(&job_id);
+                start_guard.finish();
+                return Err(McpToolError::internal(format!("create verify job log: {err}")));
+            }
+        };
+        {
+            let mut jobs = adapter.live_bg_jobs.lock().await;
+            if jobs.closing || jobs.pre_cancelled_job_ids.remove(&job_id) {
+                jobs.starting_job_ids.remove(&job_id);
+                drop(jobs);
+                drop(log_file);
+                let _ = tokio::fs::remove_file(&log_path).await;
+                start_guard.finish();
+                return Err(McpToolError::internal(format!(
+                    "Verify-gate background job {job_id} was cancelled before spawn"
+                )));
+            }
+        }
+        let spawned = {
+            let _runtime = handle.enter();
+            let shell_plan = shell.resolve(&view.command, cfg!(windows));
+            spawn_tokio(&mut build_shell_command_for_plan(&shell_plan, &cwd))
+        };
+        let (mut child, mut tree) = match spawned {
+            Ok(owned) => owned,
+            Err(error) => {
+                adapter.live_bg_jobs.lock().await.starting_job_ids.remove(&job_id);
+                drop(log_file);
+                let _ = tokio::fs::remove_file(&log_path).await;
+                start_guard.finish();
+                return Err(McpToolError::internal(format!(
+                    "spawn verify-gate background job: {error}"
+                )));
+            }
+        };
+        let stdout = child.stdout.take().expect("piped verify job stdout");
+        let stderr = child.stderr.take().expect("piped verify job stderr");
+        let cancel_token = CancellationToken::new();
+        let (finished_tx, finished) = watch::channel(false);
+        let live = Arc::new(TokioMutex::new(LiveBackgroundJob {
+            view: view.clone(),
+            tail: VecDeque::with_capacity(MAX_BG_JOB_TAIL_LINES),
+            pending: [None, None],
+            latest_stream: 0,
+            started_instant: Instant::now(),
+            cancel_token: cancel_token.clone(),
+            cancel_notice: AtomicBool::new(false),
+            finished,
+        }));
+        {
+            let mut jobs = adapter.live_bg_jobs.lock().await;
+            jobs.starting_job_ids.remove(&job_id);
+            if jobs.closing || jobs.pre_cancelled_job_ids.remove(&job_id) {
+                drop(jobs);
+                let _ = tree.terminate();
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                drop(log_file);
+                let _ = tokio::fs::remove_file(&log_path).await;
+                let _ = finished_tx.send(true);
+                start_guard.finish();
+                return Err(McpToolError::internal(format!(
+                    "Verify-gate background job {job_id} was cancelled during spawn"
+                )));
+            }
+            jobs.by_id.insert(job_id.clone(), Arc::clone(&live));
+        }
+        start_guard.finish();
+        persist_bg_job_view(&jobs_dir, &view);
+        adapter.emit_event(
+            BG_JOB_UPDATED_EVENT,
+            serde_json::to_value(&view).unwrap_or(Value::Null),
+        );
+
+        handle.spawn({
+            let adapter = adapter.clone();
+            let jobs_dir = jobs_dir.clone();
+            async move {
+                let stop_drain = CancellationToken::new();
+                let output = drain_bg_job_output(
+                    stdout,
+                    stderr,
+                    log_file,
+                    &live,
+                    &adapter,
+                    &jobs_dir,
+                    &stop_drain,
+                );
+                let exit = supervise_bg_job(child, tree, &cancel_token, &stop_drain, output).await;
+                let (final_view, tail_text) = {
+                    let mut guard = live.lock().await;
+                    let finished = Utc::now().to_rfc3339();
+                    let (final_status, exit_code) = match exit {
+                        Err(error) => {
+                            log::warn!("Verify-gate job {job_id} supervision failed: {error}");
+                            (BackgroundJobStatus::Failed, None)
+                        }
+                        Ok(None) => (BackgroundJobStatus::Cancelled, None),
+                        Ok(Some(code)) if code.success() => {
+                            (BackgroundJobStatus::Completed, code.code())
+                        }
+                        Ok(Some(code)) => (BackgroundJobStatus::Failed, code.code()),
+                    };
+                    guard.view.status = final_status;
+                    guard.view.exit_code = exit_code;
+                    guard.view.updated_at = finished.clone();
+                    guard.view.finished_at = Some(finished);
+                    let tail = guard.tail_slice(BG_JOB_WAKEUP_TAIL_LINES).join("\n");
+                    (guard.view.clone(), tail)
+                };
+                persist_bg_job_view(&jobs_dir, &final_view);
+                adapter.emit_event(
+                    BG_JOB_UPDATED_EVENT,
+                    serde_json::to_value(&final_view).unwrap_or(Value::Null),
+                );
+                {
+                    let mut jobs = adapter.live_bg_jobs.lock().await;
+                    jobs.by_id.remove(&job_id);
+                }
+                let _ = finished_tx.send(true);
+                let exit_code = final_view.exit_code;
+                let cancelled = final_view.status == BackgroundJobStatus::Cancelled;
+                let cb_job_id = final_view.id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    on_complete(cb_job_id, exit_code, tail_text, cancelled);
+                })
+                .await;
+            }
+        });
+        Ok(ret_job_id)
+    });
+    spawned
+        .map_err(|err| err.message)?
+        .map_err(|err| err.message)
+}
+
+/// Runs a verification-gate command synchronously in `cwd` using the managed
+/// process facade (no bare `std::process::Command`). Returns `(exit_code, output_tail)`.
+pub(crate) fn run_verify_command_sync(
+    cwd: &Path,
+    command: &str,
+    auth: &VerifyCommandAuthContext<'_>,
+) -> Result<(Option<i32>, String), String> {
+    validate_verify_command_authorization(command, cwd, auth)?;
+    let plan = BgJobShell::Auto.resolve(command, cfg!(windows));
+    let mut cmd = flint_host_paths::create_command(&plan.program);
+    cmd.args(&plan.args).current_dir(cwd);
+    for (k, v) in &plan.env {
+        cmd.env(k, v);
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| format!("Failed to run verify command `{command}`: {err}"))?;
+    let mut combined = String::new();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stdout.is_empty() {
+        combined.push_str(stdout.as_ref());
+    }
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(stderr.as_ref());
+    }
+    let lines: Vec<&str> = combined.lines().collect();
+    let tail = if lines.len() > BG_JOB_WAKEUP_TAIL_LINES {
+        lines[lines.len() - BG_JOB_WAKEUP_TAIL_LINES..].join("\n")
+    } else {
+        lines.join("\n")
+    };
+    Ok((output.status.code(), tail))
+}
+
+fn extract_verify_spec_from_obj(
+    obj: &mut serde_json::Map<String, Value>,
+) -> Result<Option<MissionVerifySpec>, McpToolError> {
+    let flat_commands = obj.remove("checkCommands").or_else(|| obj.remove("check_commands"));
+    let flat_max_repair = obj
+        .remove("maxRepairRounds")
+        .or_else(|| obj.remove("max_repair_rounds"));
+    let flat_run_bg = obj
+        .remove("runViaBgJob")
+        .or_else(|| obj.remove("run_via_bg_job"));
+
+    if let Some(raw_spec) = obj.get("verifySpec").cloned().filter(|v| !v.is_null()) {
+        let spec: MissionVerifySpec = serde_json::from_value(raw_spec).map_err(|e| {
+            McpToolError::invalid_params(format!("Invalid verifySpec object: {e}"))
+        })?;
+        return Ok(spec.normalized());
+    }
+    let Some(raw_cmds) = flat_commands.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let check_commands: Vec<String> = serde_json::from_value(raw_cmds).map_err(|e| {
+        McpToolError::invalid_params(format!("Invalid checkCommands array: {e}"))
+    })?;
+    let max_repair_rounds = match flat_max_repair.filter(|v| !v.is_null()) {
+        Some(v) => serde_json::from_value::<u32>(v).map_err(|e| {
+            McpToolError::invalid_params(format!("Invalid maxRepairRounds value: {e}"))
+        })?,
+        None => flint_super_agent::DEFAULT_VERIFY_MAX_REPAIR_ROUNDS,
+    };
+    let run_via_bg_job = match flat_run_bg.filter(|v| !v.is_null()) {
+        Some(v) => serde_json::from_value::<bool>(v).map_err(|e| {
+            McpToolError::invalid_params(format!("Invalid runViaBgJob value: {e}"))
+        })?,
+        None => true,
+    };
+    Ok(MissionVerifySpec {
+        check_commands,
+        max_repair_rounds,
+        run_via_bg_job,
+    }
+    .normalized())
+}
+
+fn verify_spec_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "checkCommands": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "maxRepairRounds": { "type": "integer", "minimum": 1, "maximum": 5 },
+            "runViaBgJob": { "type": "boolean" }
+        },
+        "required": ["checkCommands"],
+        "additionalProperties": false
+    })
+}
+
+fn map_coord_error(err: anyhow::Error) -> McpToolError {
+    let msg = err.to_string();
+    let lower = msg.to_lowercase();
+    if lower.contains("not found") {
+        McpToolError::not_found(msg)
+    } else if lower.contains("forbidden") || lower.contains("leaf executors") {
+        McpToolError::forbidden(msg)
+    } else if lower.contains("required")
+        || lower.contains("must not be empty")
+        || lower.contains("invalid")
+        || lower.contains("cycle")
+        || lower.contains("unknown step")
+        || lower.contains("duplicate")
+        || lower.contains("at least one step")
+        || lower.contains("already ")
+        || lower.contains("no onrejectmissionid")
+        || lower.contains("hash mismatch")
+    {
+        McpToolError::invalid_params(msg)
+    } else {
+        McpToolError::internal(msg)
+    }
+}
+
+fn compact_wave1_dispatch_result(value: Value) -> Value {
+    const LIMIT: usize = 240;
+    let clip = |v: Option<&Value>| -> Option<Value> {
+        let s = v?.as_str()?.trim();
+        if s.chars().count() <= LIMIT {
+            Some(Value::String(s.to_owned()))
+        } else {
+            let truncated: String = s.chars().take(LIMIT).collect();
+            Some(Value::String(format!("{truncated}…")))
+        }
+    };
+    let copy = |src: &serde_json::Map<String, Value>, keys: &[&str]| {
+        let mut out = serde_json::Map::new();
+        for key in keys {
+            if let Some(val) = src.get(*key) {
+                out.insert((*key).to_string(), val.clone());
+            }
+        }
+        out
+    };
+    let Some(obj) = value.as_object() else {
+        return value;
+    };
+    let mut out = serde_json::Map::new();
+    if let Some(mission) = obj.get("mission").and_then(Value::as_object) {
+        let mut m = copy(
+            mission,
+            &[
+                "id",
+                "title",
+                "status",
+                "kind",
+                "leadAssistantId",
+                "workflowId",
+                "dependsOnMissionIds",
+                "itemId",
+                "workspacePath",
+                "verifySpec",
+                "verifyRoundsUsed",
+                "lastVerifyEvidence",
+                "reviewOfMissionId",
+                "onRejectMissionId",
+                "sendBackLimit",
+                "sendBackCount",
+                "workflowRound",
+                "maxRounds",
+                "lastSendBackReason",
+                "discardReason",
+                "redoneFromMissionId",
+                "scopeAudit",
+                "createdAt",
+                "updatedAt",
+            ],
+        );
+        if let Some(summary) = clip(mission.get("summary")) {
+            m.insert("summary".to_string(), summary);
+        }
+        out.insert("mission".to_string(), Value::Object(m));
+    }
+    if let Some(delegation) = obj.get("delegation").and_then(Value::as_object) {
+        let mut d = copy(
+            delegation,
+            &[
+                "delegationId",
+                "missionId",
+                "targetAssistantId",
+                "status",
+                "targetWorkspaceId",
+                "sessionId",
+                "engine",
+                "reusedSession",
+                "createdAt",
+                "updatedAt",
+            ],
+        );
+        if let Some(summary) = clip(delegation.get("summary")) {
+            d.insert("summary".to_string(), summary);
+        }
+        out.insert("delegation".to_string(), Value::Object(d));
+    }
+    out.insert(
+        "workers".to_string(),
+        obj.get("workers")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+    );
+    Value::Object(out)
+}
+
+/// Overlay `ToolProvider` exposing Flint Super-Agent Wave 1 MCP upgrades:
+/// - Upgrades `super_agent_propose_workflow` & `super_agent_dispatch` schemas/handlers
+///   with `verifySpec` (plus flat `checkCommands`/`maxRepairRounds`/`runViaBgJob`),
+///   write-scope arrays, review back-edges (`reviewOf*`, `onReject*`, `sendBackLimit`),
+///   and `maxRounds`.
+/// - Adds state-mutating write tools `super_agent_freeze_workflow_draft`,
+///   `super_agent_redo_mission`, and `super_agent_send_back_mission` (all marked
+///   `McpToolCallResult::write`, never read-only).
+struct SuperAgentWave1OverlayProvider {
+    inner: Arc<dyn ToolProvider>,
+    adapter: DaemonMcpRuntimeAdapter,
+    workspace_root: PathBuf,
+}
+
+impl SuperAgentWave1OverlayProvider {
+    fn new(
+        inner: Arc<dyn ToolProvider>,
+        adapter: DaemonMcpRuntimeAdapter,
+        workspace_root: PathBuf,
+    ) -> Self {
+        Self {
+            inner,
+            adapter,
+            workspace_root,
+        }
+    }
+
+    fn upgrade_dispatch_schema(def: &mut McpToolDefinition) {
+        if let Some(props) = def
+            .input_schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
+            props.insert("verifySpec".to_string(), verify_spec_schema());
+            props.insert(
+                "checkCommands".to_string(),
+                json!({ "type": "array", "items": { "type": "string" } }),
+            );
+            props.insert(
+                "maxRepairRounds".to_string(),
+                json!({ "type": "integer", "minimum": 1, "maximum": 5 }),
+            );
+            props.insert("runViaBgJob".to_string(), json!({ "type": "boolean" }));
+            props.insert("reviewOfMissionId".to_string(), json!({ "type": "string" }));
+            props.insert("onRejectMissionId".to_string(), json!({ "type": "string" }));
+            props.insert(
+                "sendBackLimit".to_string(),
+                json!({ "type": "integer", "minimum": 0, "maximum": 5 }),
+            );
+            props.insert(
+                "maxRounds".to_string(),
+                json!({ "type": "integer", "minimum": 1, "maximum": 12 }),
+            );
+        }
+    }
+
+    fn upgrade_propose_workflow_schema(def: &mut McpToolDefinition) {
+        if let Some(props) = def
+            .input_schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
+            props.insert(
+                "maxRounds".to_string(),
+                json!({ "type": "integer", "minimum": 1, "maximum": 12 }),
+            );
+            if let Some(step_props) = props
+                .get_mut("steps")
+                .and_then(|s| s.get_mut("items"))
+                .and_then(|i| i.get_mut("properties"))
+                .and_then(Value::as_object_mut)
+            {
+                step_props.insert(
+                    "allowedPaths".to_string(),
+                    json!({ "type": "array", "items": { "type": "string" } }),
+                );
+                step_props.insert(
+                    "forbiddenPaths".to_string(),
+                    json!({ "type": "array", "items": { "type": "string" } }),
+                );
+                step_props.insert("verifySpec".to_string(), verify_spec_schema());
+                step_props.insert(
+                    "checkCommands".to_string(),
+                    json!({ "type": "array", "items": { "type": "string" } }),
+                );
+                step_props.insert(
+                    "maxRepairRounds".to_string(),
+                    json!({ "type": "integer", "minimum": 1, "maximum": 5 }),
+                );
+                step_props.insert("runViaBgJob".to_string(), json!({ "type": "boolean" }));
+                step_props.insert("reviewOfStepId".to_string(), json!({ "type": "string" }));
+                step_props.insert("onRejectStepId".to_string(), json!({ "type": "string" }));
+                step_props.insert(
+                    "sendBackLimit".to_string(),
+                    json!({ "type": "integer", "minimum": 0, "maximum": 5 }),
+                );
+            }
+        }
+    }
+
+    fn new_wave1_tools() -> Vec<McpToolDefinition> {
+        vec![
+            McpToolDefinition {
+                name: "super_agent_freeze_workflow_draft".to_string(),
+                description: "Freeze (lock planHash against silent edits) or unfreeze a Super-Agent workflow blueprint draft before launch.".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "draftId": { "type": "string", "minLength": 1 },
+                        "freeze": { "type": "boolean" }
+                    },
+                    "required": ["draftId", "freeze"],
+                    "additionalProperties": false
+                }),
+            },
+            McpToolDefinition {
+                name: "super_agent_redo_mission".to_string(),
+                description: "Discard an existing Super-Agent mission with a mandatory discardReason and launch a clean fresh attempt (optionally overriding modelId/reasoningEffort and resetting verify rounds).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "missionId": { "type": "string", "minLength": 1 },
+                        "discardReason": { "type": "string", "minLength": 1 },
+                        "overrideModelId": { "type": "string" },
+                        "overrideReasoningEffort": { "type": "string" },
+                        "resetVerifyRounds": { "type": "boolean" }
+                    },
+                    "required": ["missionId", "discardReason"],
+                    "additionalProperties": false
+                }),
+            },
+            McpToolDefinition {
+                name: "super_agent_send_back_mission".to_string(),
+                description: "Explicitly bounce a review/gate mission back to its upstream target mission (enforcing per-edge sendBackLimit and workflow maxRounds circuit breakers) with a required reason.".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "missionId": { "type": "string", "minLength": 1 },
+                        "reason": { "type": "string", "minLength": 1 }
+                    },
+                    "required": ["missionId", "reason"],
+                    "additionalProperties": false
+                }),
+            },
+        ]
+    }
+}
+
+impl ToolProvider for SuperAgentWave1OverlayProvider {
+    fn list_tools(&self) -> Vec<McpToolDefinition> {
+        let mut tools = self.inner.list_tools();
+        let mut has_super_agent = false;
+        for def in &mut tools {
+            match def.name.as_str() {
+                "super_agent_dispatch" => {
+                    has_super_agent = true;
+                    Self::upgrade_dispatch_schema(def);
+                }
+                "super_agent_propose_workflow" => {
+                    has_super_agent = true;
+                    Self::upgrade_propose_workflow_schema(def);
+                }
+                _ => {}
+            }
+        }
+        if has_super_agent {
+            tools.extend(Self::new_wave1_tools());
+        }
+        tools
+    }
+
+    fn call_tool(&self, name: &str, arguments: &Value) -> Result<McpToolCallResult, McpToolError> {
+        match name {
+            "super_agent_dispatch" => {
+                let mut normalized = arguments.clone();
+                if let Some(obj) = normalized.as_object_mut() {
+                    if let Some(spec) = extract_verify_spec_from_obj(obj)? {
+                        obj.insert(
+                            "verifySpec".to_string(),
+                            serde_json::to_value(spec).map_err(|e| McpToolError::internal(e.to_string()))?,
+                        );
+                    }
+                    if obj.get("workspacePath").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+                        && obj.get("projectWorkspaceId").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+                        && !self.workspace_root.as_os_str().is_empty()
+                    {
+                        let caller_is_chief = obj
+                            .get("callerTier")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("chief"));
+                        if !caller_is_chief {
+                            obj.insert(
+                                "workspacePath".to_string(),
+                                Value::String(self.workspace_root.to_string_lossy().into_owned()),
+                            );
+                        }
+                    }
+                }
+                let mut request: DispatchMissionRequest =
+                    serde_json::from_value(normalized).map_err(|e| {
+                        McpToolError::invalid_params(format!("Invalid dispatch arguments: {e}"))
+                    })?;
+                // P0-02: Validate verify_spec commands at the HTTP MCP dispatch boundary too.
+                if let Some(ref spec) = request.verify_spec {
+                    let is_readonly = !request.template_ids.is_empty()
+                        && request
+                            .template_ids
+                            .iter()
+                            .all(|t| t.eq_ignore_ascii_case("researcher"));
+                    for cmd in &spec.check_commands {
+                        validate_verify_command_safety(cmd, is_readonly)
+                            .map_err(McpToolError::invalid_params)?;
+                    }
+                }
+                let workspaces = Arc::clone(&self.adapter.workspaces);
+                request = block_on_daemon(async move {
+                    let caller_tier = request.caller_tier.unwrap_or(AgentTier::Assistant);
+                    request.lead_assistant_id =
+                        crate::flint_native::resolve_lead_assistant_for_dispatch(
+                            &workspaces,
+                            &request.lead_assistant_id,
+                            caller_tier,
+                        )
+                        .await?;
+                    let explicit_ws = request.workspace_path.clone();
+                    request.workspace_path = crate::flint_native::resolve_project_workspace_path(
+                        &workspaces,
+                        request.workspace_path.take(),
+                        request.project_workspace_id.as_deref(),
+                    )
+                    .await;
+                    if request.verify_spec.is_some() {
+                        crate::flint_native::validate_dispatch_verify_workspace(
+                            &workspaces,
+                            explicit_ws.as_deref(),
+                            request.project_workspace_id.as_deref(),
+                        )
+                        .await?;
+                    }
+                    Ok::<_, String>(request)
+                })?
+                .map_err(McpToolError::invalid_params)?;
+                request.chief_delivery = current_delivery_source();
+                let coord = self.adapter.flint_native.coordinator();
+                let result = coord.dispatch_mission(request).map_err(map_coord_error)?;
+                let raw = serde_json::to_value(&result)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?;
+                let val = compact_wave1_dispatch_result(raw);
+                self.adapter
+                    .emit_event(SUPER_AGENT_UPDATED_EVENT, val.clone());
+                Ok(McpToolCallResult::write(val))
+            }
+            "super_agent_propose_workflow" => {
+                let mut normalized = arguments.clone();
+                if let Some(obj) = normalized.as_object_mut() {
+                    if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
+                        for step in steps {
+                            if let Some(step_obj) = step.as_object_mut() {
+                                if let Some(spec) = extract_verify_spec_from_obj(step_obj)? {
+                                    step_obj.insert(
+                                        "verifySpec".to_string(),
+                                        serde_json::to_value(spec)
+                                            .map_err(|e| McpToolError::internal(e.to_string()))?,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut request: UpsertWorkflowDraftRequest = serde_json::from_value(normalized)
+                    .map_err(|e| {
+                        McpToolError::invalid_params(format!(
+                            "Invalid workflow draft arguments: {e}"
+                        ))
+                    })?;
+                // P0-02: Validate verify_spec commands at proposal boundary too.
+                for step in &request.steps {
+                    if let Some(ref spec) = step.verify_spec {
+                        for cmd in &spec.check_commands {
+                            validate_verify_command_safety(cmd, step.readonly)
+                                .map_err(McpToolError::invalid_params)?;
+                        }
+                    }
+                }
+                request.source = Some("chief".to_string());
+                request.chief_delivery = current_delivery_source();
+                let coord = self.adapter.flint_native.coordinator();
+                let draft = coord.upsert_workflow_draft(request).map_err(map_coord_error)?;
+                let val = serde_json::to_value(&draft)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?;
+                self.adapter
+                    .emit_event(SUPER_AGENT_UPDATED_EVENT, val.clone());
+                Ok(McpToolCallResult::write(val))
+            }
+            "super_agent_freeze_workflow_draft" => {
+                let request: FreezeWorkflowDraftRequest =
+                    serde_json::from_value(arguments.clone()).map_err(|e| {
+                        McpToolError::invalid_params(format!(
+                            "Invalid freeze workflow draft arguments: {e}"
+                        ))
+                    })?;
+                let native = Arc::clone(&self.adapter.flint_native);
+                let draft = block_on_daemon(async move {
+                    crate::flint_native::freeze_workflow_draft_with_resolution(
+                        &native,
+                        &request.draft_id,
+                        request.freeze,
+                    )
+                    .await
+                    .map_err(McpToolError::internal)
+                })??;
+                let val = serde_json::to_value(&draft)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?;
+                self.adapter
+                    .emit_event(SUPER_AGENT_UPDATED_EVENT, val.clone());
+                Ok(McpToolCallResult::write(val))
+            }
+            "super_agent_redo_mission" => {
+                let request: RedoMissionRequest =
+                    serde_json::from_value(arguments.clone()).map_err(|e| {
+                        McpToolError::invalid_params(format!(
+                            "Invalid redo mission arguments: {e}"
+                        ))
+                    })?;
+                // P1-12: Validate and atomically claim redo in SQLite BEFORE stopping
+                // any live runtime or verify job. Rejected requests have zero side effects.
+                let coord = self.adapter.flint_native.coordinator();
+                let (result, cleanup) = coord
+                    .redo_mission_with_cleanup(request)
+                    .map_err(map_coord_error)?;
+                let native = Arc::clone(&self.adapter.flint_native);
+                let _ = block_on_daemon(async move {
+                    crate::flint_native::cleanup_attempt_targets(
+                        &native,
+                        &cleanup,
+                        "Mission discarded & redone",
+                    )
+                    .await;
+                    Ok::<_, String>(())
+                });
+                // P1-12: Schedule replacement ONLY after old-attempt cleanup finishes.
+                coord.schedule_unlocked();
+                let raw = serde_json::to_value(&result)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?;
+                let val = compact_wave1_dispatch_result(raw);
+                self.adapter
+                    .emit_event(SUPER_AGENT_UPDATED_EVENT, val.clone());
+                Ok(McpToolCallResult::write(val))
+            }
+            "super_agent_send_back_mission" => {
+                let request: SendBackMissionRequest =
+                    serde_json::from_value(arguments.clone()).map_err(|e| {
+                        McpToolError::invalid_params(format!(
+                            "Invalid send-back mission arguments: {e}"
+                        ))
+                    })?;
+                let coord = self.adapter.flint_native.coordinator();
+                let (result, cleanup) = coord
+                    .send_back_mission_with_cleanup(request)
+                    .map_err(map_coord_error)?;
+                let native = Arc::clone(&self.adapter.flint_native);
+                let _ = block_on_daemon(async move {
+                    crate::flint_native::cleanup_attempt_targets(
+                        &native,
+                        &cleanup,
+                        "Mission sent back for rework",
+                    )
+                    .await;
+                    Ok::<_, String>(())
+                });
+                // P1-12: Schedule bounced target ONLY after old-attempt cleanup finishes.
+                if !result.circuit_broken {
+                    coord.schedule_unlocked();
+                }
+                let val = serde_json::to_value(&result)
+                    .map_err(|e| McpToolError::internal(e.to_string()))?;
+                self.adapter
+                    .emit_event(SUPER_AGENT_UPDATED_EVENT, val.clone());
+                Ok(McpToolCallResult::write(val))
+            }
+            _ => self.inner.call_tool(name, arguments),
+        }
     }
 }
 
@@ -5058,7 +6417,7 @@ async fn handle_mcp_http_post(
     let mcp_server = Arc::clone(&entry.server);
     let response = tokio::task::spawn_blocking(move || {
         let body = normalize_memory_call_payload(body);
-        with_delivery_source(source, || {
+        with_tracked_delivery_source(source, || {
             StreamableHttpFraming::handle_request(&mcp_server, &body)
         })
     })
@@ -5658,7 +7017,7 @@ pub(crate) mod tests {
     async fn wake_turn_observation_captures_progress_and_final_report() {
         let (tx, mut rx) = tokio::sync::broadcast::channel(16);
         let observer = tokio::spawn(async move {
-            observe_wake_turn_close(&mut rx, "wake-session", |_| {}).await
+            observe_wake_turn_close(&mut rx, "wake-session", None, |_| {}).await
         });
         let send = |event: &str, payload: Value| {
             tx.send(crate::HostEventEnvelope {
@@ -5768,7 +7127,13 @@ pub(crate) mod tests {
             let old = wake_fixture();
             let jobs = Arc::new(TokioMutex::new(LiveBackgroundJobs::default()));
             jobs.lock().await.register_wakeup(&old);
-            let cap = WakeCommit { jobs: jobs.clone(), job: old.clone(), cancel: CancellationToken::new() };
+            let cap = WakeCommit {
+                jobs: jobs.clone(),
+                job: old.clone(),
+                cancel: CancellationToken::new(),
+                track_inflight: false,
+                retract_tx: None,
+            };
             let gate = Arc::new(tokio::sync::Barrier::new(2));
             let handler_gate = gate.clone();
             let handler = tokio::spawn(WAKE_COMMIT.scope(cap, async move {
@@ -5776,8 +7141,16 @@ pub(crate) mod tests {
                 handler_gate.wait().await;
                 handler_gate.wait().await;
                 let mut queue = Vec::new();
-                wake.commit(|| queue.push(1)).await;
-                wake.commit(|| queue.push(2)).await;
+                wake.commit(|| {
+                    queue.push(1);
+                    Some("p1".to_string())
+                })
+                .await;
+                wake.commit(|| {
+                    queue.push(2);
+                    Some("p2".to_string())
+                })
+                .await;
                 queue
             }));
             gate.wait().await;
@@ -7569,5 +8942,839 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(unavailable.code, -32006, "expected UNAVAILABLE: {unavailable}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wave1_mcp_overlay_upgrades_schemas_and_keeps_write_tools_out_of_safe_allowlist() {
+        let harness = TestHarness::new("flint-wave1-mcp-schema").await;
+        let entry = harness
+            .server
+            .workspace_entry(harness.workspace_dir.to_string_lossy().into_owned())
+            .await;
+        let tools = entry.provider.list_tools();
+
+        // Upgraded super_agent_dispatch schema.
+        let dispatch_def = tools
+            .iter()
+            .find(|t| t.name == "super_agent_dispatch")
+            .expect("super_agent_dispatch definition");
+        let dispatch_props = dispatch_def.input_schema["properties"].as_object().unwrap();
+        for key in [
+            "verifySpec",
+            "checkCommands",
+            "maxRepairRounds",
+            "runViaBgJob",
+            "reviewOfMissionId",
+            "onRejectMissionId",
+            "sendBackLimit",
+            "maxRounds",
+        ] {
+            assert!(
+                dispatch_props.contains_key(key),
+                "super_agent_dispatch missing schema property {key}"
+            );
+        }
+
+        // Upgraded super_agent_propose_workflow schema.
+        let wf_def = tools
+            .iter()
+            .find(|t| t.name == "super_agent_propose_workflow")
+            .expect("super_agent_propose_workflow definition");
+        let wf_props = wf_def.input_schema["properties"].as_object().unwrap();
+        assert!(wf_props.contains_key("maxRounds"));
+        let step_props = wf_props["steps"]["items"]["properties"]
+            .as_object()
+            .unwrap();
+        for key in [
+            "allowedPaths",
+            "forbiddenPaths",
+            "verifySpec",
+            "checkCommands",
+            "maxRepairRounds",
+            "runViaBgJob",
+            "reviewOfStepId",
+            "onRejectStepId",
+            "sendBackLimit",
+        ] {
+            assert!(
+                step_props.contains_key(key),
+                "super_agent_propose_workflow step missing schema property {key}"
+            );
+        }
+
+        // New write tools are advertised AND absent from SAFE_FLINT_ORCHESTRATION_TOOLS.
+        let shell_src = include_str!("../../kernel/src/shell.rs");
+        let allowlist_block = shell_src
+            .split("const SAFE_FLINT_ORCHESTRATION_TOOLS")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .expect("SAFE_FLINT_ORCHESTRATION_TOOLS block");
+        for new_tool in [
+            "super_agent_freeze_workflow_draft",
+            "super_agent_redo_mission",
+            "super_agent_send_back_mission",
+        ] {
+            assert!(
+                tools.iter().any(|t| t.name == new_tool),
+                "missing new MCP tool {new_tool}"
+            );
+            assert!(
+                !allowlist_block.contains(&format!("\"{new_tool}\"")),
+                "SECURITY VIOLATION: write tool {new_tool} must NOT be in SAFE_FLINT_ORCHESTRATION_TOOLS"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wave1_mcp_overlay_flat_verify_spec_freeze_redo_and_send_back() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-wave1-mcp-exec").await;
+        let host = harness.server.adapter();
+        let coder = host
+            .workspaces
+            .create_assistant_workspace(Some("coder".into()), None, None)
+            .await
+            .expect("create coder assistant workspace");
+        let reviewer = host
+            .workspaces
+            .create_assistant_workspace(Some("reviewer".into()), None, None)
+            .await
+            .expect("create reviewer assistant workspace");
+        let coder_id = coder.assistant_id.clone().unwrap_or(coder.id.clone());
+        let reviewer_id = reviewer.assistant_id.clone().unwrap_or(reviewer.id.clone());
+        let mut rx = harness.events.subscribe();
+        let entry = harness
+            .server
+            .workspace_entry(harness.workspace_dir.to_string_lossy().into_owned())
+            .await;
+
+        let call_write = |tool: &'static str, args: Value| {
+            let provider = Arc::clone(&entry.provider);
+            tokio::task::spawn_blocking(move || provider.call_tool(tool, &args))
+        };
+
+        // 1. Propose workflow with flat verifySpec shortcut fields + write scope + back-edge.
+        let draft_res = call_write(
+            "super_agent_propose_workflow",
+            json!({
+                "title": "MCP Wave 1 Plan",
+                "maxRounds": 6,
+                "steps": [
+                    {
+                        "id": "impl",
+                        "title": "Implement",
+                        "leadAssistantId": coder_id,
+                        "allowedPaths": ["src/**"],
+                        "forbiddenPaths": ["secrets/**"],
+                        "checkCommands": ["echo ok"],
+                        "maxRepairRounds": 3,
+                        "runViaBgJob": false
+                    },
+                    {
+                        "id": "rev",
+                        "title": "Review",
+                        "leadAssistantId": reviewer_id,
+                        "dependsOnStepIds": ["impl"],
+                        "readonly": true,
+                        "reviewOfStepId": "impl",
+                        "onRejectStepId": "impl",
+                        "sendBackLimit": 2
+                    }
+                ]
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("propose workflow");
+        assert!(draft_res.mutates, "propose workflow must mutate");
+        let draft_id = draft_res.value["id"].as_str().unwrap().to_string();
+        assert_eq!(draft_res.value["maxRounds"], 6);
+        assert_eq!(
+            draft_res.value["steps"][0]["verifySpec"]["checkCommands"],
+            json!(["echo ok"])
+        );
+        assert_eq!(
+            draft_res.value["steps"][0]["verifySpec"]["maxRepairRounds"],
+            3
+        );
+        assert_eq!(
+            draft_res.value["steps"][0]["verifySpec"]["runViaBgJob"],
+            false
+        );
+
+        // 2. Freeze draft (must be mutates=true).
+        let frozen_res = call_write(
+            "super_agent_freeze_workflow_draft",
+            json!({ "draftId": draft_id, "freeze": true }),
+        )
+        .await
+        .unwrap()
+        .expect("freeze draft");
+        assert!(
+            frozen_res.mutates,
+            "super_agent_freeze_workflow_draft must be marked mutates=true"
+        );
+        assert_eq!(frozen_res.value["status"], "frozen");
+        assert!(frozen_res.value["planHash"].as_str().is_some());
+
+        // 3. Dispatch mission with flat verifySpec shortcut fields + maxRounds.
+        let disp_res = call_write(
+            "super_agent_dispatch",
+            json!({
+                "callerTier": "chief",
+                "leadAssistantId": coder_id,
+                "title": "Scoped Implement",
+                "checkCommands": ["echo pass"],
+                "maxRepairRounds": 2,
+                "runViaBgJob": false,
+                "maxRounds": 5
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("dispatch");
+        assert!(disp_res.mutates);
+        let impl_id = disp_res.value["mission"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            disp_res.value["mission"]["verifySpec"]["checkCommands"],
+            json!(["echo pass"])
+        );
+        assert_eq!(disp_res.value["mission"]["maxRounds"], 5);
+
+        let rev_res = call_write(
+            "super_agent_dispatch",
+            json!({
+                "callerTier": "chief",
+                "leadAssistantId": reviewer_id,
+                "title": "Review It",
+                "dependsOnMissionIds": [impl_id],
+                "reviewOfMissionId": impl_id,
+                "onRejectMissionId": impl_id,
+                "sendBackLimit": 2
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("dispatch review");
+        let rev_id = rev_res.value["mission"]["id"].as_str().unwrap().to_string();
+
+        // 4. Send back review mission (must be mutates=true).
+        let sb_res = call_write(
+            "super_agent_send_back_mission",
+            json!({ "missionId": rev_id, "reason": "Needs test coverage" }),
+        )
+        .await
+        .unwrap()
+        .expect("send back");
+        assert!(
+            sb_res.mutates,
+            "super_agent_send_back_mission must be marked mutates=true"
+        );
+        assert_eq!(sb_res.value["bouncedToMissionId"], impl_id);
+        assert_eq!(sb_res.value["sendBackCount"], 1);
+
+        // 5. Redo mission (must be mutates=true).
+        let redo_res = call_write(
+            "super_agent_redo_mission",
+            json!({
+                "missionId": impl_id,
+                "discardReason": "Start fresh cleanly",
+                "resetVerifyRounds": true
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("redo");
+        assert!(
+            redo_res.mutates,
+            "super_agent_redo_mission must be marked mutates=true"
+        );
+        assert_eq!(redo_res.value["mission"]["redoneFromMissionId"], impl_id);
+
+        let mut saw_update = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event == SUPER_AGENT_UPDATED_EVENT {
+                saw_update += 1;
+            }
+        }
+        assert!(saw_update >= 5, "expected >=5 update events, got {saw_update}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wave1_verify_gate_bg_job_runs_command_and_fires_callback() {
+        let harness = TestHarness::new("flint-wave1-verify-bg").await;
+        harness
+            .server
+            .adapter
+            .set_runtime_handle(tokio::runtime::Handle::current());
+        let (tx, rx) = tokio::sync::oneshot::channel::<(String, Option<i32>, String, bool)>();
+        let tx = Arc::new(StdMutex::new(Some(tx)));
+        let cb_tx = Arc::clone(&tx);
+        let allowed = vec!["echo verify-gate-ok".to_string()];
+        let auth = VerifyCommandAuthContext {
+            caller_subject: "test-subject-vg",
+            mission_id: "msn-test-vg",
+            attempt_id: Some("att-test-vg"),
+            expected_attempt_id: Some("att-test-vg"),
+            readonly: false,
+            exec_authorized: true,
+            authorized_root: &harness.workspace_dir,
+            allowed_commands: &allowed,
+        };
+        let job_id = launch_verify_gate_bg_job(
+            harness.server.adapter.clone(),
+            "sess-vg".to_string(),
+            harness.workspace_dir.to_string_lossy().into_owned(),
+            harness.workspace_dir.clone(),
+            "Verify gate echo".to_string(),
+            "echo verify-gate-ok".to_string(),
+            &auth,
+            None,
+            Arc::new(move |jid, code, tail, cancelled| {
+                if let Some(sender) = cb_tx.lock().unwrap().take() {
+                    let _ = sender.send((jid, code, tail, cancelled));
+                }
+            }),
+        )
+        .expect("launch verify gate bg job");
+
+        let (cb_jid, code, tail, cancelled) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+                .await
+                .expect("verify gate callback timeout")
+                .expect("verify gate callback value");
+        assert_eq!(cb_jid, job_id);
+        assert_eq!(code, Some(0));
+        assert!(!cancelled);
+        assert!(tail.contains("verify-gate-ok"), "unexpected tail: {tail:?}");
+    }
+
+    #[test]
+    fn p0_02_verify_command_safety_blocks_readonly_writes_and_dangerous_commands() {
+        // Dangerous commands are always rejected without separate command-level authorization.
+        assert!(validate_verify_command_safety("git push --force origin main", false).is_err());
+        assert!(validate_verify_command_safety("git reset --hard HEAD~1", false).is_err());
+        // Write commands are rejected on readonly tasks.
+        assert!(validate_verify_command_safety("touch hacked.txt", true).is_err());
+        // Safe read-only checks pass on readonly tasks.
+        assert!(validate_verify_command_safety("git status", true).is_ok());
+        // Normal test command passes on non-readonly tasks.
+        assert!(validate_verify_command_safety("echo verify-ok", false).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn p1_10_cancel_bg_job_by_id_stops_non_wake_verify_job_and_flags_cancelled() {
+        let harness = TestHarness::new("flint-wave1-cancel-vg").await;
+        harness
+            .server
+            .adapter
+            .set_runtime_handle(tokio::runtime::Handle::current());
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let tx = Arc::new(StdMutex::new(Some(tx)));
+        let cb_tx = Arc::clone(&tx);
+        let cmd = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let allowed = vec![cmd.to_string()];
+        let auth = VerifyCommandAuthContext {
+            caller_subject: "test-subject-cancel-vg",
+            mission_id: "msn-test-cancel-vg",
+            attempt_id: Some("att-test-cancel-vg"),
+            expected_attempt_id: Some("att-test-cancel-vg"),
+            readonly: false,
+            exec_authorized: true,
+            authorized_root: &harness.workspace_dir,
+            allowed_commands: &allowed,
+        };
+        let job_id = launch_verify_gate_bg_job(
+            harness.server.adapter.clone(),
+            "sess-cancel-vg".to_string(),
+            harness.workspace_dir.to_string_lossy().into_owned(),
+            harness.workspace_dir.clone(),
+            "Slow verify job".to_string(),
+            cmd.to_string(),
+            &auth,
+            None,
+            Arc::new(move |_jid, _code, _tail, cancelled| {
+                if let Some(sender) = cb_tx.lock().unwrap().take() {
+                    let _ = sender.send(cancelled);
+                }
+            }),
+        )
+        .expect("launch slow verify gate job");
+
+        assert!(harness.server.adapter.cancel_bg_job_by_id(&job_id).await);
+        let was_cancelled = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+            .await
+            .expect("cancelled verify callback timeout")
+            .expect("cancelled flag");
+        assert!(was_cancelled, "verify callback must report cancelled=true");
+    }
+
+    #[test]
+    fn r3_p0_02_verify_auth_rejects_missing_subject_escaped_cwd_and_readonly_chaining() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let allowed = vec![
+            "echo ok".to_string(),
+            "git status".to_string(),
+            "git status && echo hacked > out".to_string(),
+            "git status | cat".to_string(),
+        ];
+
+        let empty_subject = VerifyCommandAuthContext {
+            caller_subject: "",
+            mission_id: "msn_1",
+            attempt_id: Some("att_1"),
+            expected_attempt_id: Some("att_1"),
+            readonly: false,
+            exec_authorized: true,
+            authorized_root: dir.path(),
+            allowed_commands: &allowed,
+        };
+        assert!(validate_verify_command_authorization("echo ok", dir.path(), &empty_subject).is_err());
+
+        let valid_ro = VerifyCommandAuthContext {
+            caller_subject: "dlg_1",
+            mission_id: "msn_1",
+            attempt_id: Some("att_1"),
+            expected_attempt_id: Some("att_1"),
+            readonly: true,
+            exec_authorized: true,
+            authorized_root: dir.path(),
+            allowed_commands: &allowed,
+        };
+        assert!(validate_verify_command_authorization("git status", dir.path(), &valid_ro).is_ok());
+        assert!(validate_verify_command_authorization("git status && echo hacked > out", dir.path(), &valid_ro).is_err());
+        assert!(validate_verify_command_authorization("git status | cat", dir.path(), &valid_ro).is_err());
+        assert!(validate_verify_command_authorization("git status", other.path(), &valid_ro).is_err());
+    }
+
+    #[test]
+    fn r4_p0_02_verify_auth_enforces_attempt_allowlist_and_exec_authorization() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = vec!["git status".to_string()];
+
+        // Missing attempt_id rejected.
+        let missing_attempt = VerifyCommandAuthContext {
+            caller_subject: "dlg_1",
+            mission_id: "msn_1",
+            attempt_id: None,
+            expected_attempt_id: Some("att_live"),
+            readonly: true,
+            exec_authorized: true,
+            authorized_root: dir.path(),
+            allowed_commands: &allowed,
+        };
+        assert!(validate_verify_command_authorization("git status", dir.path(), &missing_attempt).is_err());
+
+        // Stale / mismatched attempt_id rejected.
+        let stale_attempt = VerifyCommandAuthContext {
+            attempt_id: Some("att_old"),
+            ..missing_attempt.clone()
+        };
+        assert!(validate_verify_command_authorization("git status", dir.path(), &stale_attempt).is_err());
+
+        // Missing independent execution authorization rejected.
+        let no_exec = VerifyCommandAuthContext {
+            attempt_id: Some("att_live"),
+            exec_authorized: false,
+            ..missing_attempt.clone()
+        };
+        assert!(validate_verify_command_authorization("git status", dir.path(), &no_exec).is_err());
+
+        // Command not in persisted verifySpec.checkCommands allowlist rejected.
+        let valid = VerifyCommandAuthContext {
+            attempt_id: Some("att_live"),
+            exec_authorized: true,
+            ..missing_attempt
+        };
+        assert!(validate_verify_command_authorization("git status", dir.path(), &valid).is_ok());
+        assert!(validate_verify_command_authorization("git diff", dir.path(), &valid).is_err());
+    }
+
+    #[tokio::test]
+    async fn r4_n01_concurrent_wake_observers_isolate_by_turn_id() {
+        let (tx, mut rx_a) = tokio::sync::broadcast::channel(16);
+        let mut rx_b = tx.subscribe();
+        let obs_a = tokio::spawn(async move {
+            observe_wake_turn_close(&mut rx_a, "sess-same", Some("turn_A"), |_| {}).await
+        });
+        let obs_b = tokio::spawn(async move {
+            observe_wake_turn_close(&mut rx_b, "sess-same", Some("turn_B"), |_| {}).await
+        });
+        // Wait briefly so both observers are subscribed.
+        tokio::task::yield_now().await;
+        // Turn A completes first.
+        tx.send(crate::HostEventEnvelope {
+            event: "agentic://dialog-turn-completed".to_string(),
+            payload: json!({
+                "sessionId": "sess-same",
+                "turnId": "turn_A",
+                "finalText": "A finished"
+            }),
+        })
+        .expect("send turn_A complete");
+
+        let a_result = tokio::time::timeout(std::time::Duration::from_secs(2), obs_a)
+            .await
+            .expect("obs_a finishes on turn_A")
+            .expect("obs_a join");
+        assert!(a_result.turn_succeeded);
+        assert_eq!(a_result.turn_id.as_deref(), Some("turn_A"));
+        assert_eq!(a_result.final_report.as_deref(), Some("A finished"));
+
+        // B MUST still be waiting and must NOT have claimed A's completion!
+        assert!(!obs_b.is_finished(), "obs_b must ignore turn_A completion");
+
+        // Now turn B completes with its own report.
+        tx.send(crate::HostEventEnvelope {
+            event: "agentic://dialog-turn-completed".to_string(),
+            payload: json!({
+                "sessionId": "sess-same",
+                "turnId": "turn_B",
+                "finalText": "B finished"
+            }),
+        })
+        .expect("send turn_B complete");
+
+        let b_result = tokio::time::timeout(std::time::Duration::from_secs(2), obs_b)
+            .await
+            .expect("obs_b finishes on turn_B")
+            .expect("obs_b join");
+        assert!(b_result.turn_succeeded);
+        assert_eq!(b_result.turn_id.as_deref(), Some("turn_B"));
+        assert_eq!(b_result.final_report.as_deref(), Some("B finished"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn r4_p1_10_mcp_cancel_mission_stops_non_wake_verify_job() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-r4-p1-10-mcp-cancel").await;
+        harness
+            .server
+            .adapter
+            .set_runtime_handle(tokio::runtime::Handle::current());
+        let coord = harness.server.adapter.flint_native.coordinator();
+        let dispatched = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "coder".to_string(),
+                title: "Verify cancel via MCP".to_string(),
+                workspace_path: Some(harness.workspace_dir.to_string_lossy().into_owned()),
+                verify_spec: Some(flint_super_agent::MissionVerifySpec {
+                    check_commands: vec![if cfg!(windows) {
+                        "ping -n 30 127.0.0.1 >nul".to_string()
+                    } else {
+                        "sleep 30".to_string()
+                    }],
+                    max_repair_rounds: 1,
+                    run_via_bg_job: true,
+                }),
+                ..Default::default()
+            })
+            .expect("dispatch mission");
+        let dlg = dispatched.delegation.expect("delegation");
+        let mission_id = dispatched.mission.id.clone();
+        assert!(
+            coord
+                .store()
+                .bind_delegation(
+                    &dlg.delegation_id,
+                    flint_super_agent::DelegationBinding {
+                        target_workspace_id: "ws",
+                        project_workspace_id: None,
+                        session_id: "sess-r4-cancel",
+                        turn_id: "t-r4-cancel",
+                        engine: "standard",
+                        reused_session: false,
+                    },
+                )
+                .expect("bind delegation"),
+            "delegation must be bound before preparing verify attempt"
+        );
+        assert!(
+            coord
+                .store()
+                .prepare_verify_attempt(&mission_id, &dlg.delegation_id, "att_mcp_cancel", "waiting")
+                .expect("prepare attempt"),
+            "prepare_verify_attempt must succeed"
+        );
+        let cmd = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let reserved_job = "job_vg_r4_mcp_cancel".to_string();
+        assert!(
+            coord
+                .store()
+                .register_active_verify_command(
+                    &mission_id,
+                    "att_mcp_cancel",
+                    0,
+                    Some(&reserved_job)
+                )
+                .expect("register verify job"),
+            "register_active_verify_command must succeed"
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let tx = Arc::new(StdMutex::new(Some(tx)));
+        let cb_tx = Arc::clone(&tx);
+        let allowed = vec![cmd.to_string()];
+        let auth = VerifyCommandAuthContext {
+            caller_subject: &dlg.delegation_id,
+            mission_id: &mission_id,
+            attempt_id: Some("att_mcp_cancel"),
+            expected_attempt_id: Some("att_mcp_cancel"),
+            readonly: false,
+            exec_authorized: true,
+            authorized_root: &harness.workspace_dir,
+            allowed_commands: &allowed,
+        };
+        let job_id = launch_verify_gate_bg_job(
+            harness.server.adapter.clone(),
+            "sess-r4-cancel".to_string(),
+            harness.workspace_dir.to_string_lossy().into_owned(),
+            harness.workspace_dir.clone(),
+            "MCP cancel non-wake verify".to_string(),
+            cmd.to_string(),
+            &auth,
+            Some(reserved_job.clone()),
+            Arc::new(move |_jid, _code, _tail, cancelled| {
+                if let Some(sender) = cb_tx.lock().unwrap().take() {
+                    let _ = sender.send(cancelled);
+                }
+            }),
+        )
+        .expect("launch non-wake verify job");
+        assert_eq!(job_id, reserved_job);
+
+        let adapter_for_verify_stop = harness.server.adapter.clone();
+        let backend = SuperAgentMcpBackend::from_coordinator(coord)
+            .with_verify_job_stop_hook(Arc::new(move |job_ids| {
+                let adapter = adapter_for_verify_stop.clone();
+                let _ = block_on_daemon(async move {
+                    for jid in job_ids {
+                        let _ = adapter.cancel_bg_job_by_id(&jid).await;
+                    }
+                });
+            }));
+        let res = openbitfun_core::flint_mcp_orchestration::SuperAgentBackend::super_agent_cancel_mission(
+            &backend,
+            json!({ "missionId": mission_id, "reason": "mcp cancel test" }),
+        )
+        .expect("mcp cancel mission");
+        let cancelled_vgs = res["cancelledVerifyJobIds"]
+            .as_array()
+            .expect("cancelledVerifyJobIds array");
+        assert!(
+            cancelled_vgs.iter().any(|v| v.as_str() == Some(job_id.as_str())),
+            "expected {job_id} in cancelledVerifyJobIds, got {res}"
+        );
+        let was_cancelled = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+            .await
+            .expect("verify callback timeout")
+            .expect("cancelled flag");
+        assert!(was_cancelled, "non-wake verify job must be cancelled by MCP cancel");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn r5_p1_10_cancel_reserved_job_before_and_during_spawn_leaves_no_process() {
+        let _hook_guard = BG_HOOK_TEST_LOCK.lock().await;
+        let harness = TestHarness::new("flint-r5-p1-10-spawn-window").await;
+        let adapter = harness.server.adapter.clone();
+        adapter.set_runtime_handle(tokio::runtime::Handle::current());
+
+        let reserved_job = "job_vg_r5_pre_cancelled".to_string();
+        let cmd = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let allowed = vec![cmd.to_string()];
+        let auth = VerifyCommandAuthContext {
+            caller_subject: "dlg-r5",
+            mission_id: "mis-r5",
+            attempt_id: Some("att_r5"),
+            expected_attempt_id: Some("att_r5"),
+            readonly: false,
+            exec_authorized: true,
+            authorized_root: &harness.workspace_dir,
+            allowed_commands: &allowed,
+        };
+
+        // Case 1: Cancelled AFTER ID reservation but BEFORE launch_verify_gate_bg_job runs.
+        assert!(
+            adapter.cancel_bg_job_by_id(&reserved_job).await,
+            "cancel must plant a pre-spawn tombstone for a reserved non-terminal job_id"
+        );
+        let cb_fired = Arc::new(AtomicBool::new(false));
+        let cb_flag = Arc::clone(&cb_fired);
+        let launch_err = launch_verify_gate_bg_job(
+            adapter.clone(),
+            "sess-r5-p1-10".to_string(),
+            harness.workspace_dir.to_string_lossy().into_owned(),
+            harness.workspace_dir.clone(),
+            "pre-cancelled verify".to_string(),
+            cmd.to_string(),
+            &auth,
+            Some(reserved_job.clone()),
+            Arc::new(move |_jid, _code, _tail, _cancelled| {
+                cb_flag.store(true, Ordering::SeqCst);
+            }),
+        )
+        .expect_err("pre-cancelled reserved job must refuse to spawn");
+        assert!(
+            launch_err.contains("cancelled before spawn"),
+            "unexpected error: {launch_err}"
+        );
+        assert!(
+            !adapter.live_bg_jobs.lock().await.by_id.contains_key(&reserved_job),
+            "no live job must remain in registry"
+        );
+        assert!(!cb_fired.load(Ordering::SeqCst));
+
+        // Case 2: Cancelled WHILE in `starting_job_ids` (inside spawn window).
+        let mid_spawn_job = "job_vg_r5_mid_spawn".to_string();
+        let (start_tx, start_rx) = watch::channel(false);
+        adapter
+            .live_bg_jobs
+            .lock()
+            .await
+            .starting_job_ids
+            .insert(mid_spawn_job.clone(), start_rx);
+        let adapter_for_cancel = adapter.clone();
+        let mid_job_for_cancel = mid_spawn_job.clone();
+        let cancel_task = tokio::spawn(async move {
+            adapter_for_cancel.cancel_bg_job_by_id(&mid_job_for_cancel).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(
+            !cancel_task.is_finished(),
+            "cancel must wait until starting spawn finishes cleanup"
+        );
+        assert!(
+            adapter
+                .live_bg_jobs
+                .lock()
+                .await
+                .pre_cancelled_job_ids
+                .contains(&mid_spawn_job),
+            "mid-spawn cancel must record tombstone"
+        );
+        adapter
+            .live_bg_jobs
+            .lock()
+            .await
+            .starting_job_ids
+            .remove(&mid_spawn_job);
+        let _ = start_tx.send(true);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), cancel_task)
+                .await
+                .expect("cancel finishes after spawn cleanup")
+                .expect("cancel task join")
+        );
+    }
+
+    #[tokio::test]
+    async fn r5_n01_wake_commit_atomically_transfers_latest_to_inflight() {
+        let harness = TestHarness::new("flint-r5-n01-atomic-handoff").await;
+        let adapter = harness.server.adapter.clone();
+        let session_id = "sess-r5-n01-atomic".to_string();
+        let job_b = DaemonBackgroundJobView {
+            id: "job_b_r5".to_string(),
+            session_id: session_id.clone(),
+            workspace_path: harness.workspace_dir.to_string_lossy().into_owned(),
+            title: "Job B".to_string(),
+            command: "echo B".to_string(),
+            cwd: harness.workspace_dir.to_string_lossy().into_owned(),
+            status: BackgroundJobStatus::Completed,
+            exit_code: Some(0),
+            started_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            finished_at: Some(Utc::now().to_rfc3339()),
+            log_path: String::new(),
+            log_truncated: false,
+            last_output_line: Some("B".to_string()),
+            line_count: 1,
+            output_bytes: 1,
+            last_output_at: None,
+            on_complete_prompt: None,
+            wake_on_complete: true,
+            shell: None,
+            dismissed: false,
+        };
+        adapter.live_bg_jobs.lock().await.register_wakeup(&job_b);
+        let (retract_tx, _retract_rx) = watch::channel(false);
+        let cap = WakeCommit {
+            jobs: adapter.live_bg_jobs.clone(),
+            job: job_b.clone(),
+            cancel: CancellationToken::new(),
+            track_inflight: true,
+            retract_tx: Some(retract_tx),
+        };
+        assert!(cap.commit(|| Some("prompt_b_turn".to_string())).await);
+        // Immediately after commit (BEFORE any disk persistence or queue drain!),
+        // job_b MUST already be visible in `active_wake_job_ids` with exact prompt_id.
+        let active = adapter.active_wake_job_ids(&session_id).await;
+        assert!(
+            active.contains(&job_b.id),
+            "N01: active_wake_job_ids must contain job_b immediately after WakeCommit::commit; got {active:?}"
+        );
+        let jobs = adapter.live_bg_jobs.lock().await;
+        assert!(!jobs.latest_wakeup.values().any(|id| id == &job_b.id));
+        let inflight = jobs
+            .inflight_wake_turns
+            .get(&job_b.id)
+            .expect("inflight entry must exist immediately after commit");
+        assert_eq!(inflight.session_id, session_id);
+        assert_eq!(inflight.prompt_id.as_deref(), Some("prompt_b_turn"));
+    }
+
+    #[tokio::test]
+    async fn r5_n20_job_status_retract_releases_inflight_observer_without_sibling_loss() {
+        let harness = TestHarness::new("flint-r5-n20-retract").await;
+        let adapter = harness.server.adapter.clone();
+        let session_id = "sess-r5-n20".to_string();
+        let (tx_a, mut rx_a) = watch::channel(false);
+        let (tx_b, rx_b) = watch::channel(false);
+        {
+            let mut jobs = adapter.live_bg_jobs.lock().await;
+            jobs.inflight_wake_turns.insert(
+                "job_a_r5".to_string(),
+                InflightWakeTurn {
+                    session_id: session_id.clone(),
+                    prompt_id: Some("prompt_merged".to_string()),
+                },
+            );
+            jobs.inflight_wake_turns.insert(
+                "job_b_r5".to_string(),
+                InflightWakeTurn {
+                    session_id: session_id.clone(),
+                    prompt_id: Some("prompt_merged".to_string()),
+                },
+            );
+            jobs.wake_retract_senders.insert("job_a_r5".to_string(), tx_a);
+            jobs.wake_retract_senders.insert("job_b_r5".to_string(), tx_b);
+        }
+
+        // Retract job_a (simulating job_status(sessionId) returning retractedPrompts=1).
+        adapter.notify_wake_retracted("job_a_r5").await;
+
+        // job_a's observer MUST wake immediately (no 2-hour timeout!) and vanish from active probes.
+        tokio::time::timeout(std::time::Duration::from_secs(1), rx_a.wait_for(|f| *f))
+            .await
+            .expect("N20: retracted job_a observer must wake immediately")
+            .expect("watch channel");
+        let active = adapter.active_wake_job_ids(&session_id).await;
+        assert!(!active.contains(&"job_a_r5".to_string()));
+        // Coalesced sibling job_b MUST stay tracked and NOT be woken as retracted.
+        assert!(active.contains(&"job_b_r5".to_string()));
+        assert!(!*rx_b.borrow(), "N20: sibling job_b must NOT be retracted");
     }
 }

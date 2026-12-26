@@ -9,6 +9,7 @@ import { workspaceManager } from '@/infrastructure/services/business/workspaceMa
 import { isRemoteWorkspace } from '@/shared/types/global-state';
 import { createLogger } from '@/shared/utils/logger';
 import { superAgentApi } from './superAgentApi';
+import { DraftSaveQueue } from './draftSaveQueue';
 import type {
   AssistantProfileCard,
   BatchApprovalResult,
@@ -19,11 +20,15 @@ import type {
   DelegationRecord,
   DispatchMissionRequest,
   DispatchMissionResult,
+  FreezeWorkflowDraftRequest,
   LaunchWorkflowDraftResult,
   ProactiveAlert,
+  RedoMissionRequest,
   ReinforceSquadRequest,
   ResolveApprovalsRequest,
   ResumeWorkerRequest,
+  SendBackMissionRequest,
+  SendBackMissionResult,
   SuperAgentOverview,
   UpdateAssistantProfileRequest,
   UpdateQueuedExecutionRequest,
@@ -100,6 +105,9 @@ interface SuperAgentState {
   updateVectorConfig: (config: VectorModelConfigWrite) => Promise<VectorModelConfig>;
   updateProfile: (request: UpdateAssistantProfileRequest) => Promise<AssistantProfileCard>;
   upsertWorkflowDraft: (request: UpsertWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
+  freezeWorkflowDraft: (request: FreezeWorkflowDraftRequest) => Promise<WorkflowDraftRecord>;
+  redoMission: (request: RedoMissionRequest) => Promise<DispatchMissionResult>;
+  sendBackMission: (request: SendBackMissionRequest) => Promise<SendBackMissionResult>;
   discardWorkflowDraft: (draftId: string) => Promise<boolean>;
   launchWorkflowDraft: (draftId: string) => Promise<LaunchWorkflowDraftResult>;
   updateQueuedExecution: (request: UpdateQueuedExecutionRequest) => Promise<boolean>;
@@ -198,6 +206,41 @@ function cancelScheduledRefresh(): void {
 
 export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
   let refreshFlight: OverviewRefresh | null = null;
+  const draftSaves = new Map<string, DraftSaveQueue<UpsertWorkflowDraftRequest>>();
+
+  function draftQueue(id: string) {
+    let queue = draftSaves.get(id);
+    if (!queue) {
+      queue = new DraftSaveQueue<UpsertWorkflowDraftRequest>();
+      draftSaves.set(id, queue);
+    }
+    return queue;
+  }
+
+  function saveDraft(request: UpsertWorkflowDraftRequest, isLatest: () => boolean) {
+    return mutate(
+      `draft:${request.id ?? 'new'}`,
+      () => superAgentApi.upsertWorkflowDraft(request),
+      ({ overview }, draft) => {
+        if (!overview || !isLatest()) return {};
+        const existing = overview.workflowDrafts ?? [];
+        const workflowDrafts = existing.some((d) => d.id === draft.id)
+          ? existing.map((d) => (d.id === draft.id ? draft : d))
+          : [draft, ...existing];
+        return { overview: { ...overview, workflowDrafts } };
+      },
+    );
+  }
+
+  async function afterDraftSaves<T>(id: string, run: () => Promise<T>): Promise<T> {
+    const scope = getActiveSurfaceScope();
+    const queue = draftSaves.get(id);
+    while (queue?.flight) {
+      await queue.flight;
+      scope.assertCurrent(`draft:${id}`);
+    }
+    return run();
+  }
 
   /** Replay invalidated reads before publishing a snapshot for this activation. */
   async function refreshOverview(flight: OverviewRefresh): Promise<SuperAgentOverview | null> {
@@ -228,6 +271,14 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       if (!isCurrent()) return null;
       if (flight.dirty) continue;
       refreshFlight = null;
+      // A read can observe an intermediate RPC in a coalesced save. Keep the
+      // last published row until the latest receipt invalidates/replays reads.
+      const saving = get().overview?.workflowDrafts?.filter((d) => draftSaves.get(d.id)?.flight);
+      if (saving?.length) {
+        const rows = new Map((overview.workflowDrafts ?? []).map((d) => [d.id, d]));
+        for (const draft of saving) rows.set(draft.id, draft);
+        overview = { ...overview, workflowDrafts: [...rows.values()] };
+      }
       // Progress patches below cannot start/settle/rebind a run. Keep their hot
       // path independent of sidebar selectors (and of the size of mission history).
       const activeDelegations = activeBindings(overview.delegations, get().activeDelegations);
@@ -296,6 +347,8 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       refreshFlight = null;
       chiefConfigQueue = null;
       chiefConfigSeq += 1;
+      for (const queue of draftSaves.values()) queue.clear();
+      draftSaves.clear();
       set(emptyProjection);
       // Start network work only after the synchronous transport commit completes.
       if (hydrate && activeSubscribers > 0) {
@@ -530,36 +583,65 @@ export const useSuperAgentStore = create<SuperAgentState>((set, get) => {
       },
     ),
 
-    upsertWorkflowDraft: (request) => mutate(
-      `draft:${request.id ?? 'new'}`,
-      () => superAgentApi.upsertWorkflowDraft(request),
-      ({ overview }, draft) => {
-        if (!overview) return {};
-        const existing = overview.workflowDrafts ?? [];
-        const exists = existing.some((d) => d.id === draft.id);
-        const workflowDrafts = exists
-          ? existing.map((d) => (d.id === draft.id ? draft : d))
-          : [draft, ...existing];
-        return { overview: { ...overview, workflowDrafts } };
-      },
+    upsertWorkflowDraft: (request) => {
+      // Creates have no shared identity; never coalesce two new plans.
+      if (!request.id) return saveDraft(request, () => true);
+      const queue = draftQueue(request.id);
+      queue.stage(request);
+      return queue.flush(saveDraft);
+    },
+
+    freezeWorkflowDraft: (request) => {
+      const { draftId } = request;
+      const run = async () => {
+        const queue = draftQueue(draftId);
+        const revision = queue.revision;
+        const receipt = await mutate(
+          `draft-freeze:${draftId}`,
+          () => superAgentApi.freezeWorkflowDraft(request),
+          ({ overview }, draft) => {
+            if (!overview || revision !== queue.revision) return {};
+            const workflowDrafts = (overview.workflowDrafts ?? []).map((d) => (d.id === draftId ? draft : d));
+            return { overview: { ...overview, workflowDrafts } };
+          },
+          'await',
+        );
+        // Unfreeze publishes an editable row before its overview read finishes.
+        if (revision !== queue.revision) {
+          return get().overview?.workflowDrafts?.find((d) => d.id === draftId) ?? receipt;
+        }
+        return receipt;
+      };
+      return request.freeze ? afterDraftSaves(draftId, run) : run();
+    },
+
+    redoMission: (request) => mutate(
+      `redo:${request.missionId}`, () => superAgentApi.redoMission(request), undefined, 'await',
+    ),
+
+    sendBackMission: (request) => mutate(
+      `send-back:${request.missionId}`, () => superAgentApi.sendBackMission(request), undefined, 'await',
     ),
 
     discardWorkflowDraft: (draftId) => mutate(
       `draft-discard:${draftId}`,
       async () => (await superAgentApi.discardWorkflowDraft(draftId)).discarded,
       ({ overview }, discarded) => {
-        if (!overview || !discarded) return {};
+        if (discarded !== true) return {};
+        draftSaves.get(draftId)?.clear();
+        draftSaves.delete(draftId);
+        if (!overview) return {};
         const workflowDrafts = (overview.workflowDrafts ?? []).filter((d) => d.id !== draftId);
         return { overview: { ...overview, workflowDrafts } };
       },
     ),
 
-    launchWorkflowDraft: (draftId) => mutate(
+    launchWorkflowDraft: (draftId) => afterDraftSaves(draftId, () => mutate(
       `draft-launch:${draftId}`,
       () => superAgentApi.launchWorkflowDraft(draftId),
       undefined,
       'await',
-    ),
+    )),
 
     updateQueuedExecution: (request) => mutate(
       `execution:${request.delegationId}`,

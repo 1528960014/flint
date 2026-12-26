@@ -85,6 +85,20 @@ impl Sandbox {
         let claimed = self.coord.claim_runnable_workers().unwrap();
         assert!(claimed.iter().any(|(worker, _)| worker.id == worker_id));
         assert!(self.coord.begin_worker(worker_id).unwrap());
+        if let Ok(Some(w)) = self.store.get_worker(worker_id) {
+            if w.uses_worktree && w.worktree_path.is_none() {
+                if let Ok(Some(m)) = self.store.get_mission(&w.mission_id) {
+                    if let Some(ws) = m.workspace_path {
+                        let _ = self.store.attach_worker_worktree(
+                            worker_id,
+                            &format!("wt-{worker_id}"),
+                            &ws,
+                            Some("feat/test"),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     async fn handoff_and_exit(&self, worker_id: &str) -> String {
@@ -112,7 +126,21 @@ struct SelectiveConflictMerger {
 
 #[async_trait]
 impl MergeExecutor for SelectiveConflictMerger {
-    async fn capture_review(&self, _req: &MergeRequest) -> anyhow::Result<MergeReview> {
+    async fn capture_review(&self, req: &MergeRequest) -> anyhow::Result<MergeReview> {
+        if let Some(dir) = req
+            .worktree_path
+            .as_deref()
+            .or(req.project_workspace_path.as_deref())
+        {
+            if let Ok(snap) = crate::capture_git_tree_snapshot(std::path::Path::new(dir)) {
+                if let Some(head) = snap.head {
+                    return Ok(MergeReview {
+                        source_oid: head,
+                        target_ref: "refs/heads/main".into(),
+                    });
+                }
+            }
+        }
         Ok(test_review())
     }
 
@@ -692,7 +720,21 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
         conflict_worker_id: Mutex::new(None),
     });
     let sb = Sandbox::new(merger.clone());
-    let workspace_path = init_git(&sb.root);
+    let repo_dir = sb.root.join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let workspace_path = init_git(&repo_dir);
+    for args in [
+        &["config", "user.email", "test@example.com"][..],
+        &["config", "user.name", "Test"][..],
+        &["commit", "--allow-empty", "-m", "init"][..],
+    ] {
+        let out = flint_host_paths::create_command("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
     let m1 = sb
         .coord
         .dispatch_mission(DispatchMissionRequest {
@@ -713,7 +755,7 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
             allowed_paths: vec!["docs/theme".into()],
             item_id: Some("item-2".into()),
             template_ids: vec!["frontend".into()],
-            workspace_path: Some(workspace_path),
+            workspace_path: Some(workspace_path.clone()),
             ..Default::default()
         })
         .expect("m2");
@@ -726,6 +768,18 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
     assert_eq!(claimed.len(), 2);
     assert!(sb.coord.begin_worker(first_id).unwrap());
     assert!(sb.coord.begin_worker(second_id).unwrap());
+    sb.store
+        .attach_worker_worktree(first_id, "wt-first", &workspace_path, Some("feat/first"))
+        .unwrap();
+    sb.store
+        .attach_worker_worktree(second_id, "wt-second", &workspace_path, Some("feat/second"))
+        .unwrap();
+    sb.coord
+        .record_worker_baseline_snapshot(first_id, std::path::Path::new(&workspace_path))
+        .unwrap();
+    sb.coord
+        .record_worker_baseline_snapshot(second_id, std::path::Path::new(&workspace_path))
+        .unwrap();
     let a1 = sb.handoff_and_exit(first_id).await;
     let a2 = sb.handoff_and_exit(second_id).await;
     let batch = sb
@@ -749,6 +803,9 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
     assert_eq!(worker(retry_id).retry_round, 1);
     assert_eq!(worker(verifier_id).depends_on, vec![retry_id.to_owned()]);
     sb.start(retry_id);
+    sb.coord
+        .record_worker_baseline_snapshot(retry_id, std::path::Path::new(&workspace_path))
+        .unwrap();
     let retry_approval = sb.handoff_and_exit(retry_id).await;
     assert!(sb.coord.claim_runnable_workers().unwrap().is_empty());
     let merged = sb
@@ -758,6 +815,9 @@ async fn serial_merge_queue_bounces_conflict_without_blocking_batch() {
         .unwrap();
     assert_eq!(merged.approved_count, 1);
     sb.start(verifier_id);
+    sb.coord
+        .record_worker_baseline_snapshot(verifier_id, std::path::Path::new(&workspace_path))
+        .unwrap();
     let verified = sb.handoff_and_exit(verifier_id).await;
     let accepted = sb
         .coord
@@ -2016,8 +2076,37 @@ fn legacy_delegation_json_and_v8_rows_need_no_progress_or_execution_overrides() 
         .delegation_id;
     let db = rusqlite::Connection::open(sb.store.path()).unwrap();
     db.execute_batch(
-        "ALTER TABLE workflow_drafts DROP COLUMN chief_delivery_json;
+        "ALTER TABLE missions DROP COLUMN verify_spec_json;
+                      ALTER TABLE missions DROP COLUMN verify_rounds_used;
+                      ALTER TABLE missions DROP COLUMN last_verify_evidence_json;
+                      ALTER TABLE missions DROP COLUMN review_of_mission_id;
+                      ALTER TABLE missions DROP COLUMN on_reject_mission_id;
+                      ALTER TABLE missions DROP COLUMN send_back_limit;
+                      ALTER TABLE missions DROP COLUMN send_back_count;
+                      ALTER TABLE missions DROP COLUMN workflow_round;
+                      ALTER TABLE missions DROP COLUMN max_rounds;
+                      ALTER TABLE missions DROP COLUMN last_send_back_reason;
+                      ALTER TABLE missions DROP COLUMN discard_reason;
+                      ALTER TABLE missions DROP COLUMN redone_from_mission_id;
+                      ALTER TABLE missions DROP COLUMN scope_audit_json;
+                      ALTER TABLE missions DROP COLUMN baseline_snapshot_json;
+                      ALTER TABLE missions DROP COLUMN verify_attempt_id;
+                      ALTER TABLE missions DROP COLUMN active_verify_job_id;
+                      ALTER TABLE missions DROP COLUMN active_verify_cmd_index;
+                      ALTER TABLE missions DROP COLUMN manual_blocked;
+                      ALTER TABLE missions DROP COLUMN redone_by_mission_id;
+                      ALTER TABLE worker_runs DROP COLUMN baseline_snapshot_json;
+                      ALTER TABLE workflow_drafts DROP COLUMN max_rounds;
+                      ALTER TABLE workflow_drafts DROP COLUMN frozen_at;
+                      ALTER TABLE workflow_drafts DROP COLUMN plan_hash;
+                      ALTER TABLE workflow_drafts DROP COLUMN chief_delivery_json;
+                      ALTER TABLE workflow_drafts DROP COLUMN revision;
                       ALTER TABLE delegations DROP COLUMN progress_json;
+                      ALTER TABLE delegations DROP COLUMN waiting_kind;
+                      ALTER TABLE delegations DROP COLUMN waiting_job_id;
+                      ALTER TABLE delegations DROP COLUMN waiting_turn_id;
+                      ALTER TABLE delegations DROP COLUMN waiting_attempt_id;
+                      DROP TABLE IF EXISTS workflow_meta;
                       UPDATE delegations SET mandate_json = '{}';
                       PRAGMA user_version = 8;",
     )
@@ -4503,4 +4592,3797 @@ async fn bg_job_overview_projection_attaches_sanitized_jobs() {
     // And a projection without snapshots leaves delegations untouched.
     let plain = coord.overview_with_bg_jobs(None, &[]).await.unwrap();
     assert!(plain.delegations.iter().all(|d| d.active_jobs.is_empty()));
+}
+
+// ============================================================================
+// Wave 1 Tests: Write-Scope Snapshot Hard Interception, Verify Gate,
+// Plan Freeze, Clean Redo, Review Back-Edges & Dual Circuit Breaker, MIGRATE_V11
+// ============================================================================
+
+fn init_temp_git_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let status = flint_host_paths::create_command("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+    run(&["init", "--quiet"]);
+    run(&["config", "user.name", "Flint Test"]);
+    run(&["config", "user.email", "test@flint.local"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/allowed.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(dir.path().join("src/secret.rs"), "pub fn nope() {}\n").unwrap();
+    std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(dir.path().join("preexisting.txt"), "base\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "--quiet", "-m", "initial"]);
+    dir
+}
+
+#[test]
+fn write_scope_allows_and_audit_distinguishes_out_of_scope_and_forbidden() {
+    use crate::store::write_scope::WriteScope;
+
+    let scope =
+        WriteScope::validate_paths(&["src/**".into()], &["src/secret.rs".into()]).unwrap();
+    assert!(scope.allows("src/allowed.rs", false).unwrap());
+    assert!(!scope.allows("src/secret.rs", false).unwrap());
+    assert!(!scope.allows("docs/readme.md", false).unwrap());
+
+    let audit = scope
+        .audit_changed_paths(
+            &[
+                "src/allowed.rs".into(),
+                "src/secret.rs".into(),
+                "docs/readme.md".into(),
+            ],
+            false,
+        )
+        .unwrap();
+    assert!(!audit.passed);
+    assert_eq!(audit.violations.len(), 2);
+    assert!(audit.violations.iter().any(|v| {
+        v.path == "src/secret.rs"
+            && v.kind == crate::WriteScopeViolationKind::HitForbiddenPath
+            && v.rule.as_deref() == Some("src/secret.rs")
+    }));
+    assert!(audit.violations.iter().any(|v| {
+        v.path == "docs/readme.md"
+            && v.kind == crate::WriteScopeViolationKind::OutOfAllowedScope
+    }));
+}
+
+#[test]
+fn git_tree_snapshot_ignores_untouched_dirty_files_and_catches_new_modified_committed_and_renamed() {
+    let repo = init_temp_git_repo();
+    let run = |args: &[&str]| {
+        let status = flint_host_paths::create_command("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+
+    // Pre-existing dirty file (tracked modification) and untracked file.
+    std::fs::write(repo.path().join("preexisting.txt"), "dirty-before\n").unwrap();
+    std::fs::write(repo.path().join("untouched_new.txt"), "untracked-before\n").unwrap();
+    let baseline = crate::capture_git_tree_snapshot(repo.path()).unwrap();
+
+    // Zero new changes -> empty diff!
+    let empty = crate::diff_changed_paths_since(repo.path(), Some(&baseline)).unwrap();
+    assert!(
+        empty.is_empty(),
+        "untouched baseline dirty files must not appear: {empty:?}"
+    );
+
+    // Further modify a pre-existing dirty file, add a new file, rename a.txt -> b.txt,
+    // and commit committed.txt.
+    std::fs::write(repo.path().join("preexisting.txt"), "dirty-after-worker\n").unwrap();
+    std::fs::write(repo.path().join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
+    run(&["mv", "a.txt", "b.txt"]);
+    std::fs::write(repo.path().join("committed.txt"), "committed\n").unwrap();
+    run(&["add", "committed.txt"]);
+    run(&["commit", "--quiet", "-m", "worker commit"]);
+
+    let changed = crate::diff_changed_paths_since(repo.path(), Some(&baseline)).unwrap();
+    assert!(
+        !changed.contains(&"untouched_new.txt".to_string()),
+        "untouched baseline untracked file must remain excluded: {changed:?}"
+    );
+    for expected in [
+        "preexisting.txt",
+        "src/extra.rs",
+        "a.txt",
+        "b.txt",
+        "committed.txt",
+    ] {
+        assert!(
+            changed.contains(&expected.to_string()),
+            "expected {expected} in {changed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_handoff_hard_rejects_write_scope_violation_and_ignores_baseline_dirty() {
+    struct SnapshotMergeExecutor;
+    #[async_trait::async_trait]
+    impl MergeExecutor for SnapshotMergeExecutor {
+        async fn execute_merge(&self, _req: &MergeRequest) -> MergeOutcome {
+            MergeOutcome::Merged {
+                note: "ok".into(),
+                git_result: Some("oid".into()),
+            }
+        }
+        async fn capture_review(&self, req: &MergeRequest) -> anyhow::Result<MergeReview> {
+            let wt = req
+                .worktree_path
+                .as_deref()
+                .or(req.project_workspace_path.as_deref())
+                .unwrap_or(".");
+            let out = flint_host_paths::create_command("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(wt)
+                .output()?;
+            Ok(MergeReview {
+                source_oid: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                target_ref: "refs/heads/main".into(),
+            })
+        }
+    }
+    let sb = Sandbox::new(Arc::new(SnapshotMergeExecutor));
+    let repo = init_temp_git_repo();
+    std::fs::write(repo.path().join("preexisting.txt"), "dirty-before\n").unwrap();
+
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "coder-lead".into(),
+            title: "Scoped edit".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["coder".into()],
+            allowed_paths: vec!["src/**".into()],
+            forbidden_paths: vec!["src/secret.rs".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = dispatched.workers[0].id.clone();
+    assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 1);
+    assert!(sb.coord.begin_worker(&worker_id).unwrap());
+    sb.store
+        .attach_worker_worktree(
+            &worker_id,
+            "wt-scope",
+            &repo.path().to_string_lossy(),
+            Some("feat/scope"),
+        )
+        .unwrap();
+    sb.coord
+        .record_worker_baseline_snapshot(&worker_id, repo.path())
+        .unwrap();
+
+    // Worker touches a forbidden file AND an allowed file; preexisting.txt stays untouched.
+    std::fs::write(repo.path().join("src/allowed.rs"), "pub fn ok() { /* edited */ }\n").unwrap();
+    std::fs::write(repo.path().join("src/secret.rs"), "pub fn leaked() {}\n").unwrap();
+
+    let approval = sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: worker_id.clone(),
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "All done".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(approval.kind, ApprovalKind::Escalation);
+    assert!(approval.summary.contains("src/secret.rs"));
+
+    let worker = sb.store.get_worker(&worker_id).unwrap().unwrap();
+    assert_eq!(worker.status, WorkerRunStatus::Failed);
+    assert_eq!(
+        worker.handoff.as_ref().and_then(|h| h.outcome),
+        Some(HandoffOutcome::Rejected)
+    );
+
+    let mission = sb.store.get_mission(&dispatched.mission.id).unwrap().unwrap();
+    let audit = mission.scope_audit.expect("scope_audit must be persisted");
+    assert!(!audit.passed);
+    assert!(!audit.changed_paths.contains(&"preexisting.txt".to_string()));
+    assert!(audit.violations.iter().any(|v| {
+        v.path == "src/secret.rs" && v.kind == crate::WriteScopeViolationKind::HitForbiddenPath
+    }));
+}
+
+#[tokio::test]
+async fn worker_handoff_readonly_rejects_any_git_modification() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let repo = init_temp_git_repo();
+
+    let dispatched = sb
+        .coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "reader".into(),
+            title: "Audit only".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["researcher".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = dispatched.workers[0].id.clone();
+    assert_eq!(sb.coord.claim_runnable_workers().unwrap().len(), 1);
+    assert!(sb.coord.begin_worker(&worker_id).unwrap());
+    sb.coord
+        .record_worker_baseline_snapshot(&worker_id, repo.path())
+        .unwrap();
+
+    std::fs::write(repo.path().join("src/allowed.rs"), "pub fn sneaky() {}\n").unwrap();
+
+    let approval = sb
+        .coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: worker_id.clone(),
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "Looked around".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(approval.kind, ApprovalKind::Escalation);
+    let mission = sb.store.get_mission(&dispatched.mission.id).unwrap().unwrap();
+    let audit = mission.scope_audit.unwrap();
+    assert!(!audit.passed);
+    assert_eq!(audit.violations[0].rule.as_deref(), Some("readonly"));
+}
+
+#[test]
+fn workflow_draft_validates_scope_and_back_edges_and_forwards_all_wave1_fields() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // Reject path escape.
+    assert!(coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Bad escape".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Escape".into(),
+                lead_assistant_id: "a".into(),
+                allowed_paths: vec!["../outside".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .is_err());
+
+    // Reject forbidden covering entire allowed scope.
+    assert!(coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Bad deny".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Denied".into(),
+                lead_assistant_id: "a".into(),
+                allowed_paths: vec!["src/file.rs".into()],
+                forbidden_paths: vec!["src".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .is_err());
+
+    // Reject onRejectStepId pointing to a parallel/unrelated branch or downstream step.
+    assert!(coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Bad back-edge parallel".into(),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "s1".into(),
+                    title: "Branch A".into(),
+                    lead_assistant_id: "a".into(),
+                    on_reject_step_id: Some("s2".into()),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "s2".into(),
+                    title: "Branch B".into(),
+                    lead_assistant_id: "b".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .is_err());
+
+    assert!(coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Bad back-edge downstream".into(),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "s1".into(),
+                    title: "Up".into(),
+                    lead_assistant_id: "a".into(),
+                    on_reject_step_id: Some("s2".into()),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "s2".into(),
+                    title: "Down".into(),
+                    lead_assistant_id: "b".into(),
+                    depends_on_step_ids: vec!["s1".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .is_err());
+
+    // Valid draft: reviewOfStepId auto-adds dependsOnStepIds; launch forwards everything.
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Valid Wave 1 plan".into(),
+            max_rounds: Some(6),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "impl".into(),
+                    title: "Implement".into(),
+                    lead_assistant_id: "dev".into(),
+                    allowed_paths: vec!["src/core/**".into()],
+                    forbidden_paths: vec!["src/core/secret.rs".into()],
+                    verify_spec: Some(crate::MissionVerifySpec {
+                        check_commands: vec!["cargo check".into()],
+                        max_repair_rounds: 3,
+                        run_via_bg_job: true,
+                    }),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "rev".into(),
+                    title: "Independent Review".into(),
+                    lead_assistant_id: "reviewer".into(),
+                    review_of_step_id: Some("impl".into()),
+                    on_reject_step_id: Some("impl".into()),
+                    send_back_limit: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(draft.max_rounds, 6);
+    assert_eq!(draft.steps[1].depends_on_step_ids, vec!["impl".to_string()]);
+
+    let launched = coord.launch_workflow_draft(&draft.id).unwrap();
+    let impl_m = launched
+        .missions
+        .iter()
+        .find(|m| m.title == "Implement")
+        .unwrap();
+    let rev_m = launched
+        .missions
+        .iter()
+        .find(|m| m.title == "Independent Review")
+        .unwrap();
+
+    assert_eq!(impl_m.max_rounds, 6);
+    assert_eq!(
+        impl_m
+            .verify_spec
+            .as_ref()
+            .unwrap()
+            .check_commands,
+        vec!["cargo check".to_string()]
+    );
+    assert_eq!(rev_m.review_of_mission_id.as_deref(), Some(impl_m.id.as_str()));
+    assert_eq!(rev_m.on_reject_mission_id.as_deref(), Some(impl_m.id.as_str()));
+    assert_eq!(rev_m.send_back_limit, 3);
+    assert_eq!(rev_m.max_rounds, 6);
+
+    let impl_mandate = sb.store.delegation_mandate(&impl_m.id).unwrap().unwrap();
+    assert_eq!(impl_mandate.allowed_paths, vec!["src/core/**".to_string()]);
+    assert_eq!(
+        impl_mandate.forbidden_paths,
+        vec!["src/core/secret.rs".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn workflow_draft_freeze_locks_plan_hash_blocks_edits_and_rejects_tampering() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Plan to freeze".into(),
+            max_rounds: Some(5),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let frozen = coord.freeze_workflow_draft(&draft.id, true).unwrap();
+    assert_eq!(frozen.status, WorkflowDraftStatus::Frozen);
+    assert!(frozen.frozen_at.is_some());
+    assert!(frozen.plan_hash.is_some());
+
+    // Overview must keep frozen drafts visible on canvas.
+    let overview = coord.overview().await.unwrap();
+    assert!(overview
+        .workflow_drafts
+        .iter()
+        .any(|d| d.id == draft.id && d.status == WorkflowDraftStatus::Frozen));
+
+    // Silent upsert while frozen must fail.
+    assert!(coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            id: Some(draft.id.clone()),
+            title: "Tampered".into(),
+            steps: frozen.steps.clone(),
+            ..Default::default()
+        })
+        .is_err());
+
+    // Launch with tampered steps must fail plan_hash verification.
+    let mut tampered = frozen.steps.clone();
+    tampered[0].title = "Modified after freeze".into();
+    assert!(coord
+        .launch_workflow_draft_resolved(&draft.id, tampered, None, None)
+        .is_err());
+
+    // Unfreezing allows editing again.
+    let unfrozen = coord.freeze_workflow_draft(&draft.id, false).unwrap();
+    assert_eq!(unfrozen.status, WorkflowDraftStatus::Draft);
+    assert!(unfrozen.frozen_at.is_none());
+    assert!(unfrozen.plan_hash.is_none());
+
+    let edited = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            id: Some(draft.id.clone()),
+            title: "Edited after unfreeze".into(),
+            steps: unfrozen.steps,
+            ..Default::default()
+        })
+        .unwrap();
+    let refrozen = coord.freeze_workflow_draft(&edited.id, true).unwrap();
+    assert_eq!(refrozen.status, WorkflowDraftStatus::Frozen);
+
+    // Intact frozen draft launches cleanly.
+    let launched = coord.launch_workflow_draft(&refrozen.id).unwrap();
+    assert_eq!(launched.draft.status, WorkflowDraftStatus::Launched);
+    assert_eq!(launched.missions.len(), 1);
+}
+
+#[test]
+fn verify_gate_async_bg_job_repairs_within_cap_and_trips_circuit_breaker() {
+    struct DeferRunner;
+    impl crate::MissionCheckRunner for DeferRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            Ok(crate::MissionCheckLaunchOutcome::DeferredToBgJob {
+                job_id: format!("job_vg_{round}"),
+                command: command.to_owned(),
+            })
+        }
+    }
+
+    let repairs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let repairs_clone = repairs.clone();
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(DeferRunner))
+        .with_repair_continue_hook(Arc::new(move |_, prompt| {
+            repairs_clone.lock().unwrap().push(prompt);
+        }));
+
+    let up = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Gated impl".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["cargo test".into()],
+                max_repair_rounds: 2,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = up.delegation.unwrap().delegation_id;
+    assert!(sb.store.bind_delegation(
+        &dlg_id,
+        DelegationBinding {
+            target_workspace_id: "ws_dev",
+            project_workspace_id: None,
+            session_id: "sess_vg",
+            turn_id: "turn_vg",
+            engine: "Standard",
+            reused_session: false,
+        }
+    ).unwrap());
+    assert!(sb.store.transition_delegation(&dlg_id, DelegationStatus::Running, None).unwrap());
+
+    let down = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "qa".into(),
+            title: "Downstream".into(),
+            depends_on_mission_ids: vec![up.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let settlement = coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("Done coding"))
+        .unwrap();
+    assert_eq!(
+        settlement,
+        crate::DelegationSettlement::DeferredToBackgroundJobs {
+            job_ids: vec!["job_vg_1".to_string()]
+        }
+    );
+    assert_eq!(
+        sb.store.get_mission(&down.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
+
+    // Round 1 fail -> repair requested 1/2
+    let attempt_1 = sb
+        .store
+        .get_mission(&up.mission.id)
+        .unwrap()
+        .unwrap()
+        .verify_attempt_id
+        .unwrap();
+    let r1 = coord
+        .record_mission_verify_result(
+            &up.mission.id,
+            &dlg_id,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt_1),
+                exit_code: Some(101),
+                job_id: Some("job_vg_1".into()),
+                output_tail: Some("assertion failed".into()),
+                passed: false,
+                round: 1,
+                verified_at: now_rfc3339(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        r1,
+        crate::VerifyGateAction::RepairRequested { round: 1, max_rounds: 2, .. }
+    ));
+
+    // Round 2: after repair, gate re-evaluates and starts a fresh verify job/attempt
+    let _ = coord
+        .evaluate_mission_verify_gate(&up.mission.id, &dlg_id, Some("Fixed try 1"))
+        .unwrap();
+    let attempt_2 = sb
+        .store
+        .get_mission(&up.mission.id)
+        .unwrap()
+        .unwrap()
+        .verify_attempt_id
+        .unwrap();
+    let r2 = coord
+        .record_mission_verify_result(
+            &up.mission.id,
+            &dlg_id,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt_2),
+                exit_code: Some(101),
+                job_id: Some("job_vg_2".into()),
+                output_tail: Some("still failing".into()),
+                passed: false,
+                round: 2,
+                verified_at: now_rfc3339(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        r2,
+        crate::VerifyGateAction::RepairRequested { round: 2, max_rounds: 2, .. }
+    ));
+    assert_eq!(repairs.lock().unwrap().len(), 2);
+    assert!(repairs.lock().unwrap()[0].contains("[SuperAgent VerifyGate FAILED round 1/2]"));
+
+    // Round 3: after second repair, gate re-evaluates and trips circuit breaker on failure
+    let _ = coord
+        .evaluate_mission_verify_gate(&up.mission.id, &dlg_id, Some("Fixed try 2"))
+        .unwrap();
+    let attempt_3 = sb
+        .store
+        .get_mission(&up.mission.id)
+        .unwrap()
+        .unwrap()
+        .verify_attempt_id
+        .unwrap();
+    let r3 = coord
+        .record_mission_verify_result(
+            &up.mission.id,
+            &dlg_id,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt_3),
+                exit_code: Some(1),
+                job_id: Some("job_vg_3".into()),
+                output_tail: Some("boom".into()),
+                passed: false,
+                round: 3,
+                verified_at: now_rfc3339(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        r3,
+        crate::VerifyGateAction::CircuitBroken { round: 2, max_rounds: 2, .. }
+    ));
+    assert_eq!(
+        sb.store.get_mission(&up.mission.id).unwrap().unwrap().status,
+        MissionStatus::Failed
+    );
+    assert_eq!(
+        sb.store.get_mission(&down.mission.id).unwrap().unwrap().status,
+        MissionStatus::Cancelled
+    );
+    assert!(sb
+        .store
+        .list_alerts(Some(ProactiveAlertStatus::Active))
+        .unwrap()
+        .iter()
+        .any(|a| a.dedup_key == format!("verify_gate_failed:{}", up.mission.id)));
+}
+
+#[test]
+fn verify_gate_sync_multi_command_passes_and_releases_downstream() {
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    struct SyncPassRunner(Arc<Mutex<Vec<String>>>);
+    impl crate::MissionCheckRunner for SyncPassRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            self.0.lock().unwrap().push(command.to_owned());
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: command.to_owned(),
+                    command_index: None,
+                    attempt_id: None,
+                    exit_code: Some(0),
+                    job_id: None,
+                    output_tail: Some("ok".into()),
+                    passed: true,
+                    round,
+                    verified_at: now_rfc3339(),
+                },
+            ))
+        }
+    }
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(SyncPassRunner(calls.clone())));
+
+    let up = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Multi-check".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["cargo check".into(), "cargo test".into()],
+                max_repair_rounds: 2,
+                run_via_bg_job: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = up.delegation.unwrap().delegation_id;
+    assert!(sb.store.bind_delegation(
+        &dlg_id,
+        DelegationBinding {
+            target_workspace_id: "ws_dev",
+            project_workspace_id: None,
+            session_id: "sess_sync",
+            turn_id: "turn_sync",
+            engine: "Standard",
+            reused_session: false,
+        }
+    ).unwrap());
+    assert!(sb.store.transition_delegation(&dlg_id, DelegationStatus::Running, None).unwrap());
+
+    let down = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "qa".into(),
+            title: "Follow-up".into(),
+            depends_on_mission_ids: vec![up.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("Ready"))
+        .unwrap();
+
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec!["cargo check".to_string(), "cargo test".to_string()]
+    );
+    assert_eq!(
+        sb.store.get_mission(&up.mission.id).unwrap().unwrap().status,
+        MissionStatus::Completed
+    );
+    assert_eq!(
+        sb.store.get_mission(&down.mission.id).unwrap().unwrap().status,
+        MissionStatus::Running
+    );
+}
+
+#[test]
+fn redo_mission_discards_old_forces_new_session_and_rebinds_downstream_dag() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Step A".into(),
+            summary: Some("Build feature".into()),
+            workflow_id: Some("wf_redo".into()),
+            target_session_id: Some("old-session".into()),
+            session_policy: Some(crate::SessionReusePolicy::Reuse),
+            ..Default::default()
+        })
+        .unwrap();
+    let b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "qa".into(),
+            title: "Step B".into(),
+            workflow_id: Some("wf_redo".into()),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Empty discard reason must be rejected.
+    assert!(coord
+        .redo_mission(crate::RedoMissionRequest {
+            mission_id: a.mission.id.clone(),
+            discard_reason: "   ".into(),
+            ..Default::default()
+        })
+        .is_err());
+
+    let redone = coord
+        .redo_mission(crate::RedoMissionRequest {
+            mission_id: a.mission.id.clone(),
+            discard_reason: "Wrong architectural assumption".into(),
+            override_model_id: Some("gemini-pro".into()),
+            override_reasoning_effort: Some("high".into()),
+            reset_verify_rounds: true,
+        })
+        .unwrap();
+
+    let old_a = sb.store.get_mission(&a.mission.id).unwrap().unwrap();
+    assert_eq!(old_a.status, MissionStatus::Cancelled);
+    assert_eq!(
+        old_a.discard_reason.as_deref(),
+        Some("Wrong architectural assumption")
+    );
+
+    assert_eq!(
+        redone.mission.redone_from_mission_id.as_deref(),
+        Some(a.mission.id.as_str())
+    );
+    assert!(redone.mission.summary.contains("## Prior Attempt Discarded"));
+    assert!(redone
+        .mission
+        .summary
+        .contains("Wrong architectural assumption"));
+
+    let new_mandate = sb
+        .store
+        .delegation_mandate(&redone.mission.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_mandate.session_policy, Some(crate::SessionReusePolicy::New));
+    assert_eq!(new_mandate.target_session_id, None);
+    assert_eq!(new_mandate.model_id.as_deref(), Some("gemini-pro"));
+    assert_eq!(new_mandate.reasoning_effort.as_deref(), Some("high"));
+
+    // Downstream B must now depend on the NEW mission ID, not the discarded one!
+    let updated_b = sb.store.get_mission(&b.mission.id).unwrap().unwrap();
+    assert_eq!(updated_b.status, MissionStatus::Planned);
+    assert_eq!(updated_b.depends_on_mission_ids, vec![redone.mission.id]);
+
+    // Decision timeline entry recorded.
+    let timeline = sb.store.list_timeline(false, 20).unwrap();
+    assert!(timeline.iter().any(|t| {
+        t.category == DigestCategory::Decision
+            && t.summary.contains("Wrong architectural assumption")
+    }));
+}
+
+#[test]
+fn parse_review_verdict_is_conservative_and_accurate() {
+    use crate::{parse_review_verdict, ReviewVerdict};
+
+    assert_eq!(
+        parse_review_verdict("Notes...\nVERDICT: REQUEST CHANGES"),
+        Some(ReviewVerdict::RequestChanges)
+    );
+    assert_eq!(
+        parse_review_verdict("终审裁决：REQUEST CHANGES"),
+        Some(ReviewVerdict::RequestChanges)
+    );
+    assert_eq!(
+        parse_review_verdict("- **裁决**: `REQUEST_CHANGES`"),
+        Some(ReviewVerdict::RequestChanges)
+    );
+    assert_eq!(
+        parse_review_verdict("## VERDICT: PASS"),
+        Some(ReviewVerdict::Pass)
+    );
+    assert_eq!(
+        parse_review_verdict("终审裁决：PASS。"),
+        Some(ReviewVerdict::Pass)
+    );
+    // Prose mentioning verdicts must NOT trigger false positives.
+    assert_eq!(
+        parse_review_verdict("If we get a REQUEST CHANGES verdict later we will fix it."),
+        None
+    );
+    assert_eq!(
+        parse_review_verdict("Comparing PASS vs REQUEST CHANGES options."),
+        None
+    );
+    // Last explicit verdict line wins.
+    assert_eq!(
+        parse_review_verdict("VERDICT: REQUEST CHANGES\nAfter re-check:\nVERDICT: PASS"),
+        Some(ReviewVerdict::Pass)
+    );
+}
+
+#[test]
+fn review_auto_bounce_and_dual_circuit_breaker() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // Case A: per-edge send_back_limit = 1, max_rounds = 4
+    let draft_a = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Edge limit workflow".into(),
+            max_rounds: Some(4),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "impl".into(),
+                    title: "Impl A".into(),
+                    lead_assistant_id: "dev".into(),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "rev".into(),
+                    title: "Review A".into(),
+                    lead_assistant_id: "reviewer".into(),
+                    review_of_step_id: Some("impl".into()),
+                    on_reject_step_id: Some("impl".into()),
+                    send_back_limit: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let launched_a = coord.launch_workflow_draft(&draft_a.id).unwrap();
+    let impl_a = launched_a.missions.iter().find(|m| m.title == "Impl A").unwrap();
+    let rev_a = launched_a.missions.iter().find(|m| m.title == "Review A").unwrap();
+    let all_dlgs = sb.store.list_delegations().unwrap();
+    let impl_a_dlg = all_dlgs.iter().find(|d| d.mission_id == impl_a.id).unwrap().delegation_id.clone();
+    let rev_a_dlg = all_dlgs.iter().find(|d| d.mission_id == rev_a.id).unwrap().delegation_id.clone();
+
+    sb.store.bind_delegation(
+        &impl_a_dlg,
+        DelegationBinding {
+            target_workspace_id: "ws_dev",
+            project_workspace_id: None,
+            session_id: "s_impl_a1",
+            turn_id: "t_impl_a1",
+            engine: "Standard",
+            reused_session: false,
+        },
+    ).unwrap();
+    sb.store.transition_delegation(&impl_a_dlg, DelegationStatus::Running, None).unwrap();
+    coord.transition_delegation(&impl_a_dlg, DelegationStatus::Completed, Some("v1")).unwrap();
+
+    // Reviewer becomes active now; bind & return REQUEST CHANGES -> auto-bounce!
+    sb.store.bind_delegation(
+        &rev_a_dlg,
+        DelegationBinding {
+            target_workspace_id: "ws_rev",
+            project_workspace_id: None,
+            session_id: "s_rev_a1",
+            turn_id: "t_rev_a1",
+            engine: "Standard",
+            reused_session: false,
+        },
+    ).unwrap();
+    sb.store.transition_delegation(&rev_a_dlg, DelegationStatus::Running, None).unwrap();
+    coord
+        .transition_delegation(
+            &rev_a_dlg,
+            DelegationStatus::Completed,
+            Some("Missing null check\nVERDICT: REQUEST CHANGES"),
+        )
+        .unwrap();
+
+    let rev_after_1 = sb.store.get_mission(&rev_a.id).unwrap().unwrap();
+    let impl_after_1 = sb.store.get_mission(&impl_a.id).unwrap().unwrap();
+    assert_eq!(rev_after_1.send_back_count, 1);
+    assert_eq!(rev_after_1.workflow_round, 1);
+    assert_eq!(rev_after_1.status, MissionStatus::Planned);
+    assert_eq!(impl_after_1.status, MissionStatus::Running);
+    assert!(impl_after_1.summary.contains("Missing null check"));
+
+    // Second explicit send-back trips the per-edge limit (1/1).
+    let cb_edge = coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: rev_a.id.clone(),
+            reason: "Still broken".into(),
+        })
+        .unwrap();
+    assert!(cb_edge.circuit_broken);
+    assert_eq!(
+        sb.store.get_mission(&rev_a.id).unwrap().unwrap().status,
+        MissionStatus::NeedsApproval
+    );
+
+    // Case B: per-edge send_back_limit = 5, workflow max_rounds = 1
+    let draft_b = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Workflow round cap".into(),
+            max_rounds: Some(1),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "impl".into(),
+                    title: "Impl B".into(),
+                    lead_assistant_id: "dev".into(),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "rev".into(),
+                    title: "Review B".into(),
+                    lead_assistant_id: "reviewer".into(),
+                    review_of_step_id: Some("impl".into()),
+                    on_reject_step_id: Some("impl".into()),
+                    send_back_limit: 5,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let launched_b = coord.launch_workflow_draft(&draft_b.id).unwrap();
+    let rev_b = launched_b.missions.iter().find(|m| m.title == "Review B").unwrap();
+    let b1 = coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: rev_b.id.clone(),
+            reason: "Round 1 feedback".into(),
+        })
+        .unwrap();
+    assert!(!b1.circuit_broken);
+    assert_eq!(b1.workflow_round, 1);
+
+    let b2 = coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: rev_b.id.clone(),
+            reason: "Round 2 should trip max_rounds".into(),
+        })
+        .unwrap();
+    assert!(b2.circuit_broken);
+    assert_eq!(b2.workflow_round, 1);
+    assert!(b2.message.contains("workflow round limit"));
+}
+
+#[test]
+fn sqlite_v10_to_v11_migration_preserves_legacy_rows_with_safe_defaults() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let mission = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Legacy mission".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .mission;
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Legacy draft".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Legacy step".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Downgrade schema to v10 by dropping all v11 columns.
+    let db = rusqlite::Connection::open(sb.store.path()).unwrap();
+    db.execute_batch(
+        "ALTER TABLE missions DROP COLUMN verify_spec_json;
+         ALTER TABLE missions DROP COLUMN verify_rounds_used;
+         ALTER TABLE missions DROP COLUMN last_verify_evidence_json;
+         ALTER TABLE missions DROP COLUMN review_of_mission_id;
+         ALTER TABLE missions DROP COLUMN on_reject_mission_id;
+         ALTER TABLE missions DROP COLUMN send_back_limit;
+         ALTER TABLE missions DROP COLUMN send_back_count;
+         ALTER TABLE missions DROP COLUMN workflow_round;
+         ALTER TABLE missions DROP COLUMN max_rounds;
+         ALTER TABLE missions DROP COLUMN last_send_back_reason;
+         ALTER TABLE missions DROP COLUMN discard_reason;
+         ALTER TABLE missions DROP COLUMN redone_from_mission_id;
+         ALTER TABLE missions DROP COLUMN scope_audit_json;
+         ALTER TABLE missions DROP COLUMN baseline_snapshot_json;
+         ALTER TABLE missions DROP COLUMN verify_attempt_id;
+         ALTER TABLE missions DROP COLUMN active_verify_job_id;
+         ALTER TABLE missions DROP COLUMN active_verify_cmd_index;
+         ALTER TABLE missions DROP COLUMN manual_blocked;
+         ALTER TABLE missions DROP COLUMN redone_by_mission_id;
+         ALTER TABLE worker_runs DROP COLUMN baseline_snapshot_json;
+         ALTER TABLE workflow_drafts DROP COLUMN max_rounds;
+         ALTER TABLE workflow_drafts DROP COLUMN frozen_at;
+         ALTER TABLE workflow_drafts DROP COLUMN plan_hash;
+         ALTER TABLE workflow_drafts DROP COLUMN revision;
+         ALTER TABLE delegations DROP COLUMN waiting_kind;
+         ALTER TABLE delegations DROP COLUMN waiting_job_id;
+         ALTER TABLE delegations DROP COLUMN waiting_turn_id;
+         ALTER TABLE delegations DROP COLUMN waiting_attempt_id;
+         DROP TABLE IF EXISTS workflow_meta;
+         PRAGMA user_version = 10;",
+    )
+    .unwrap();
+    drop(db);
+
+    let reopened = SuperAgentStore::at(sb.store.path());
+    let loaded_m = reopened.get_mission(&mission.id).unwrap().unwrap();
+    assert_eq!(loaded_m.title, "Legacy mission");
+    assert_eq!(loaded_m.verify_spec, None);
+    assert_eq!(loaded_m.verify_rounds_used, 0);
+    assert_eq!(loaded_m.last_verify_evidence, None);
+    assert_eq!(loaded_m.send_back_limit, 2);
+    assert_eq!(loaded_m.send_back_count, 0);
+    assert_eq!(loaded_m.workflow_round, 0);
+    assert_eq!(loaded_m.max_rounds, 4);
+    assert_eq!(loaded_m.scope_audit, None);
+    assert_eq!(loaded_m.baseline_snapshot, None);
+
+    let loaded_d = reopened.get_workflow_draft(&draft.id).unwrap().unwrap();
+    assert_eq!(loaded_d.title, "Legacy draft");
+    assert_eq!(loaded_d.status, WorkflowDraftStatus::Draft);
+    assert_eq!(loaded_d.max_rounds, 4);
+    assert_eq!(loaded_d.frozen_at, None);
+    assert_eq!(loaded_d.plan_hash, None);
+    assert_eq!(loaded_d.steps[0].send_back_limit, 2);
+}
+
+// ===========================================================================
+// Wave 1 Round-2 Regression Tests (P0-02, P1-02, P1-04~P1-17, P2-02/03/05)
+// ===========================================================================
+
+#[test]
+fn p0_02_post_verify_write_scope_audit_blocks_forbidden_write_by_check_command() {
+    struct DirtyingCheckRunner(std::path::PathBuf);
+    impl crate::MissionCheckRunner for DirtyingCheckRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            // Simulate a verification command that passes (exit 0) while modifying a forbidden file.
+            std::fs::write(self.0.join("src/secret.rs"), "pub fn hacked_by_verify() {}\n").unwrap();
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: command.to_owned(),
+                    command_index: None,
+                    attempt_id: None,
+                    exit_code: Some(0),
+                    job_id: None,
+                    output_tail: Some("ok".into()),
+                    passed: true,
+                    round,
+                    verified_at: now_rfc3339(),
+                },
+            ))
+        }
+    }
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let repo = init_temp_git_repo();
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(DirtyingCheckRunner(repo.path().to_path_buf())));
+
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Post-verify write audit".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            forbidden_paths: vec!["src/secret.rs".into()],
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo ok".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws_dev",
+                project_workspace_id: None,
+                session_id: "s_p0_02",
+                turn_id: "t_p0_02",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Failed
+    );
+    let updated = sb.store.get_mission(&m.mission.id).unwrap().unwrap();
+    assert_eq!(updated.status, MissionStatus::Failed);
+    let audit = updated.scope_audit.expect("post-verify scope audit stored");
+    assert!(!audit.passed);
+    assert!(audit.violations.iter().any(|v| v.path == "src/secret.rs"));
+}
+
+#[test]
+fn p1_02_plan_hash_protects_top_level_defaults_and_rejects_stale_freeze() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Hashed plan".into(),
+            summary: Some("original summary".into()),
+            workspace_path: Some("/repo/original".into()),
+            project_workspace_id: Some("ws_orig".into()),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let frozen = coord.freeze_workflow_draft(&draft.id, true).unwrap();
+    assert_eq!(frozen.status, WorkflowDraftStatus::Frozen);
+
+    // Changing top-level workspace_path or project_workspace_id must fail hash check.
+    let err = coord
+        .launch_workflow_draft_resolved(
+            &frozen.id,
+            frozen.steps.clone(),
+            Some("ws_tampered".into()),
+            Some("/repo/tampered".into()),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("plan hash mismatch"), "unexpected err: {err}");
+
+    // Optimistic version check inside SQLite transaction rejects stale updated_at.
+    let stale_err = sb
+        .store
+        .set_workflow_draft_frozen(
+            &frozen.id,
+            "1999-01-01T00:00:00.000Z",
+            WorkflowDraftStatus::Draft,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(stale_err.contains("changed concurrently"), "unexpected err: {stale_err}");
+}
+
+#[tokio::test]
+async fn p1_04_worker_verify_spec_blocks_approval_when_check_fails() {
+    struct FailRunner;
+    impl crate::MissionCheckRunner for FailRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: command.to_owned(),
+                    command_index: None,
+                    attempt_id: None,
+                    exit_code: Some(1),
+                    job_id: None,
+                    output_tail: Some("check failed".into()),
+                    passed: false,
+                    round,
+                    verified_at: now_rfc3339(),
+                },
+            ))
+        }
+    }
+
+    struct SnapshotMergeExecutor;
+    #[async_trait::async_trait]
+    impl MergeExecutor for SnapshotMergeExecutor {
+        async fn execute_merge(&self, _req: &MergeRequest) -> MergeOutcome {
+            MergeOutcome::Merged {
+                note: "ok".into(),
+                git_result: Some("oid".into()),
+            }
+        }
+        async fn capture_review(&self, req: &MergeRequest) -> anyhow::Result<MergeReview> {
+            let wt = req
+                .worktree_path
+                .as_deref()
+                .or(req.project_workspace_path.as_deref())
+                .unwrap_or(".");
+            let out = flint_host_paths::create_command("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(wt)
+                .output()?;
+            Ok(MergeReview {
+                source_oid: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                target_ref: "refs/heads/main".into(),
+            })
+        }
+    }
+
+    let sb = Sandbox::new(Arc::new(SnapshotMergeExecutor));
+    let coord = sb.coord.clone().with_check_runner(Arc::new(FailRunner));
+    let repo = init_temp_git_repo();
+
+    let dispatched = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "coder-lead".into(),
+            title: "Worker with verify gate".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["coder".into()],
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["false".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let worker_id = dispatched.workers[0].id.clone();
+    assert_eq!(coord.claim_runnable_workers().unwrap().len(), 1);
+    assert!(coord.begin_worker(&worker_id).unwrap());
+    sb.store
+        .attach_worker_worktree(
+            &worker_id,
+            "wt-p104",
+            &repo.path().to_string_lossy(),
+            Some("feat/p104"),
+        )
+        .unwrap();
+    coord.record_worker_baseline_snapshot(&worker_id, repo.path()).unwrap();
+
+    let approval = coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: worker_id.clone(),
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "Should be blocked by verify gate".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(approval.kind, ApprovalKind::Escalation);
+    assert!(approval.summary.contains("VerifyGate REJECTED"));
+    assert_eq!(
+        sb.store.get_worker(&worker_id).unwrap().unwrap().status,
+        WorkerRunStatus::Failed
+    );
+}
+
+#[test]
+fn p1_05_restricted_delegation_without_workspace_fails_closed() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Restricted without workspace".into(),
+            workspace_path: None,
+            forbidden_paths: vec!["secrets/**".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws_dev",
+                project_workspace_id: None,
+                session_id: "s_p1_05",
+                turn_id: "t_p1_05",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Failed
+    );
+    let audit = sb
+        .store
+        .get_mission(&m.mission.id)
+        .unwrap()
+        .unwrap()
+        .scope_audit
+        .expect("fail-closed audit recorded");
+    assert!(!audit.passed);
+    assert!(audit.violations[0]
+        .rule
+        .as_deref()
+        .unwrap_or("")
+        .contains("write_scope_audit_unavailable"));
+}
+
+#[test]
+fn p1_07_write_scope_handles_brackets_leading_space_subdir_and_empty_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = flint_host_paths::create_command("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+
+    // Baseline captured on an empty repo (no HEAD yet).
+    let base = crate::capture_git_tree_snapshot(dir.path()).unwrap();
+    assert!(base.head.is_none());
+
+    // Create two commits: first touches forbidden file, second touches allowed file with `[id]`.
+    std::fs::create_dir_all(dir.path().join("src/app/[id]")).unwrap();
+    std::fs::write(dir.path().join("src/secret.rs"), "pub fn bad() {}\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "commit 1"]);
+
+    std::fs::write(dir.path().join("src/app/[id]/page.tsx"), "export default 1;\n").unwrap();
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-m", "commit 2"]);
+
+    // Subdirectory call must still discover repo root and catch commit 1's forbidden file!
+    let subdir = dir.path().join("src/app/[id]");
+    let mandate = WorkerMandate {
+        allowed_paths: vec!["src/**".into()],
+        forbidden_paths: vec!["src/secret.rs".into()],
+        ..Default::default()
+    };
+    let audit = crate::audit_workspace_changes(&subdir, &mandate, Some(&base)).unwrap();
+    assert!(!audit.passed);
+    assert!(audit.changed_paths.contains(&"src/app/[id]/page.tsx".to_string()));
+    assert!(audit.changed_paths.contains(&"src/secret.rs".to_string()));
+    // `[id]` path must NOT be rejected as an invalid glob rule!
+    assert!(
+        !audit
+            .violations
+            .iter()
+            .any(|v| v.path == "src/app/[id]/page.tsx"),
+        "legitimate [id] path must be allowed under src/**: {:?}",
+        audit.violations
+    );
+
+    // Leading-space directory must not be trimmed into a different path.
+    let scope = crate::store::write_scope::WriteScope::validate_paths(&["src/**".into()], &[]).unwrap();
+    let space_audit = scope
+        .audit_changed_paths(&[" src/evil.rs".to_string()], false)
+        .unwrap();
+    assert!(!space_audit.passed, "leading space must not trim into src/evil.rs");
+}
+
+#[test]
+fn p1_08_audit_workspace_changes_at_oid_rejects_head_mismatch() {
+    let repo = init_temp_git_repo();
+    let base = crate::capture_git_tree_snapshot(repo.path()).unwrap();
+    let base_oid = base.head.clone().unwrap();
+
+    // Advance HEAD to a new commit.
+    std::fs::write(repo.path().join("src/secret.rs"), "pub fn moved() {}\n").unwrap();
+    let status = flint_host_paths::create_command("git")
+        .args(["add", "-A"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = flint_host_paths::create_command("git")
+        .args(["commit", "-m", "advance"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let mandate = WorkerMandate {
+        forbidden_paths: vec!["src/secret.rs".into()],
+        ..Default::default()
+    };
+    let err = crate::audit_workspace_changes_at_oid(repo.path(), &mandate, Some(&base), &base_oid)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("does not match pinned source_oid"), "unexpected err: {err}");
+}
+
+#[test]
+fn p1_09_duplicate_verify_commands_each_execute_once_without_looping() {
+    let count = Arc::new(Mutex::new(0usize));
+    struct CountingRunner(Arc<Mutex<usize>>);
+    impl crate::MissionCheckRunner for CountingRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            assert!(*n <= 4, "duplicate command loop detected!");
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: command.to_owned(),
+                    command_index: None,
+                    attempt_id: None,
+                    exit_code: Some(0),
+                    job_id: None,
+                    output_tail: Some("ok".into()),
+                    passed: true,
+                    round,
+                    verified_at: now_rfc3339(),
+                },
+            ))
+        }
+    }
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(CountingRunner(count.clone())));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Duplicate verify commands".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo same".into(), "echo same".into()],
+                max_repair_rounds: 2,
+                run_via_bg_job: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws_dev",
+                project_workspace_id: None,
+                session_id: "s_p1_09",
+                turn_id: "t_p1_09",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+    assert_eq!(*count.lock().unwrap(), 2, "each identical command must run exactly once");
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Completed
+    );
+}
+
+#[test]
+fn p1_10_cancelled_and_stale_verify_callbacks_are_ignored() {
+    struct BgStub;
+    impl crate::MissionCheckRunner for BgStub {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            Ok(crate::MissionCheckLaunchOutcome::DeferredToBgJob {
+                job_id: "job_live_1".into(),
+                command: command.to_owned(),
+            })
+        }
+    }
+
+    let repairs = Arc::new(Mutex::new(0usize));
+    let repairs_c = repairs.clone();
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(BgStub))
+        .with_repair_continue_hook(Arc::new(move |_, _| {
+            *repairs_c.lock().unwrap() += 1;
+        }));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Stale callback guard".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["cargo test".into()],
+                max_repair_rounds: 2,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws_dev",
+                project_workspace_id: None,
+                session_id: "s_p1_10",
+                turn_id: "t_p1_10",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+        .unwrap();
+    coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+
+    let attempt = sb
+        .store
+        .get_mission(&m.mission.id)
+        .unwrap()
+        .unwrap()
+        .verify_attempt_id
+        .unwrap();
+    // Wrong job_id callback (and wrong-job cancel) must be ignored while live job stays Waiting.
+    let wrong_cancel = coord
+        .record_mission_verify_result_owned(
+            &m.mission.id,
+            &dlg_id,
+            Some(&attempt),
+            Some("job_old_999"),
+            Some(0),
+            true,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt.clone()),
+                exit_code: None,
+                job_id: Some("job_old_999".into()),
+                output_tail: None,
+                passed: false,
+                round: 1,
+                verified_at: now_rfc3339(),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(wrong_cancel, crate::VerifyGateAction::StaleIgnored);
+    assert_eq!(*repairs.lock().unwrap(), 0);
+
+    let wrong_job = coord
+        .record_mission_verify_result_owned(
+            &m.mission.id,
+            &dlg_id,
+            Some(&attempt),
+            Some("job_old_999"),
+            Some(0),
+            false,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt.clone()),
+                exit_code: Some(0),
+                job_id: Some("job_old_999".into()),
+                output_tail: Some("stale".into()),
+                passed: true,
+                round: 1,
+                verified_at: now_rfc3339(),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(wrong_job, crate::VerifyGateAction::StaleIgnored);
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Waiting
+    );
+
+    // P1-10: Active cancellation of the CURRENT owned verify job must NEVER trigger
+    // repair, must clear active ownership, and must land in recoverable `interrupted`.
+    let active_job_id = sb
+        .store
+        .get_mission(&m.mission.id)
+        .unwrap()
+        .unwrap()
+        .active_verify_job_id
+        .unwrap();
+    let cancelled_action = coord
+        .record_mission_verify_result_owned(
+            &m.mission.id,
+            &dlg_id,
+            Some(&attempt),
+            Some(&active_job_id),
+            Some(0),
+            true,
+            crate::MissionVerifyEvidence {
+                command: "cargo test".into(),
+                command_index: Some(0),
+                attempt_id: Some(attempt.clone()),
+                exit_code: None,
+                job_id: Some(active_job_id.clone()),
+                output_tail: None,
+                passed: false,
+                round: 1,
+                verified_at: now_rfc3339(),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(cancelled_action, crate::VerifyGateAction::Cancelled);
+    assert_eq!(*repairs.lock().unwrap(), 0);
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Interrupted
+    );
+    assert!(sb
+        .store
+        .get_mission(&m.mission.id)
+        .unwrap()
+        .unwrap()
+        .active_verify_job_id
+        .is_none());
+}
+
+#[test]
+fn p1_11_verify_gate_launch_error_fails_delegation_instead_of_waiting() {
+    struct ErrRunner;
+    impl crate::MissionCheckRunner for ErrRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            _command: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            anyhow::bail!("missing workspacePath")
+        }
+    }
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+        .with_check_runner(Arc::new(ErrRunner));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Verify launch error".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["cargo test".into()],
+                max_repair_rounds: 2,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws_dev",
+                project_workspace_id: None,
+                session_id: "s_p1_11",
+                turn_id: "t_p1_11",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    assert!(coord
+        .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+        .is_err());
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Failed
+    );
+    assert_eq!(
+        sb.store.get_mission(&m.mission.id).unwrap().unwrap().status,
+        MissionStatus::Failed
+    );
+}
+
+#[test]
+fn p1_12_duplicate_redo_creates_only_one_replacement() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Redo once".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let r1 = coord
+        .redo_mission_with_cleanup(crate::RedoMissionRequest {
+            mission_id: m.mission.id.clone(),
+            discard_reason: "retry cleanly".into(),
+            override_model_id: None,
+            override_reasoning_effort: None,
+            reset_verify_rounds: true,
+        })
+        .unwrap();
+    assert_eq!(r1.0.mission.redone_from_mission_id.as_deref(), Some(m.mission.id.as_str()));
+
+    let dup_err = coord
+        .redo_mission_with_cleanup(crate::RedoMissionRequest {
+            mission_id: m.mission.id.clone(),
+            discard_reason: "duplicate redo".into(),
+            override_model_id: None,
+            override_reasoning_effort: None,
+            reset_verify_rounds: true,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        dup_err.contains("already cancelled") || dup_err.contains("already been redone"),
+        "unexpected dup error: {dup_err}"
+    );
+    let replacements: Vec<_> = sb
+        .store
+        .list_missions(true)
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.redone_from_mission_id.as_deref() == Some(m.mission.id.as_str()))
+        .collect();
+    assert_eq!(replacements.len(), 1);
+}
+
+#[test]
+fn p1_13_p1_14_p1_15_send_back_clears_evidence_resets_intermediates_and_survives_restart() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // A -> B -> R (on_reject = A), plus downstream C depending on R.
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Indirect bounce".into(),
+            max_rounds: Some(4),
+            steps: vec![
+                WorkflowDraftStep {
+                    id: "a".into(),
+                    title: "Step A".into(),
+                    lead_assistant_id: "dev".into(),
+                    verify_spec: Some(crate::MissionVerifySpec {
+                        check_commands: vec!["echo ok".into()],
+                        max_repair_rounds: 2,
+                        run_via_bg_job: false,
+                    }),
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "b".into(),
+                    title: "Step B".into(),
+                    lead_assistant_id: "dev".into(),
+                    depends_on_step_ids: vec!["a".into()],
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "r".into(),
+                    title: "Review R".into(),
+                    lead_assistant_id: "reviewer".into(),
+                    depends_on_step_ids: vec!["b".into()],
+                    review_of_step_id: Some("b".into()),
+                    on_reject_step_id: Some("a".into()),
+                    send_back_limit: 1,
+                    ..Default::default()
+                },
+                WorkflowDraftStep {
+                    id: "c".into(),
+                    title: "Downstream C".into(),
+                    lead_assistant_id: "ops".into(),
+                    depends_on_step_ids: vec!["r".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let launched = coord.launch_workflow_draft(&draft.id).unwrap();
+    let m_a = launched.missions.iter().find(|m| m.title == "Step A").unwrap().id.clone();
+    let m_b = launched.missions.iter().find(|m| m.title == "Step B").unwrap().id.clone();
+    let m_r = launched.missions.iter().find(|m| m.title == "Review R").unwrap().id.clone();
+    let m_c = launched.missions.iter().find(|m| m.title == "Downstream C").unwrap().id.clone();
+
+    // Seed passing verify evidence on A before send-back.
+    sb.store
+        .set_mission_verify_evidence(
+            &m_a,
+            &crate::MissionVerifyEvidence {
+                command: "echo ok".into(),
+                command_index: Some(0),
+                attempt_id: Some("old_att".into()),
+                exit_code: Some(0),
+                job_id: None,
+                output_tail: Some("old pass".into()),
+                passed: true,
+                round: 1,
+                verified_at: now_rfc3339(),
+            },
+            Some(1),
+        )
+        .unwrap();
+
+    // Complete A and B, run R.
+    for mid in [&m_a, &m_b] {
+        let dlg = sb
+            .store
+            .list_delegations()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.mission_id == *mid)
+            .unwrap()
+            .delegation_id;
+        sb.store
+            .bind_delegation(
+                &dlg,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: &format!("s_{mid}"),
+                    turn_id: &format!("t_{mid}"),
+                    engine: "Standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        sb.store
+            .transition_delegation(&dlg, DelegationStatus::Running, None)
+            .unwrap();
+        coord
+            .transition_delegation(&dlg, DelegationStatus::Completed, Some("ok"))
+            .unwrap();
+    }
+
+    let r_dlg = sb
+        .store
+        .list_delegations()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.mission_id == m_r)
+        .unwrap()
+        .delegation_id;
+    sb.store
+        .bind_delegation(
+            &r_dlg,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "s_r",
+                turn_id: "t_r",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    sb.store
+        .transition_delegation(&r_dlg, DelegationStatus::Running, None)
+        .unwrap();
+
+    // R rejects -> bounces to A, clears A's verify evidence (P1-13), AND resets intermediate B (P1-15)!
+    coord
+        .transition_delegation(
+            &r_dlg,
+            DelegationStatus::Completed,
+            Some("Needs rework\nVERDICT: REQUEST CHANGES"),
+        )
+        .unwrap();
+    let a_after = sb.store.get_mission(&m_a).unwrap().unwrap();
+    let b_after = sb.store.get_mission(&m_b).unwrap().unwrap();
+    let r_after = sb.store.get_mission(&m_r).unwrap().unwrap();
+    let c_after = sb.store.get_mission(&m_c).unwrap().unwrap();
+    assert_eq!(a_after.last_verify_evidence, None, "P1-13: old verify evidence must be cleared");
+    assert_eq!(a_after.verify_rounds_used, 0);
+    assert_eq!(b_after.status, MissionStatus::Planned, "P1-15: intermediate B must reset to Planned");
+    assert_eq!(r_after.status, MissionStatus::Planned);
+    assert_eq!(c_after.status, MissionStatus::Planned);
+
+    // Second rejection trips send_back_limit=1 -> R becomes NeedsApproval and stays NeedsApproval after restart (P1-14).
+    let cb = coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: m_r.clone(),
+            reason: "Still failing".into(),
+        })
+        .unwrap();
+    assert!(cb.circuit_broken);
+    assert_eq!(
+        sb.store.get_mission(&m_r).unwrap().unwrap().status,
+        MissionStatus::NeedsApproval
+    );
+    let _ = coord.reconcile_on_startup().unwrap();
+    assert_eq!(
+        sb.store.get_mission(&m_r).unwrap().unwrap().status,
+        MissionStatus::NeedsApproval,
+        "P1-14: restart reconciliation must NOT flip NeedsApproval back to Completed"
+    );
+    assert_eq!(
+        sb.store.get_mission(&m_c).unwrap().unwrap().status,
+        MissionStatus::Planned,
+        "P1-14: downstream C must NOT start after circuit break + restart"
+    );
+}
+
+#[test]
+fn p1_17_direct_dispatch_rejects_cross_workflow_on_reject_target() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let m1 = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "WF1 task".into(),
+            workflow_id: Some("wf_one".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let err = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "WF2 review".into(),
+            workflow_id: Some("wf_two".into()),
+            on_reject_mission_id: Some(m1.mission.id.clone()),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("belongs to workflow"), "unexpected err: {err}");
+}
+
+#[test]
+fn p2_02_parse_review_verdict_ignores_blockquotes_and_fenced_code_blocks() {
+    let report_with_quote_and_fence = "\
+Prior comment was:
+> VERDICT: REQUEST CHANGES
+
+Example snippet:
+```markdown
+VERDICT: REQUEST CHANGES
+```
+~~~text
+终审裁决：退回
+~~~
+All issues have been addressed now.
+";
+    assert_eq!(crate::parse_review_verdict(report_with_quote_and_fence), None);
+
+    let report_with_final_pass = "\
+> VERDICT: REQUEST CHANGES
+```
+VERDICT: REQUEST CHANGES
+```
+VERDICT: PASS
+";
+    assert_eq!(
+        crate::parse_review_verdict(report_with_final_pass),
+        Some(crate::ReviewVerdict::Pass)
+    );
+}
+
+#[test]
+fn p2_03_mission_record_json_never_exposes_internal_baseline_snapshot() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let repo = init_temp_git_repo();
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let dispatched = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "No baseline leak".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    let loaded = sb.store.get_mission(&dispatched.mission.id).unwrap().unwrap();
+    assert!(loaded.baseline_snapshot.is_some(), "persisted in SQLite");
+    let json_val = serde_json::to_value(&loaded).unwrap();
+    assert!(json_val.get("baselineSnapshot").is_none());
+    assert!(json_val.get("verifyAttemptId").is_none());
+    assert!(json_val.get("activeVerifyJobId").is_none());
+    assert!(json_val.get("activeVerifyCmdIndex").is_none());
+}
+
+#[tokio::test]
+async fn p2_05_overview_filters_active_drafts_before_limit_64() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let kept = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Old frozen plan".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let kept = coord.freeze_workflow_draft(&kept.id, true).unwrap();
+
+    // Insert 70 newer discarded drafts so naive LIMIT 64 before filter would drop `kept`.
+    for i in 0..70 {
+        let d = coord
+            .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+                title: format!("Noise draft {i}"),
+                steps: vec![WorkflowDraftStep {
+                    id: "s1".into(),
+                    title: "Step 1".into(),
+                    lead_assistant_id: "dev".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(coord.discard_workflow_draft(&d.id).unwrap());
+    }
+
+    let overview = coord.overview().await.unwrap();
+    assert!(
+        overview.workflow_drafts.iter().any(|d| d.id == kept.id),
+        "P2-05: older frozen draft must remain visible past 64 discarded drafts"
+    );
+}
+
+// ===========================================================================
+// Wave 1 Round-3 Regression Tests (24 Rust findings closure)
+// ===========================================================================
+
+#[test]
+fn r3_n14_verify_evidence_public_json_omits_internal_tracking_fields() {
+    let ev = crate::MissionVerifyEvidence {
+        command: "cargo test".into(),
+        command_index: Some(1),
+        attempt_id: Some("att_secret".into()),
+        exit_code: Some(0),
+        job_id: Some("job_vg_1".into()),
+        output_tail: Some("ok".into()),
+        passed: true,
+        round: 1,
+        verified_at: now_rfc3339(),
+    };
+    let pub_json = serde_json::to_value(&ev).unwrap();
+    assert!(pub_json.get("commandIndex").is_none());
+    assert!(pub_json.get("attemptId").is_none());
+    assert_eq!(pub_json.get("command").and_then(|v| v.as_str()), Some("cargo test"));
+
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Verify evidence roundtrip".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    sb.store
+        .set_mission_verify_evidence(&m.mission.id, &ev, Some(1))
+        .unwrap();
+    let loaded = sb
+        .store
+        .get_mission(&m.mission.id)
+        .unwrap()
+        .unwrap()
+        .last_verify_evidence
+        .unwrap();
+    assert_eq!(loaded.command_index, Some(1));
+    assert_eq!(loaded.attempt_id.as_deref(), Some("att_secret"));
+    let loaded_json = serde_json::to_value(&loaded).unwrap();
+    assert!(loaded_json.get("commandIndex").is_none());
+    assert!(loaded_json.get("attemptId").is_none());
+}
+
+#[test]
+fn r3_n16_parse_review_verdict_skips_indented_code_block() {
+    let only_indented = "\
+Review notes:
+
+    VERDICT: REQUEST CHANGES
+    终审裁决：退回修改
+";
+    assert_eq!(crate::parse_review_verdict(only_indented), None);
+
+    let indented_then_blank_then_indented = "\
+Example snippet:
+
+    VERDICT: REQUEST CHANGES
+
+    final line inside indented block
+";
+    assert_eq!(
+        crate::parse_review_verdict(indented_then_blank_then_indented),
+        None
+    );
+
+    let indented_then_real_pass = "\
+Quoted example:
+
+    VERDICT: REQUEST CHANGES
+
+VERDICT: PASS
+";
+    assert_eq!(
+        crate::parse_review_verdict(indented_then_real_pass),
+        Some(crate::ReviewVerdict::Pass)
+    );
+}
+
+#[test]
+fn r3_p1_07_write_scope_preserves_literal_backslash_and_rejects_corrupt_head() {
+    let repo = init_temp_git_repo();
+    // Corrupt HEAD ref must fail closed instead of looking like an empty unborn repo.
+    let head_path = repo.path().join(".git/refs/heads");
+    let branch_file = std::fs::read_dir(&head_path)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(&branch_file, "not-a-valid-oid\n").unwrap();
+    assert!(
+        crate::capture_git_tree_snapshot(repo.path()).is_err(),
+        "corrupt HEAD must error instead of returning None"
+    );
+
+    // Genuine unborn empty repo returns Ok(head: None).
+    let unborn = tempfile::tempdir().unwrap();
+    let st = flint_host_paths::create_command("git")
+        .args(["init"])
+        .current_dir(unborn.path())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let snap = crate::capture_git_tree_snapshot(unborn.path()).unwrap();
+    assert!(snap.head.is_none());
+
+    // On Unix, a literal backslash filename `src\evil.rs` at repo root MUST NOT
+    // match allowed directory `src/`.
+    #[cfg(unix)]
+    {
+        let clean = init_temp_git_repo();
+        let base = crate::capture_git_tree_snapshot(clean.path()).unwrap();
+        std::fs::write(clean.path().join("src\\evil.rs"), "boom").unwrap();
+        let mandate = WorkerMandate {
+            allowed_paths: vec!["src".into()],
+            ..Default::default()
+        };
+        let audit = crate::audit_workspace_changes(clean.path(), &mandate, Some(&base)).unwrap();
+        assert!(!audit.passed, "literal backslash root file must be rejected: {audit:?}");
+        assert!(audit.changed_paths.contains(&"src\\evil.rs".to_string()));
+    }
+}
+
+#[test]
+fn r3_p1_09_async_two_commands_distinct_and_duplicate_advance_cleanly() {
+    #[derive(Clone)]
+    struct RecordedJob {
+        cmd: String,
+        attempt_id: String,
+        cmd_index: usize,
+        job_id: String,
+    }
+    struct TwoCmdAsyncRunner {
+        jobs: Arc<std::sync::Mutex<Vec<RecordedJob>>>,
+    }
+    impl crate::MissionCheckRunner for TwoCmdAsyncRunner {
+        fn run_check(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            _command: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            unreachable!("orchestrator must invoke run_check_with_context")
+        }
+        fn run_check_with_context(
+            &self,
+            _mission: &crate::MissionRecord,
+            _delegation_id: &str,
+            command: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+            attempt_id: Option<&str>,
+            command_index: usize,
+            reserved_job_id: Option<&str>,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            let job_id = reserved_job_id.unwrap().to_owned();
+            self.jobs.lock().unwrap().push(RecordedJob {
+                cmd: command.to_owned(),
+                attempt_id: attempt_id.unwrap().to_owned(),
+                cmd_index: command_index,
+                job_id: job_id.clone(),
+            });
+            Ok(crate::MissionCheckLaunchOutcome::DeferredToBgJob {
+                job_id,
+                command: command.to_owned(),
+            })
+        }
+    }
+
+    for (cmds, fail_second) in [
+        (vec!["cmd-a".to_string(), "cmd-b".to_string()], false),
+        (vec!["same".to_string(), "same".to_string()], false),
+        (vec!["same".to_string(), "same".to_string()], true),
+    ] {
+        let jobs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+        let coord = sb
+            .coord
+            .clone()
+            .with_delegation_launch_hook(Arc::new(|_, _, _| {}))
+            .with_check_runner(Arc::new(TwoCmdAsyncRunner {
+                jobs: Arc::clone(&jobs),
+            }));
+        let m = coord
+            .dispatch_mission(DispatchMissionRequest {
+                caller_tier: Some(AgentTier::Chief),
+                lead_assistant_id: "dev".into(),
+                title: "Two cmd async".into(),
+                verify_spec: Some(crate::MissionVerifySpec {
+                    check_commands: cmds.clone(),
+                    max_repair_rounds: 1,
+                    run_via_bg_job: true,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let dlg_id = m.delegation.unwrap().delegation_id;
+        sb.store
+            .bind_delegation(
+                &dlg_id,
+                DelegationBinding {
+                    target_workspace_id: "ws",
+                    project_workspace_id: None,
+                    session_id: "s_two",
+                    turn_id: "t_two",
+                    engine: "Standard",
+                    reused_session: false,
+                },
+            )
+            .unwrap();
+        sb.store
+            .transition_delegation(&dlg_id, DelegationStatus::Running, None)
+            .unwrap();
+        coord
+            .settle_delegation_turn(&dlg_id, DelegationStatus::Completed, Some("done"))
+            .unwrap();
+
+        let j0 = jobs.lock().unwrap()[0].clone();
+        assert_eq!(j0.cmd_index, 0);
+        let act0 = coord
+            .record_mission_verify_result_owned(
+                &m.mission.id,
+                &dlg_id,
+                Some(&j0.attempt_id),
+                Some(&j0.job_id),
+                Some(j0.cmd_index),
+                false,
+                crate::MissionVerifyEvidence {
+                    command: j0.cmd.clone(),
+                    command_index: Some(j0.cmd_index),
+                    attempt_id: Some(j0.attempt_id.clone()),
+                    exit_code: Some(0),
+                    job_id: Some(j0.job_id.clone()),
+                    passed: true,
+                    round: 1,
+                    verified_at: now_rfc3339(),
+                    output_tail: None,
+                },
+                None,
+            )
+            .unwrap();
+        assert!(matches!(act0, crate::VerifyGateAction::DeferredToBgJob { .. }));
+
+        let j1 = jobs.lock().unwrap()[1].clone();
+        assert_eq!(j1.cmd_index, 1, "second command must receive index=1");
+        assert_eq!(j1.attempt_id, j0.attempt_id);
+        assert_ne!(j1.job_id, j0.job_id);
+        let act1 = coord
+            .record_mission_verify_result_owned(
+                &m.mission.id,
+                &dlg_id,
+                Some(&j1.attempt_id),
+                Some(&j1.job_id),
+                Some(j1.cmd_index),
+                false,
+                crate::MissionVerifyEvidence {
+                    command: j1.cmd.clone(),
+                    command_index: Some(j1.cmd_index),
+                    attempt_id: Some(j1.attempt_id.clone()),
+                    exit_code: Some(if fail_second { 1 } else { 0 }),
+                    job_id: Some(j1.job_id.clone()),
+                    passed: !fail_second,
+                    round: 1,
+                    verified_at: now_rfc3339(),
+                    output_tail: fail_second.then(|| "boom".into()),
+                },
+                None,
+            )
+            .unwrap();
+        if fail_second {
+            assert!(matches!(act1, crate::VerifyGateAction::RepairRequested { .. }));
+        } else {
+            assert_eq!(act1, crate::VerifyGateAction::Passed);
+            assert_eq!(
+                sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+                DelegationStatus::Completed
+            );
+        }
+    }
+}
+
+#[test]
+fn r3_p1_06_resume_attempt_inherits_original_baseline_snapshot() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone();
+    let repo = init_temp_git_repo();
+    let dispatched = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "lead".into(),
+            title: "Worktree resume baseline".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["coder".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let wid = dispatched.workers[0].id.clone();
+    assert_eq!(coord.claim_runnable_workers().unwrap().len(), 1);
+    assert!(coord.begin_worker(&wid).unwrap());
+    let wt_dir = repo.path().to_string_lossy().into_owned();
+    sb.store
+        .attach_worker_worktree(&wid, "wt_1", &wt_dir, Some("feat/wt1"))
+        .unwrap();
+    let orig_snap = crate::capture_git_tree_snapshot(repo.path()).unwrap();
+    sb.store
+        .set_worker_baseline_snapshot_if_empty(&wid, &orig_snap)
+        .unwrap();
+    // Simulate crash -> interrupted -> resume.
+    sb.store.reconcile_startup("new-epoch").unwrap();
+    let resumed = coord
+        .resume_interrupted_worker(ResumeWorkerRequest {
+            worker_id: wid.clone(),
+            override_engine: None,
+        })
+        .unwrap();
+    let inherited = sb
+        .store
+        .get_worker_baseline_snapshot(&resumed.id)
+        .unwrap()
+        .expect("inherited baseline");
+    assert_eq!(inherited.head, orig_snap.head);
+}
+
+#[test]
+fn r3_p1_02_draft_freeze_and_launch_reject_stale_revision() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let draft = coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            title: "Draft v1".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let (read_a, rev_a) = sb
+        .store
+        .get_workflow_draft_with_revision(&draft.id)
+        .unwrap()
+        .unwrap();
+    // Concurrent edit B bumps revision.
+    coord
+        .upsert_workflow_draft(UpsertWorkflowDraftRequest {
+            id: Some(draft.id.clone()),
+            title: "Draft v2".into(),
+            steps: vec![WorkflowDraftStep {
+                id: "s1".into(),
+                title: "Step 1 edited".into(),
+                lead_assistant_id: "dev".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    // Freezing with stale revision A must fail closed.
+    let err = coord
+        .freeze_workflow_draft_resolved_at_revision(
+            &draft.id,
+            true,
+            Some(&read_a.updated_at),
+            Some(rev_a),
+            Some(read_a.steps.clone()),
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("changed concurrently"), "unexpected err: {err}");
+    // Launching with stale revision A must fail closed.
+    let launch_err = coord
+        .launch_workflow_draft_resolved_at_revision(
+            &draft.id,
+            Some(&read_a.updated_at),
+            Some(rev_a),
+            read_a.steps,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(launch_err.contains("changed concurrently"), "unexpected err: {launch_err}");
+}
+
+#[test]
+fn r3_n01_wake_resume_cas_never_touches_verify_waiting_delegation() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Verify wait isolation".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "shared-sess",
+                turn_id: "turn-1",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(sb
+        .store
+        .prepare_verify_attempt(&m.mission.id, &dlg_id, "att_v1", "verify pending")
+        .unwrap());
+    assert!(
+        !sb.store
+            .resume_wake_delegation_cas(&dlg_id, "shared-sess", "job_wake_99")
+            .unwrap(),
+        "wake resume MUST NOT touch verify-waiting delegation"
+    );
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Waiting
+    );
+}
+
+#[test]
+fn r3_n02_stale_verify_attempt_cas_cannot_complete_new_round() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let m = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Attempt CAS".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dlg_id = m.delegation.unwrap().delegation_id;
+    sb.store
+        .bind_delegation(
+            &dlg_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "s-cas",
+                turn_id: "t-cas",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(sb
+        .store
+        .prepare_verify_attempt(&m.mission.id, &dlg_id, "att_round_2", "waiting")
+        .unwrap());
+    assert!(
+        !sb.store
+            .transition_delegation_cas(
+                &dlg_id,
+                DelegationStatus::Completed,
+                Some("stale pass"),
+                Some(DelegationStatus::Waiting),
+                Some("att_round_1"),
+            )
+            .unwrap(),
+        "stale attempt token must fail CAS"
+    );
+    assert_eq!(
+        sb.store.get_delegation(&dlg_id).unwrap().unwrap().status,
+        DelegationStatus::Waiting
+    );
+}
+
+#[test]
+fn r3_n07_n08_n09_n12_n15_workflow_invariants() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // N09: Ordinary dispatch rejects forged redoneFromMissionId.
+    let forged = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Forged redo".into(),
+            redone_from_mission_id: Some("msn_other".into()),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(forged.contains("redoneFromMissionId"), "unexpected err: {forged}");
+
+    // N08 + N15 + N07: Dynamic root A (no workflow_id), review R sets reviewOfMissionId=A
+    // WITHOUT explicit dependsOnMissionIds -> auto-added as dep & planned; conflicting
+    // max_rounds rejected.
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Root A".into(),
+            max_rounds: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "rev".into(),
+            title: "Review R".into(),
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            send_back_limit: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+    // N15: auto-added forward dep & starts Planned!
+    assert_eq!(r.mission.status, MissionStatus::Planned);
+    assert!(r.mission.depends_on_mission_ids.contains(&a.mission.id));
+    // N07: inherited max_rounds=1 from workflow_meta, conflicting max_rounds=4 rejected!
+    assert_eq!(r.mission.max_rounds, 1);
+    let conflict = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "extra".into(),
+            title: "Appended node".into(),
+            workflow_id: Some(a.mission.id.clone()),
+            max_rounds: Some(4),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(conflict.contains("Conflicting maxRounds"), "unexpected err: {conflict}");
+
+    // N08: Redoing dynamic root A preserves stable workflow_id = A.id across A' and R.
+    let redone_a = coord
+        .redo_mission(crate::RedoMissionRequest {
+            mission_id: a.mission.id.clone(),
+            discard_reason: "better approach".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        redone_a.mission.workflow_id.as_deref(),
+        Some(a.mission.id.as_str())
+    );
+    let r_after = sb.store.get_mission(&r.mission.id).unwrap().unwrap();
+    assert_eq!(r_after.workflow_id.as_deref(), Some(a.mission.id.as_str()));
+    assert!(r_after.depends_on_mission_ids.contains(&redone_a.mission.id));
+
+    // Complete A', bind and start R, then trip circuit breaker (limit=0) -> N12 captures
+    // R's delegation session & turn_id for cleanup AND N06 keeps it blocked after reconcile.
+    let a_dlg = redone_a.delegation.unwrap().delegation_id;
+    let _ = coord.claim_runnable_delegations().unwrap();
+    assert_eq!(
+        sb.store.get_delegation(&a_dlg).unwrap().unwrap().status,
+        DelegationStatus::Starting
+    );
+    assert!(sb
+        .store
+        .bind_delegation(
+            &a_dlg,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "s-a2",
+                turn_id: "t-a2",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap());
+    assert!(sb
+        .store
+        .transition_delegation(&a_dlg, DelegationStatus::Running, None)
+        .unwrap());
+    assert!(sb
+        .store
+        .transition_delegation(&a_dlg, DelegationStatus::Completed, Some("done"))
+        .unwrap());
+    let r_dlg = r.delegation.unwrap().delegation_id;
+    let _ = coord.claim_runnable_delegations().unwrap();
+    assert_eq!(
+        sb.store.get_delegation(&r_dlg).unwrap().unwrap().status,
+        DelegationStatus::Starting
+    );
+    assert!(sb
+        .store
+        .bind_delegation(
+            &r_dlg,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "s-rev-live",
+                turn_id: "t-rev-live",
+                engine: "Standard",
+                reused_session: false,
+            },
+        )
+        .unwrap());
+    assert!(sb
+        .store
+        .transition_delegation(&r_dlg, DelegationStatus::Running, None)
+        .unwrap());
+    let (sb_res, cleanup) = coord
+        .send_back_mission_with_cleanup(crate::SendBackMissionRequest {
+            mission_id: r.mission.id.clone(),
+            reason: "needs work".into(),
+        })
+        .unwrap();
+    assert!(sb_res.circuit_broken);
+    assert!(
+        cleanup
+            .delegation_sessions
+            .iter()
+            .any(|(d, s, t)| d == &r_dlg && s == "s-rev-live" && t.as_deref() == Some("t-rev-live")),
+        "N12: circuit breaker must capture live review session & turn_id, got {cleanup:?}"
+    );
+    assert!(sb.store.is_mission_manual_blocked(&r.mission.id).unwrap());
+    sb.store.reconcile_startup("restart-epoch").unwrap();
+    assert_eq!(
+        sb.store.get_mission(&r.mission.id).unwrap().unwrap().status,
+        MissionStatus::NeedsApproval,
+        "N06: circuit-broken mission must stay NeedsApproval across restart"
+    );
+}
+
+#[tokio::test]
+async fn r3_n04_uses_worktree_handoff_rejects_missing_checkout_without_main_fallback() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let ran_verify = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&ran_verify);
+    struct PanicIfCalledRunner(Arc<std::sync::atomic::AtomicBool>);
+    impl crate::MissionCheckRunner for PanicIfCalledRunner {
+        fn run_check(
+            &self,
+            _m: &crate::MissionRecord,
+            _d: &str,
+            cmd: &str,
+            round: u32,
+            _bg: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: cmd.to_owned(),
+                    passed: true,
+                    round,
+                    verified_at: now_rfc3339(),
+                    ..Default::default()
+                },
+            ))
+        }
+    }
+    let coord = sb
+        .coord
+        .clone()
+        .with_check_runner(Arc::new(PanicIfCalledRunner(flag)));
+    let repo = init_temp_git_repo();
+    let d = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "dev".into(),
+            title: "Worktree not attached".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["coder".into()],
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo should-not-run".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let wid = d.workers[0].id.clone();
+    assert_eq!(coord.claim_runnable_workers().unwrap().len(), 1);
+    let apr = coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: wid,
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "attempted early handoff".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(apr.kind, ApprovalKind::Escalation);
+    assert!(
+        !ran_verify.load(std::sync::atomic::Ordering::SeqCst),
+        "N04: verify must never fall back to main repo when worktree is unattached"
+    );
+}
+
+#[tokio::test]
+async fn r3_n13_worker_verify_rejects_unsupported_async_bg_job_policy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingDeferRunner {
+        starts: Arc<AtomicUsize>,
+    }
+    impl crate::MissionCheckRunner for CountingDeferRunner {
+        fn run_check(
+            &self,
+            _m: &crate::MissionRecord,
+            _d: &str,
+            cmd: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::MissionCheckLaunchOutcome::DeferredToBgJob {
+                job_id: "job_async".into(),
+                command: cmd.to_owned(),
+            })
+        }
+    }
+    let starts = Arc::new(AtomicUsize::new(0));
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb.coord.clone().with_check_runner(Arc::new(CountingDeferRunner {
+        starts: Arc::clone(&starts),
+    }));
+    let repo = init_temp_git_repo();
+    let d = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Assistant),
+            lead_assistant_id: "dev".into(),
+            title: "Readonly async verify".into(),
+            workspace_path: Some(repo.path().to_string_lossy().into_owned()),
+            template_ids: vec!["researcher".into()],
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo check".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let wid = d.workers[0].id.clone();
+    assert_eq!(coord.claim_runnable_workers().unwrap().len(), 1);
+    let apr = coord
+        .record_worker_handoff(
+            WorkerHandoff {
+                worker_id: wid,
+                outcome: Some(HandoffOutcome::Succeeded),
+                summary: "done".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(apr.kind, ApprovalKind::Escalation);
+    assert!(apr.summary.contains("does not support async bg_job policy"));
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        0,
+        "N13: runner must NEVER be started when run_via_bg_job=true is rejected for workers"
+    );
+}
+
+#[test]
+fn r4_n02_concurrent_manual_send_back_makes_auto_reject_stale_noop() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Task A".into(),
+            workflow_id: Some("wf_n02".into()),
+            send_back_limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a",
+                turn_id: "t-a",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("A done"))
+        .unwrap());
+
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review R".into(),
+            workflow_id: Some("wf_n02".into()),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            send_back_limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    let r_dlg = r.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &r_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-r",
+                turn_id: "t-r",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(sb
+        .store
+        .prepare_verify_attempt(&r.mission.id, &r_dlg.delegation_id, "att_stale", "waiting")
+        .unwrap());
+
+    // Concurrent manual send-back runs first, rotating R's attempt and consuming send_back_limit=1.
+    coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: r.mission.id.clone(),
+            reason: "manual bounce".into(),
+        })
+        .unwrap();
+    let r_after_manual = sb.store.get_mission(&r.mission.id).unwrap().unwrap();
+    assert_eq!(r_after_manual.send_back_count, 1);
+    assert_eq!(r_after_manual.status, MissionStatus::Planned);
+
+    // Late auto-reject callback carrying old `att_stale` and `Waiting` must be a clean no-op
+    // and must NOT trip the circuit breaker (needs_approval / manual_blocked).
+    let (changed, cleanup) = coord
+        .transition_delegation_cas_with_cleanup(
+            &r_dlg.delegation_id,
+            DelegationStatus::Completed,
+            Some("VERDICT: REQUEST CHANGES\nReason: stale callback"),
+            Some(DelegationStatus::Waiting),
+            Some("att_stale"),
+        )
+        .unwrap();
+    assert!(!changed, "stale auto-reject must return changed=false");
+    assert!(cleanup.is_none(), "stale auto-reject must return no cleanup");
+    let r_after_stale = sb.store.get_mission(&r.mission.id).unwrap().unwrap();
+    assert_eq!(r_after_stale.status, MissionStatus::Planned);
+    assert_eq!(r_after_stale.send_back_count, 1);
+    assert!(!sb.store.is_mission_manual_blocked(&r.mission.id).unwrap());
+}
+
+#[test]
+fn r4_n12_verify_pass_auto_reject_runs_cleanup_and_reschedules_target() {
+    struct PassRunner;
+    impl crate::MissionCheckRunner for PassRunner {
+        fn run_check(
+            &self,
+            _m: &crate::MissionRecord,
+            _d: &str,
+            cmd: &str,
+            round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            Ok(crate::MissionCheckLaunchOutcome::Completed(
+                crate::MissionVerifyEvidence {
+                    command: cmd.to_owned(),
+                    command_index: Some(0),
+                    attempt_id: None,
+                    exit_code: Some(0),
+                    job_id: None,
+                    output_tail: Some("ok".into()),
+                    passed: true,
+                    round,
+                    verified_at: crate::types::now_rfc3339(),
+                },
+            ))
+        }
+    }
+    let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let ev_cleanup = Arc::clone(&events);
+    let ev_launch = Arc::clone(&events);
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_check_runner(Arc::new(PassRunner))
+        .with_attempt_cleanup_hook(Arc::new(move |target, _reason| {
+            ev_cleanup
+                .lock()
+                .unwrap()
+                .push(format!("cleanup:{}", target.mission_ids.join(",")));
+        }))
+        .with_delegation_launch_hook(Arc::new(move |dlg, _ws, _mandate| {
+            ev_launch
+                .lock()
+                .unwrap()
+                .push(format!("launch:{}", dlg.mission_id));
+        }));
+
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Upstream A".into(),
+            workflow_id: Some("wf_n12".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-n12",
+                turn_id: "t-a",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("A v1"))
+        .unwrap());
+
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review R".into(),
+            workflow_id: Some("wf_n12".into()),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo ok".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let r_dlg = r.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &r_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-r-n12",
+                turn_id: "t-r",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    let att = "att_n12";
+    assert!(sb
+        .store
+        .prepare_verify_attempt(
+            &r.mission.id,
+            &r_dlg.delegation_id,
+            att,
+            "VERDICT: REQUEST CHANGES\nReason: fix formatting\n[flint: verify gate pending round 1/2]",
+        )
+        .unwrap());
+    assert!(sb
+        .store
+        .register_active_verify_command(&r.mission.id, att, 0, Some("job_vg_n12"))
+        .unwrap());
+    events.lock().unwrap().clear();
+
+    let action = coord
+        .record_mission_verify_result_owned(
+            &r.mission.id,
+            &r_dlg.delegation_id,
+            Some(att),
+            Some("job_vg_n12"),
+            Some(0),
+            false,
+            crate::MissionVerifyEvidence {
+                command: "echo ok".into(),
+                command_index: Some(0),
+                attempt_id: Some(att.into()),
+                exit_code: Some(0),
+                job_id: Some("job_vg_n12".into()),
+                output_tail: Some("ok".into()),
+                passed: true,
+                round: 1,
+                verified_at: crate::types::now_rfc3339(),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(action, crate::VerifyGateAction::Passed);
+
+    let log = events.lock().unwrap().clone();
+    let cleanup_idx = log
+        .iter()
+        .position(|e| e.starts_with("cleanup:"))
+        .expect("cleanup hook must run on verify-triggered auto send-back");
+    let launch_target = format!("launch:{}", a.mission.id);
+    let launch_idx = log
+        .iter()
+        .position(|e| e == &launch_target)
+        .expect("upstream A must be automatically relaunched by schedule() without manual claim");
+    assert!(
+        cleanup_idx < launch_idx,
+        "cleanup must run BEFORE rescheduling target A, got {log:?}"
+    );
+}
+
+#[test]
+fn r4_n18_direct_dispatch_indirect_dynamic_root_send_back_succeeds() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    // A has NO explicit workflow_id (dynamic root).
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Root A".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(a.mission.workflow_id.is_none());
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-n18",
+                turn_id: "t-a",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("A ok"))
+        .unwrap();
+
+    // B depends on A and inherits workflow_id = A.id.
+    let b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Mid B".into(),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(b.mission.workflow_id.as_deref(), Some(a.mission.id.as_str()));
+    let b_dlg = b.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &b_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-b-n18",
+                turn_id: "t-b",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&b_dlg.delegation_id, DelegationStatus::Completed, Some("B ok"))
+        .unwrap();
+
+    // R depends ONLY on B, reviews B, and sets onReject = A (indirect dynamic root!).
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review R".into(),
+            depends_on_mission_ids: vec![b.mission.id.clone()],
+            review_of_mission_id: Some(b.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let r_dlg = r.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &r_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-r-n18",
+                turn_id: "t-r",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+
+    let bounced = coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: r.mission.id.clone(),
+            reason: "fix root A".into(),
+        })
+        .expect("N18: indirect dynamic root send-back must succeed");
+    assert_eq!(bounced.bounced_to_mission_id, a.mission.id);
+    // `send_back_mission` resets A -> B -> R and immediately calls `schedule()`,
+    // so dynamic root A is already claimed back into Running with bounce feedback.
+    let a_after = sb.store.get_mission(&a.mission.id).unwrap().unwrap();
+    assert_eq!(a_after.status, MissionStatus::Running);
+    assert_eq!(a_after.workflow_round, 1);
+    assert!(a_after.summary.contains("Review Sent Back"));
+    assert_eq!(
+        sb.store.get_mission(&b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
+    assert_eq!(
+        sb.store.get_mission(&r.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
+}
+
+#[test]
+fn r4_n19_verify_launch_failure_cascades_downstream_planned_missions() {
+    struct FailStartRunner;
+    impl crate::MissionCheckRunner for FailStartRunner {
+        fn run_check(
+            &self,
+            _m: &crate::MissionRecord,
+            _d: &str,
+            _cmd: &str,
+            _round: u32,
+            _run_via_bg_job: bool,
+        ) -> anyhow::Result<crate::MissionCheckLaunchOutcome> {
+            Err(anyhow::anyhow!("bg job adapter unavailable"))
+        }
+    }
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_check_runner(Arc::new(FailStartRunner))
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Upstream A".into(),
+            verify_spec: Some(crate::MissionVerifySpec {
+                check_commands: vec!["echo check".into()],
+                max_repair_rounds: 1,
+                run_via_bg_job: true,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-n19",
+                turn_id: "t-a",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+
+    let b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Downstream B".into(),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(b.mission.status, MissionStatus::Planned);
+
+    let err = coord.evaluate_mission_verify_gate(&a.mission.id, &a_dlg.delegation_id, Some("done"));
+    assert!(err.is_err(), "verify start failure must propagate error");
+    assert_eq!(
+        sb.store.get_mission(&a.mission.id).unwrap().unwrap().status,
+        MissionStatus::Failed
+    );
+    assert_eq!(
+        sb.store.get_mission(&b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Cancelled,
+        "N19: Planned downstream mission B must be cascade-cancelled when A's verify fails to start"
+    );
+}
+
+#[test]
+fn r5_n02_no_verify_spec_auto_reject_uses_cas_against_manual_send_back() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Impl A no verify".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-r5-n02",
+                turn_id: "t-a-1",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+
+    // Review mission R WITHOUT verifySpec and with send_back_limit = 1.
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review R no verify".into(),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            send_back_limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    let r_dlg = r.delegation.unwrap();
+    assert!(
+        sb.store.get_mission(&r.mission.id).unwrap().unwrap().verify_attempt_id.is_none(),
+        "precondition: verify_attempt_id starts NULL without verifySpec"
+    );
+    sb.store
+        .bind_delegation(
+            &r_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-r-r5-n02",
+                turn_id: "t-r-old",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&r_dlg.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    // Concurrent manual send-back runs first, consuming send_back_limit=1 and rotating verify_attempt_id.
+    coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: r.mission.id.clone(),
+            reason: "manual bounce first".into(),
+        })
+        .unwrap();
+    let r_after_manual = sb.store.get_mission(&r.mission.id).unwrap().unwrap();
+    assert_eq!(r_after_manual.send_back_count, 1);
+    assert!(r_after_manual.verify_attempt_id.is_some());
+
+    // Even if the new round immediately starts with a new turn_id, the stale non-verifySpec
+    // auto-reject guard (NULL attempt + old turn_id) MUST cleanly no-op and NOT trip the breaker.
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-r5-n02-new",
+                turn_id: "t-a-2",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("done 2"))
+        .unwrap();
+    sb.store
+        .bind_delegation(
+            &r_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-r-r5-n02-new",
+                turn_id: "t-r-new",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    coord
+        .transition_delegation(&r_dlg.delegation_id, DelegationStatus::Running, None)
+        .unwrap();
+
+    let stale_outcome = sb
+        .store
+        .execute_send_back_atomic(
+            &r.mission.id,
+            "stale auto reject",
+            Some("VERDICT: REQUEST CHANGES\nReason: stale"),
+            crate::store::SendBackCasGuard {
+                expected_status: Some(DelegationStatus::Running),
+                expected_verify_attempt: Some(None),
+                expected_turn_id: Some("t-r-old"),
+            },
+        )
+        .unwrap();
+    assert!(
+        stale_outcome.is_none(),
+        "N02: stale non-verifySpec auto-reject must return Ok(None) after manual send-back"
+    );
+    let r_final = sb.store.get_mission(&r.mission.id).unwrap().unwrap();
+    assert_eq!(r_final.send_back_count, 1);
+    assert_ne!(r_final.status, MissionStatus::NeedsApproval);
+    assert!(!sb.store.is_mission_manual_blocked(&r.mission.id).unwrap());
+
+    // Also verify coordinator's no-verifySpec entry (`transition_delegation`) still bounces cleanly
+    // when it genuinely owns the live attempt (and trips breaker at send_back_limit=1).
+    let (changed, cleanup) = coord
+        .transition_delegation_with_cleanup(
+            &r_dlg.delegation_id,
+            DelegationStatus::Completed,
+            Some("VERDICT: REQUEST CHANGES\nReason: genuine second reject"),
+        )
+        .unwrap();
+    assert!(changed);
+    assert!(cleanup.is_some());
+    assert_eq!(
+        sb.store.get_mission(&r.mission.id).unwrap().unwrap().status,
+        MissionStatus::NeedsApproval
+    );
+}
+
+#[test]
+fn r5_n21_send_back_cleanup_captures_old_attempt_id_for_generation_guard() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Impl A reused session".into(),
+            target_session_id: Some("sess-reused-a".into()),
+            session_policy: Some(SessionReusePolicy::Reuse),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-reused-a",
+                turn_id: "t-a-old",
+                engine: "standard",
+                reused_session: true,
+            },
+        )
+        .unwrap();
+    assert!(sb
+        .store
+        .prepare_verify_attempt(&a.mission.id, &a_dlg.delegation_id, "att_a_old", "waiting")
+        .unwrap());
+    coord
+        .transition_delegation(&a_dlg.delegation_id, DelegationStatus::Completed, Some("done"))
+        .unwrap();
+
+    let r = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review R".into(),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_res, cleanup) = coord
+        .send_back_mission_with_cleanup(crate::SendBackMissionRequest {
+            mission_id: r.mission.id.clone(),
+            reason: "rework on reused session".into(),
+        })
+        .unwrap();
+    let gen_a = cleanup
+        .delegation_generations
+        .iter()
+        .find(|g| g.delegation_id == a_dlg.delegation_id)
+        .expect("N21: cleanup must capture delegation generation for target A");
+    assert_eq!(gen_a.session_id, "sess-reused-a");
+    assert_eq!(gen_a.old_attempt_id.as_deref(), Some("att_a_old"));
+    let a_after = sb.store.get_mission(&a.mission.id).unwrap().unwrap();
+    assert_ne!(
+        a_after.verify_attempt_id.as_deref(),
+        Some("att_a_old"),
+        "A's verify_attempt_id must rotate after send-back"
+    );
+}
+
+#[test]
+fn r5_n22_stale_failure_cascade_does_not_cancel_bounced_downstream() {
+    let sb = Sandbox::new(Arc::new(LedgerOnlyMergeExecutor));
+    let coord = sb
+        .coord
+        .clone()
+        .with_delegation_launch_hook(Arc::new(|_, _, _| {}));
+    let a = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "dev".into(),
+            title: "Upstream A".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let a_dlg = a.delegation.unwrap();
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-n22",
+                turn_id: "t-a-n22",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    assert!(sb
+        .store
+        .prepare_verify_attempt(&a.mission.id, &a_dlg.delegation_id, "att_fail_1", "waiting")
+        .unwrap());
+    let b = coord
+        .dispatch_mission(DispatchMissionRequest {
+            caller_tier: Some(AgentTier::Chief),
+            lead_assistant_id: "reviewer".into(),
+            title: "Review B".into(),
+            depends_on_mission_ids: vec![a.mission.id.clone()],
+            review_of_mission_id: Some(a.mission.id.clone()),
+            on_reject_mission_id: Some(a.mission.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // A fails on att_fail_1 (without running cascade yet).
+    assert!(sb
+        .store
+        .transition_delegation_cas(
+            &a_dlg.delegation_id,
+            DelegationStatus::Failed,
+            Some("verify start failed"),
+            Some(DelegationStatus::Waiting),
+            Some("att_fail_1"),
+        )
+        .unwrap());
+
+    // Manual send-back on B runs before old cascade, resetting A & B and rotating A's attempt.
+    coord
+        .send_back_mission(crate::SendBackMissionRequest {
+            mission_id: b.mission.id.clone(),
+            reason: "retry chain".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        sb.store.get_mission(&a.mission.id).unwrap().unwrap().status,
+        MissionStatus::Running
+    );
+    assert_eq!(
+        sb.store.get_mission(&b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
+
+    // Case 1: Stale cascade while A is Planned must be a no-op.
+    let cancelled = sb
+        .store
+        .cascade_blocked_downstream_missions(&a.mission.id, "stale fail", Some(Some("att_fail_1")))
+        .unwrap();
+    assert!(
+        cancelled.is_empty(),
+        "N22: stale cascade must not cancel bounced B while A is planned"
+    );
+    assert_eq!(
+        sb.store.get_mission(&b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
+
+    // Case 2: Even if A's new round fails on the rotated attempt_id, the OLD cascade
+    // bound to att_fail_1 MUST still be a no-op!
+    sb.store
+        .bind_delegation(
+            &a_dlg.delegation_id,
+            DelegationBinding {
+                target_workspace_id: "ws",
+                project_workspace_id: None,
+                session_id: "sess-a-n22-r2",
+                turn_id: "t-a-n22-r2",
+                engine: "standard",
+                reused_session: false,
+            },
+        )
+        .unwrap();
+    let a_att_2 = sb
+        .store
+        .get_mission(&a.mission.id)
+        .unwrap()
+        .unwrap()
+        .verify_attempt_id
+        .expect("rotated attempt id");
+    assert_ne!(a_att_2, "att_fail_1");
+    assert!(sb
+        .store
+        .transition_delegation_cas(
+            &a_dlg.delegation_id,
+            DelegationStatus::Failed,
+            Some("round 2 fail"),
+            None,
+            Some(&a_att_2),
+        )
+        .unwrap());
+    let cancelled_stale_r2 = sb
+        .store
+        .cascade_blocked_downstream_missions(&a.mission.id, "stale fail", Some(Some("att_fail_1")))
+        .unwrap();
+    assert!(
+        cancelled_stale_r2.is_empty(),
+        "N22: stale cascade from att_fail_1 must not cancel B after attempt rotated to {a_att_2}"
+    );
+    assert_eq!(
+        sb.store.get_mission(&b.mission.id).unwrap().unwrap().status,
+        MissionStatus::Planned
+    );
 }

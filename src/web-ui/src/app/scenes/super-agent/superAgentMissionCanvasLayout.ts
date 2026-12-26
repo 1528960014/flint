@@ -48,6 +48,15 @@ export interface CanvasScope {
   updatedAtMs: number;
 }
 
+export interface CanvasNodeBadge {
+  kind: 'scope' | 'verify' | 'review' | 'round' | 'frozen';
+  state: 'frozen' | 'scoped' | 'scopePassed' | 'violation' | 'pending' | 'passed' | 'failed'
+    | 'checking' | 'review' | 'limit' | 'blocked' | 'round';
+  current?: number;
+  limit?: number;
+  tone: CanvasNodeTone;
+}
+
 export interface CanvasGraphNode {
   id: string;
   kind: CanvasNodeKind;
@@ -57,8 +66,9 @@ export interface CanvasGraphNode {
   ownerName: string;
   engineLabel: string;
   tone: CanvasNodeTone;
-  statusLabel: string;
+  statusLabel?: string;
   readonly?: boolean;
+  badges?: CanvasNodeBadge[];
   column: number;
   x: number;
   y: number;
@@ -86,6 +96,10 @@ export interface CanvasGraphEdge {
   animated: boolean;
   dashed: boolean;
   removable: boolean;
+  /** 'dependency' = forward flow; 'reject_loop' = back-arrow from reviewer/gate to upstream. */
+  kind?: 'dependency' | 'reject_loop';
+  sendBackLimit?: number;
+  sendBackCount?: number;
   path: string;
   midX: number;
   midY: number;
@@ -280,6 +294,83 @@ export function buildBezierPath(
   };
 }
 
+/**
+ * Back-arrow (reject loop) geometry: leaves the source node's bottom edge,
+ * dips below both nodes, and re-enters the target's bottom edge — visually
+ * separate from forward dependency curves that run along the right side.
+ */
+export function buildBackArrowPath(
+  fromNode: Pick<CanvasGraphNode, 'x' | 'y' | 'width' | 'height'>,
+  toNode: Pick<CanvasGraphNode, 'x' | 'y' | 'width' | 'height'>,
+): { path: string; midX: number; midY: number } {
+  const x1 = fromNode.x + fromNode.width / 2;
+  const y1 = fromNode.y + fromNode.height;
+  const x2 = toNode.x + toNode.width / 2;
+  const y2 = toNode.y + toNode.height;
+  const dip = Math.max(34, Math.min(72, Math.abs(x2 - x1) * 0.22 + 30));
+  const path = `M ${x1} ${y1} C ${x1} ${y1 + dip}, ${x2} ${y2 + dip}, ${x2} ${y2}`;
+  return { path, midX: (x1 + x2) / 2, midY: Math.max(y1, y2) + dip * 0.82 };
+}
+
+function draftStepBadges(step: WorkflowDraftStep, draft: WorkflowDraftRecord): CanvasNodeBadge[] {
+  const badges: CanvasNodeBadge[] = [];
+  if (draft.status === 'frozen') badges.push({ kind: 'frozen', state: 'frozen', tone: 'warn' });
+  if ((step.allowedPaths?.length ?? 0) > 0 || (step.forbiddenPaths?.length ?? 0) > 0) {
+    badges.push({ kind: 'scope', state: 'scoped', tone: 'idle' });
+  }
+  if (step.verifySpec && step.verifySpec.checkCommands.length > 0) {
+    badges.push({ kind: 'verify', state: 'pending', tone: 'idle' });
+  }
+  if (step.reviewOfStepId) badges.push({ kind: 'review', state: 'review', tone: 'idle' });
+  if (step.sendBackLimit !== undefined) {
+    badges.push({ kind: 'round', state: 'limit', limit: step.sendBackLimit, tone: 'warn' });
+  }
+  return badges;
+}
+
+function missionBadges(mission: MissionRecord): CanvasNodeBadge[] {
+  const badges: CanvasNodeBadge[] = [];
+  if (mission.scopeAudit && !mission.scopeAudit.passed) {
+    badges.push({ kind: 'scope', state: 'violation', current: mission.scopeAudit.violations.length, tone: 'danger' });
+  } else if (mission.scopeAudit) {
+    badges.push({ kind: 'scope', state: 'scopePassed', tone: 'ok' });
+  }
+  if (mission.verifySpec && mission.verifySpec.checkCommands.length > 0) {
+    if (mission.lastVerifyEvidence) {
+      badges.push(mission.lastVerifyEvidence.passed
+        ? { kind: 'verify', state: 'passed', tone: 'ok' }
+        : {
+          kind: 'verify',
+          state: 'failed', current: mission.verifyRoundsUsed ?? mission.lastVerifyEvidence.round,
+          limit: mission.verifySpec.maxRepairRounds ?? 2,
+          tone: 'danger',
+        });
+    } else if ((mission.verifyRoundsUsed ?? 0) > 0) {
+      badges.push({
+        kind: 'verify',
+        state: 'checking', current: mission.verifyRoundsUsed, limit: mission.verifySpec.maxRepairRounds ?? 2,
+        tone: 'warn',
+      });
+    } else {
+      badges.push({ kind: 'verify', state: 'pending', tone: 'idle' });
+    }
+  }
+  if (mission.reviewOfMissionId) badges.push({ kind: 'review', state: 'review', tone: 'idle' });
+  const circuitBroken = mission.sendBackLimit !== undefined
+    && (mission.sendBackCount ?? 0) >= mission.sendBackLimit
+    && mission.sendBackLimit > 0;
+  if (circuitBroken) {
+    badges.push({ kind: 'round', state: 'blocked', tone: 'danger' });
+  } else if (mission.workflowRound !== undefined || mission.maxRounds !== undefined) {
+    badges.push({
+      kind: 'round',
+      state: 'round', current: mission.workflowRound ?? 1, limit: mission.maxRounds,
+      tone: 'warn',
+    });
+  }
+  return badges;
+}
+
 function cleanStepTitleForScope(raw: string): string {
   return raw
     .replace(/^\[(实现|独立挑刺|赛马\s*·\s*[^\]]+|\d+\/\d+\s*[^\]]+)\]\s*/u, '')
@@ -374,9 +465,10 @@ export function collectCanvasScopes({
 
   const scopes: CanvasScope[] = [];
 
-  // 1. Draft scopes (newest updated first)
+  // 1. Draft scopes (newest updated first); frozen plans stay editable-scoped
+  // until launched, so they keep a canvas scope with editing locked.
   const activeDrafts = workflowDrafts
-    .filter((d) => d.status === 'draft')
+    .filter((d) => d.status === 'draft' || d.status === 'frozen')
     .sort((a, b) => Date.parse(b.updatedAt || '0') - Date.parse(a.updatedAt || '0'));
 
   for (const draft of activeDrafts) {
@@ -631,8 +723,8 @@ function layoutDraftGraph(
         ownerName: owner?.displayLabel ?? step.leadAssistantId,
         engineLabel: owner?.engineLabel ?? shortEngineBadge(step.modelId),
         tone: 'draft',
-        statusLabel: step.readonly ? '草案 · 只读' : '草案',
         readonly: Boolean(step.readonly),
+        badges: draftStepBadges(step, draft),
         column: col,
         x,
         y,
@@ -669,11 +761,37 @@ function layoutDraftGraph(
         animated: false,
         dashed: true,
         removable: true,
+        kind: 'dependency',
         path,
         midX,
         midY,
       });
     }
+  }
+
+  // Reject-loop back-arrows: reviewer/gate step -> upstream onRejectStepId.
+  for (const step of steps) {
+    if (!step.onRejectStepId) continue;
+    const fromNode = nodeById.get(`draft:${step.id}`);
+    const toNode = nodeById.get(`draft:${step.onRejectStepId}`);
+    if (!fromNode || !toNode || fromNode === toNode) continue;
+    const { path, midX, midY } = buildBackArrowPath(fromNode, toNode);
+    edges.push({
+      id: `draft-reject:${step.id}->${step.onRejectStepId}`,
+      from: fromNode.id,
+      to: toNode.id,
+      fromStepId: step.id,
+      toStepId: step.onRejectStepId,
+      tone: 'warn',
+      animated: false,
+      dashed: true,
+      removable: false,
+      kind: 'reject_loop',
+      sendBackLimit: step.sendBackLimit,
+      path,
+      midX,
+      midY,
+    });
   }
 
   const groups: CanvasGroupBox[] = [];
@@ -797,6 +915,7 @@ function layoutLiveGraph(
         assistant: entry.owner,
         mission: entry.mission,
         delegation: entry.delegation,
+        badges: missionBadges(entry.mission),
         workerCount: entry.workers.length,
         workersExpanded: Boolean(expandedWorkerMissionIds?.has(entry.mission.id)),
         artifactCount: entry.artifactCount,
@@ -831,11 +950,37 @@ function layoutLiveGraph(
         animated: isAnimated,
         dashed: entry.effectiveStatus === 'planned',
         removable: false,
+        kind: 'dependency',
         path,
         midX,
         midY,
       });
     }
+  }
+
+  // Reject-loop back-arrows: reviewer/gate mission -> upstream onRejectMissionId.
+  for (const entry of entries) {
+    const targetId = entry.mission.onRejectMissionId;
+    if (!targetId) continue;
+    const fromNode = nodeById.get(`mission:${entry.mission.id}`);
+    const toNode = nodeById.get(`mission:${targetId}`);
+    if (!fromNode || !toNode || fromNode === toNode) continue;
+    const { path, midX, midY } = buildBackArrowPath(fromNode, toNode);
+    edges.push({
+      id: `reject:${entry.mission.id}->${targetId}`,
+      from: fromNode.id,
+      to: toNode.id,
+      tone: 'warn',
+      animated: false,
+      dashed: true,
+      removable: false,
+      kind: 'reject_loop',
+      sendBackLimit: entry.mission.sendBackLimit,
+      sendBackCount: entry.mission.sendBackCount ?? 0,
+      path,
+      midX,
+      midY,
+    });
   }
 
   let nextColX = PAD_X + (maxMissionCol + 1) * (NODE_W + COL_GAP);
@@ -1038,6 +1183,10 @@ export function applyNodePositionOverrides(
     const fromNode = nodeById.get(edge.from);
     const toNode = nodeById.get(edge.to);
     if (!fromNode || !toNode) return edge;
+    if (edge.kind === 'reject_loop') {
+      const { path, midX, midY } = buildBackArrowPath(fromNode, toNode);
+      return { ...edge, path, midX, midY };
+    }
     const { path, midX, midY } = buildBezierPath(
       fromNode.x + fromNode.width,
       fromNode.y + fromNode.height / 2,

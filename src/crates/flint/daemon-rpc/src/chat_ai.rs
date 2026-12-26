@@ -8173,10 +8173,14 @@ fn register_orchestration_and_stream_commands(
                     let merged_slot = &mut merged_into_id;
                     if !cap
                         .commit(|| {
-                            *merged_slot = merge_or_enqueue_bg_wakeup(
+                            let merged = merge_or_enqueue_bg_wakeup(
                                 &mut guard.turn_queue.prompts,
                                 prompt.clone(),
                             );
+                            let effective_id =
+                                merged.clone().unwrap_or_else(|| prompt.id.clone());
+                            *merged_slot = merged;
+                            Some(effective_id)
                         })
                         .await
                     {
@@ -8187,8 +8191,20 @@ fn register_orchestration_and_stream_commands(
                         merge_or_enqueue_bg_wakeup(&mut guard.turn_queue.prompts, prompt.clone());
                 }
                 // The effective prompt is the enqueued one: a coalesced wake
-                // folds into the existing pending notification.
+                // folds into the existing pending notification. Refresh `prompt`
+                // immediately so callers (including the bg_job wake observer)
+                // always receive the effective merged `id` and `bgJobIds` even
+                // when the session is currently busy (N01).
                 let prompt_id = merged_into_id.unwrap_or_else(|| prompt.id.clone());
+                if let Some(effective) = guard
+                    .turn_queue
+                    .prompts
+                    .iter()
+                    .find(|p| p.id == prompt_id)
+                    .cloned()
+                {
+                    prompt = effective;
+                }
                 guard.turn_queue.prune_terminal();
                 let pending_for_session: Vec<FlintTurnQueuePrompt> = guard
                     .turn_queue

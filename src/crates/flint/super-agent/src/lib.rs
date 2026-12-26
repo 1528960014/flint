@@ -18,8 +18,14 @@ pub use bg_job_patrol::{
 };
 pub use memory_bridge::{ChiefMemoryBridge, CHIEF_VECTOR_SECRET_NAME};
 pub use orchestrator::{
-    build_live_chief_context_prompt, LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome,
-    MergeRequest, SuperAgentCoordinator, WorkerLaunchHook,
+    AttemptCleanupHook, build_live_chief_context_prompt, compute_workflow_plan_hash,
+    compute_workflow_plan_hash_for_draft, LedgerOnlyMergeExecutor, MergeExecutor, MergeOutcome,
+    MergeRequest, MissionCheckLaunchOutcome, MissionCheckRunner, NoopMissionCheckRunner,
+    RepairContinueHook, SuperAgentCoordinator, VerifyGateAction, WorkerLaunchHook,
 };
-pub use store::SuperAgentStore;
+pub use store::write_scope::{
+    audit_workspace_changes, audit_workspace_changes_at_oid, capture_git_tree_snapshot,
+    diff_changed_paths_since,
+};
+pub use store::{AttemptCleanupTarget, DelegationCleanupTarget, SuperAgentStore};
 pub use types::*;

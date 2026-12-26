@@ -4,6 +4,14 @@ use super::*;
 // 3. DaemonPermissionBroker + DaemonPermissionPort (flint_kernel::PermissionPort)
 // ============================================================================
 
+/// Strict fail-closed policy verdict for automated `ExecShell` verification commands (P0-02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyExecAuthDecision {
+    Allow,
+    Ask(String),
+    Deny(String),
+}
+
 /// Zero-Tauri per-session / per-turn permission policy mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,6 +391,117 @@ impl DaemonPermissionBroker {
             .get(session_id)
             .map(|e| e.value().clone())
             .unwrap_or_default()
+    }
+
+    /// Evaluates `ExecShell { command, workdir }` strictly fail-closed for automated
+    /// verification-gate execution (P0-02).
+    ///
+    /// Returns [`VerifyExecAuthDecision::Allow`] ONLY when:
+    /// - `session_id` and `command` are non-empty,
+    /// - the command is not classified as dangerous,
+    /// - no matching deny grant exists on the session, AND
+    /// - either an explicit matching allow grant exists OR the session's explicit
+    ///   permission mode is `FullAccess`.
+    ///
+    /// `ReadOnly` blocks non-read-only commands with `Deny`; `Ask`, `AutoApprove`,
+    /// or missing policy returns `Ask` (approval required, never silently allowed).
+    pub fn evaluate_exec_shell_for_verify(
+        &self,
+        session_id: &str,
+        command: &str,
+        workdir: &str,
+    ) -> VerifyExecAuthDecision {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return VerifyExecAuthDecision::Deny(
+                "missing session_id for ExecShell policy check".to_string(),
+            );
+        }
+        let trimmed_cmd = command.trim();
+        if trimmed_cmd.is_empty() {
+            return VerifyExecAuthDecision::Deny(
+                "empty command for ExecShell policy check".to_string(),
+            );
+        }
+        if let Some(reason) = flint_kernel::shell::classify_dangerous_command(trimmed_cmd) {
+            return VerifyExecAuthDecision::Deny(format!(
+                "high-risk command blocked by ExecShell policy: {reason}"
+            ));
+        }
+
+        let explicit_mode = self
+            .active_turn_modes
+            .get(sid)
+            .map(|e| e.value().1)
+            .or_else(|| self.session_modes.get(sid).map(|e| *e.value()));
+
+        if explicit_mode == Some(DaemonPermissionMode::ReadOnly) {
+            if !matches!(
+                flint_kernel::shell::classify_command_safety(trimmed_cmd),
+                flint_kernel::shell::CommandSafety::SafeReadOnly
+            ) {
+                return VerifyExecAuthDecision::Deny(
+                    "ExecShell blocked by read_only session permission mode".to_string(),
+                );
+            }
+        }
+
+        let trimmed_wd = workdir.trim();
+        let mut has_explicit_allow = false;
+        if let Some(grants) = self.session_grants.get(sid) {
+            for grant in grants.value().iter().rev() {
+                let tool_match = grant.tool_name == "*"
+                    || grant.tool_name.eq_ignore_ascii_case("bash")
+                    || grant.tool_name.eq_ignore_ascii_case("execshell")
+                    || grant.tool_name.eq_ignore_ascii_case("verify_gate");
+                if !tool_match {
+                    continue;
+                }
+                let pat = grant.resource_pattern.as_deref().map(str::trim);
+                if !grant.allow {
+                    let deny_match = match pat {
+                        None | Some("") | Some("*") => true,
+                        Some(p) => trimmed_cmd.contains(p) || trimmed_wd.contains(p),
+                    };
+                    if deny_match {
+                        return VerifyExecAuthDecision::Deny(format!(
+                            "denied by session permission rule for `{}`",
+                            grant.tool_name
+                        ));
+                    }
+                } else {
+                    let allow_match = match pat {
+                        None | Some("") | Some("*") => true,
+                        Some(p) => trimmed_cmd == p,
+                    };
+                    if allow_match {
+                        has_explicit_allow = true;
+                    }
+                }
+            }
+        }
+
+        if explicit_mode == Some(DaemonPermissionMode::FullAccess) || has_explicit_allow {
+            return VerifyExecAuthDecision::Allow;
+        }
+
+        match explicit_mode {
+            Some(DaemonPermissionMode::ReadOnly) => VerifyExecAuthDecision::Ask(
+                "session is in read_only mode without explicit ExecShell allow grant".to_string(),
+            ),
+            Some(DaemonPermissionMode::Ask) => VerifyExecAuthDecision::Ask(
+                "session permission mode is ask and no approved ExecShell grant exists"
+                    .to_string(),
+            ),
+            Some(DaemonPermissionMode::AutoApprove) => VerifyExecAuthDecision::Ask(
+                "session permission mode is auto_approve without explicit ExecShell allow grant"
+                    .to_string(),
+            ),
+            None => VerifyExecAuthDecision::Ask(
+                "no explicit ExecShell permission policy configured for session".to_string(),
+            ),
+            Some(DaemonPermissionMode::FullAccess) => unreachable!(),
+        }
     }
 
     fn check_session_grant(
