@@ -2,7 +2,7 @@
 //! No npm subprocess or controller-side filesystem is involved.
 
 use reqwest::Url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -20,12 +20,41 @@ pub struct SkillHubClient {
     token: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct SearchResponse {
-    pub results: Vec<SearchItem>,
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillHubFilter {
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub featured: Option<bool>,
+    #[serde(default)]
+    pub page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SkillHubPageMeta {
+    pub total: Option<u64>,
+    pub page: Option<u32>,
+    pub has_more: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub results: Vec<SearchItem>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default, alias = "has_more")]
+    pub has_more: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchItem {
     pub slug: String,
@@ -33,6 +62,236 @@ pub struct SearchItem {
     pub display_name: String,
     #[serde(default, alias = "description")]
     pub summary: Option<String>,
+    #[serde(default, alias = "one_liner")]
+    pub one_liner: Option<String>,
+    #[serde(default, alias = "summary_zh")]
+    pub summary_zh: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub stars: Option<u64>,
+    #[serde(default)]
+    pub featured: Option<bool>,
+    #[serde(default, alias = "global_rank")]
+    pub global_rank: Option<u32>,
+    #[serde(default, alias = "category_rank")]
+    pub category_rank: Option<u32>,
+    #[serde(default, alias = "featured_rank")]
+    pub featured_rank: Option<u32>,
+    #[serde(default, alias = "rank_tier")]
+    pub rank_tier: Option<String>,
+    #[serde(default, alias = "primary_category")]
+    pub primary_category: Option<String>,
+    #[serde(default, alias = "primary_category_name")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, alias = "sub_category_name")]
+    pub sub_category_name: Option<String>,
+    #[serde(default, alias = "use_case_tags")]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default, alias = "install_cmd")]
+    pub install_cmd: Option<String>,
+    #[serde(default, alias = "board_rank")]
+    pub board_rank: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoriesStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<u64>,
+    #[serde(default, alias = "primary_categories", skip_serializing_if = "Option::is_none")]
+    pub primary_categories: Option<u32>,
+    #[serde(default, alias = "sub_categories", skip_serializing_if = "Option::is_none")]
+    pub sub_categories: Option<u32>,
+    #[serde(default, alias = "static_pages", skip_serializing_if = "Option::is_none")]
+    pub static_pages: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryEntry {
+    pub code: String,
+    pub name: String,
+    #[serde(default, alias = "en_name", skip_serializing_if = "Option::is_none")]
+    pub en_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default, alias = "featured_count", skip_serializing_if = "Option::is_none")]
+    pub featured_count: Option<u64>,
+    #[serde(default, alias = "static_count", skip_serializing_if = "Option::is_none")]
+    pub static_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotTagEntry {
+    pub tag: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoriesResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<CategoriesStats>,
+    pub categories: Vec<CategoryEntry>,
+    #[serde(default, alias = "hot_tags")]
+    pub hot_tags: Vec<HotTagEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSkillEntry {
+    pub slug: String,
+    #[serde(alias = "display_name", alias = "name")]
+    pub display_name: String,
+    #[serde(default, alias = "one_liner", skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, alias = "summary_zh", skip_serializing_if = "Option::is_none")]
+    pub summary_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<bool>,
+    #[serde(default, alias = "global_rank", skip_serializing_if = "Option::is_none")]
+    pub global_rank: Option<u32>,
+    #[serde(default, alias = "category_rank", skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, alias = "primary_category", skip_serializing_if = "Option::is_none")]
+    pub primary_category: Option<String>,
+    #[serde(default, alias = "primary_category_name", skip_serializing_if = "Option::is_none")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, alias = "use_case_tags", skip_serializing_if = "Option::is_none")]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default, alias = "detail_url", skip_serializing_if = "Option::is_none")]
+    pub detail_url: Option<String>,
+    #[serde(default, alias = "install_cmd", skip_serializing_if = "Option::is_none")]
+    pub install_cmd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub skills: Vec<CollectionSkillEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub collections: Vec<CollectionEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillGuide {
+    #[serde(default, alias = "one_liner", skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, alias = "when_to_use", skip_serializing_if = "Option::is_none")]
+    pub when_to_use: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<Vec<String>>,
+    #[serde(default, alias = "quick_start", skip_serializing_if = "Option::is_none")]
+    pub quick_start: Option<Vec<String>>,
+    #[serde(default, alias = "sample_prompt", skip_serializing_if = "Option::is_none")]
+    pub sample_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedSkillEntry {
+    pub slug: String,
+    #[serde(alias = "display_name", alias = "name")]
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, alias = "category_rank", skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, alias = "primary_category_name", skip_serializing_if = "Option::is_none")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, alias = "one_liner", skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDetailResponse {
+    pub slug: String,
+    #[serde(alias = "display_name", alias = "name")]
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, alias = "skill_path", skip_serializing_if = "Option::is_none")]
+    pub skill_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<bool>,
+    #[serde(default, alias = "global_rank", skip_serializing_if = "Option::is_none")]
+    pub global_rank: Option<u32>,
+    #[serde(default, alias = "category_rank", skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, alias = "featured_rank", skip_serializing_if = "Option::is_none")]
+    pub featured_rank: Option<u32>,
+    #[serde(default, alias = "primary_category", skip_serializing_if = "Option::is_none")]
+    pub primary_category: Option<String>,
+    #[serde(default, alias = "primary_category_name", skip_serializing_if = "Option::is_none")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, alias = "sub_category_name", skip_serializing_if = "Option::is_none")]
+    pub sub_category_name: Option<String>,
+    #[serde(default, alias = "use_case_tags", skip_serializing_if = "Option::is_none")]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default, alias = "one_liner", skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, alias = "summary_zh", skip_serializing_if = "Option::is_none")]
+    pub summary_zh: Option<String>,
+    #[serde(default, alias = "summary_en", skip_serializing_if = "Option::is_none")]
+    pub summary_en: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<SkillGuide>,
+    #[serde(default, alias = "install_cmd", skip_serializing_if = "Option::is_none")]
+    pub install_cmd: Option<String>,
+    #[serde(default, alias = "detail_url", skip_serializing_if = "Option::is_none")]
+    pub detail_url: Option<String>,
+    #[serde(default, alias = "github_url", skip_serializing_if = "Option::is_none")]
+    pub github_url: Option<String>,
+    #[serde(default, alias = "related_skills", skip_serializing_if = "Option::is_none")]
+    pub related_skills: Option<Vec<RelatedSkillEntry>>,
 }
 
 /// A validated archive. Its paths cannot be supplied independently to the installer.
@@ -248,22 +507,146 @@ impl SkillHubClient {
     }
 
     pub async fn search(&self, query: &str, limit: u32) -> Result<Vec<SearchItem>, String> {
-        let response = self
-            .get(
-                "api/v1/search",
-                &[
-                    ("q", query.into()),
-                    ("limit", limit.to_string()),
-                    ("page", "0".into()),
-                ],
-            )
+        let (items, _) = self
+            .search_inner(query, limit, &SkillHubFilter::default(), false)
             .await?;
+        Ok(items)
+    }
+
+    pub async fn search_with_filter(
+        &self,
+        query: &str,
+        limit: u32,
+        filter: &SkillHubFilter,
+    ) -> Result<(Vec<SearchItem>, SkillHubPageMeta), String> {
+        self.search_inner(query, limit, filter, true).await
+    }
+
+    async fn search_inner(
+        &self,
+        query: &str,
+        limit: u32,
+        filter: &SkillHubFilter,
+        include_rich: bool,
+    ) -> Result<(Vec<SearchItem>, SkillHubPageMeta), String> {
+        let trimmed = query.trim();
+        let cat = filter
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+        let tag = filter
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sort = filter
+            .sort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let featured_only = filter.featured.unwrap_or(false);
+        let page = filter.page.unwrap_or(0);
+
+        let use_rankings = include_rich
+            && trimmed.is_empty()
+            && (cat.is_some() || tag.is_some() || sort.is_some() || featured_only || page > 0);
+
+        let response = if use_rankings {
+            let board = if featured_only {
+                "featured"
+            } else {
+                match sort {
+                    Some("stars") => "stars",
+                    Some("featured") => "featured",
+                    _ => "hot",
+                }
+            };
+            let mut params: Vec<(&str, String)> = vec![
+                ("board", board.into()),
+                ("limit", limit.min(60).to_string()),
+                ("page", page.to_string()),
+            ];
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            self.get("api/v1/rankings", &params).await?
+        } else {
+            let mut params: Vec<(&str, String)> = vec![
+                ("q", trimmed.into()),
+                ("limit", limit.to_string()),
+                ("page", page.to_string()),
+            ];
+            if include_rich {
+                params.push(("rich", "1".into()));
+            }
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            if let Some(s) = sort {
+                params.push(("sort", s.into()));
+            }
+            if featured_only {
+                params.push(("featured", "1".into()));
+            }
+            self.get("api/v1/search", &params).await?
+        };
         let mut payload: SearchResponse = search_payload(response).await?;
         payload.results.truncate(limit as usize);
         for item in &payload.results {
             validate_slug(&item.slug)?;
         }
-        Ok(payload.results)
+        let meta = SkillHubPageMeta {
+            total: payload.total,
+            page: payload.page.or(Some(page)),
+            has_more: payload.has_more,
+        };
+        Ok((payload.results, meta))
+    }
+
+    pub async fn fetch_categories(&self) -> Result<CategoriesResponse, String> {
+        let response = self.get("api/v1/categories", &[]).await?;
+        search_payload(response).await
+    }
+
+    pub async fn fetch_collections(&self) -> Result<CollectionsResponse, String> {
+        let response = self.get("api/v1/collections", &[]).await?;
+        let payload: CollectionsResponse = search_payload(response).await?;
+        for collection in &payload.collections {
+            for skill in &collection.skills {
+                validate_slug(&skill.slug)?;
+            }
+        }
+        Ok(payload)
+    }
+
+    pub async fn fetch_detail(&self, slug: &str) -> Result<SkillDetailResponse, String> {
+        validate_slug(slug)?;
+        let (namespace, name) = slug.split_once("--").unwrap_or(("global", slug));
+        let mut url = self
+            .base
+            .join("api/v1/skills/")
+            .map_err(|_| "Invalid SkillHub URL")?;
+        url.path_segments_mut()
+            .map_err(|_| "Invalid SkillHub URL")?
+            .pop_if_empty()
+            .push(namespace)
+            .push(name);
+        let response = self.get(url.as_str(), &[]).await?;
+        let payload: SkillDetailResponse = search_payload(response).await?;
+        validate_slug(&payload.slug)?;
+        if let Some(related) = &payload.related_skills {
+            for item in related {
+                validate_slug(&item.slug)?;
+            }
+        }
+        Ok(payload)
     }
 
     pub async fn download(&self, slug: &str) -> Result<Vec<u8>, String> {
@@ -818,5 +1201,110 @@ mod tests {
         ] {
             assert!(unpack_package(&package(&entries)).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn search_with_filter_routes_rankings_and_search_with_rich_fields_and_pagination() {
+        let rankings_body = br#"{"results":[{"slug":"team--top","displayName":"Top Skill","oneLiner":"Best tool","author":"acme","stars":1234,"featured":true,"globalRank":1,"categoryRank":1,"primaryCategory":"backend-arch","primaryCategoryName":"Backend","useCaseTags":["api"],"boardRank":1}],"total":40,"page":1,"hasMore":true}"#;
+        let search_body = br#"{"results":[{"slug":"team--found","displayName":"Found Skill","summary":"Helpful"}],"total":1,"page":0,"hasMore":false}"#;
+        let (url, requests) = server(vec![
+            (
+                200,
+                vec![("Content-Type", "application/json".into())],
+                rankings_body.to_vec(),
+            ),
+            (
+                200,
+                vec![("Content-Type", "application/json".into())],
+                search_body.to_vec(),
+            ),
+        ])
+        .await;
+        let client = SkillHubClient::new(&url, "tok").unwrap();
+
+        let (ranked, meta) = client
+            .search_with_filter(
+                "",
+                20,
+                &SkillHubFilter {
+                    category: Some("backend-arch".into()),
+                    sort: Some("stars".into()),
+                    tag: Some("api".into()),
+                    featured: Some(false),
+                    page: Some(1),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].one_liner.as_deref(), Some("Best tool"));
+        assert_eq!(ranked[0].stars, Some(1234));
+        assert_eq!(ranked[0].featured, Some(true));
+        assert_eq!(meta.total, Some(40));
+        assert_eq!(meta.page, Some(1));
+        assert_eq!(meta.has_more, Some(true));
+
+        let (found, meta2) = client
+            .search_with_filter(
+                "found",
+                20,
+                &SkillHubFilter {
+                    featured: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(found[0].slug, "team--found");
+        assert_eq!(meta2.has_more, Some(false));
+
+        let captured = requests.lock().unwrap();
+        assert!(captured[0].starts_with(
+            "GET /hub/api/v1/rankings?board=stars&limit=20&page=1&category=backend-arch&tag=api "
+        ));
+        assert!(captured[1].starts_with(
+            "GET /hub/api/v1/search?q=found&limit=20&page=0&rich=1&featured=1 "
+        ));
+    }
+
+    #[tokio::test]
+    async fn categories_collections_and_detail_enforce_size_limit_schema_and_slug_validation() {
+        let categories_ok = br#"{"stats":{"total":10,"featured":2,"primaryCategories":10},"categories":[{"code":"backend-arch","name":"Backend","count":5}],"hotTags":[{"tag":"api","count":3}]}"#;
+        let collections_bad_slug = br#"{"collections":[{"id":"starter","name":"Starter","count":1,"skills":[{"slug":"../evil","displayName":"Bad"}]}]}"#;
+        let detail_bad_related = br#"{"slug":"team--ok","displayName":"OK","relatedSkills":[{"slug":"team--..","displayName":"Traversal"}]}"#;
+        let detail_ok = br#"{"slug":"team--ok","displayName":"OK","guide":{"whenToUse":["Now"],"samplePrompt":"Try it"},"relatedSkills":[{"slug":"team--peer","displayName":"Peer"}]}"#;
+        let (url, _) = server(vec![
+            (200, vec![], categories_ok.to_vec()),
+            (200, vec![], br#"{"wrong":true}"#.to_vec()),
+            (200, vec![], vec![b' '; MAX_SEARCH_BYTES + 1]),
+            (200, vec![], collections_bad_slug.to_vec()),
+            (200, vec![], detail_bad_related.to_vec()),
+            (200, vec![], detail_ok.to_vec()),
+        ])
+        .await;
+        let client = SkillHubClient::new(&url, "tok").unwrap();
+
+        let cats = client.fetch_categories().await.unwrap();
+        assert_eq!(cats.categories.len(), 1);
+        assert_eq!(cats.hot_tags.len(), 1);
+        assert!(client.fetch_categories().await.is_err());
+        assert!(client
+            .fetch_categories()
+            .await
+            .unwrap_err()
+            .contains("2 MiB"));
+        assert!(client.fetch_collections().await.is_err());
+        assert!(client.fetch_detail("team--ok").await.is_err());
+
+        let detail = client.fetch_detail("team--ok").await.unwrap();
+        assert_eq!(detail.slug, "team--ok");
+        assert_eq!(
+            detail
+                .guide
+                .as_ref()
+                .and_then(|g| g.sample_prompt.as_deref()),
+            Some("Try it")
+        );
+        assert_eq!(detail.related_skills.unwrap()[0].slug, "team--peer");
     }
 }
