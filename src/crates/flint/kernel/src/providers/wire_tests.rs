@@ -1564,3 +1564,142 @@ async fn a_sealed_live_draft_refuses_replacement_without_dispatching_new_calls()
     assert_eq!(sess.tree().active_wire_items(kind).len(), 1);
     assert_eq!(mock.bodies().len(), 2);
 }
+
+#[tokio::test]
+async fn usage_limit_reached_and_oversized_429_do_not_stall_subsequent_sessions() {
+    let kind = ProviderKind::OpenAiChat;
+    let cases = [
+        (
+            "usage_limit_reached_with_long_retry_after",
+            Reply::json(
+                429,
+                json!({
+                    "error": {
+                        "type": "usage_limit_reached",
+                        "message": "The usage limit has been reached",
+                        "resets_in_seconds": 219062
+                    }
+                }),
+            )
+            .header("retry-after", "219062"),
+            4,
+        ),
+        (
+            "usage_limit_reached_without_retry_after",
+            Reply::json(
+                429,
+                json!({
+                    "error": {
+                        "code": "usage_limit_reached",
+                        "message": "The usage limit has been reached",
+                        "resets_in_seconds": 219062
+                    }
+                }),
+            ),
+            4,
+        ),
+        (
+            "busy_with_oversized_retry_after",
+            Reply::new(429, "text/plain", Body::from("busy")).header("retry-after", "219062"),
+            4,
+        ),
+        (
+            "rate_limit_with_oversized_resets_in_seconds",
+            Reply::json(
+                429,
+                json!({
+                    "error": {
+                        "code": "rate_limit_exceeded",
+                        "message": "too many requests",
+                        "resets_in_seconds": 219062
+                    }
+                }),
+            ),
+            0,
+        ),
+    ];
+
+    for (label, first_reply, max_retries) in cases {
+        let mock = Mock::start(vec![first_reply, ok(kind)]).await;
+        let mut cfg = config(kind, &mock);
+        cfg.request_max_retries = max_retries;
+        assert!(cfg.retry_budget_s.is_none(), "{label}");
+
+        // 首个会话在默认 retry_budget_s: None 下必须快速失败，不能静默死等。
+        let (mut first, first_events) = session(cfg.clone());
+        let res = tokio::time::timeout(Duration::from_secs(2), call(&mut first))
+            .await
+            .unwrap_or_else(|_| panic!("{label}: first session stalled"));
+        assert!(
+            matches!(res, Err(KernelCallError::Model(e)) if e.status == 429),
+            "{label}: unexpected first result"
+        );
+        assert!(
+            !first_events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, KernelEvent::Retry { .. })),
+            "{label}: should not emit bogus Retry event"
+        );
+
+        // 全新会话请求同一路由必须立即打到网关（模拟多号池切号成功），绝不被冷却表锁死。
+        let (mut second, second_events) = session(cfg);
+        tokio::time::timeout(Duration::from_secs(2), call(&mut second))
+            .await
+            .unwrap_or_else(|_| panic!("{label}: second session stalled"))
+            .unwrap_or_else(|_| panic!("{label}: second session failed"));
+        assert!(
+            !second_events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, KernelEvent::Retry { layer, .. } if layer == "cooldown")),
+            "{label}: second session unexpectedly waited on cooldown"
+        );
+        assert_eq!(mock.bodies().len(), 2, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn shared_cooldown_wait_emits_cooldown_retry_event_for_new_session() {
+    let kind = ProviderKind::OpenAiChat;
+    let mock = Mock::start(vec![
+        Reply::new(429, "text/plain", Body::from("busy")).header("retry-after", "0.25"),
+        ok(kind),
+    ])
+    .await;
+    let cfg = config(kind, &mock);
+    assert!(cfg.retry_budget_s.is_none());
+
+    let (mut first, _) = session(cfg.clone());
+    assert!(matches!(
+        call(&mut first).await,
+        Err(KernelCallError::Model(e)) if e.status == 429
+    ));
+
+    let started = tokio::time::Instant::now();
+    let (mut second, second_events) = session(cfg);
+    tokio::time::timeout(Duration::from_secs(3), call(&mut second))
+        .await
+        .expect("short cooldown should finish quickly")
+        .expect("second session should succeed after cooldown");
+    assert!(started.elapsed() >= Duration::from_millis(200));
+
+    let events = second_events.0.lock().unwrap();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            KernelEvent::Retry {
+                status: Some(429),
+                layer,
+                wait_s,
+                ..
+            } if layer == "cooldown" && *wait_s >= 0.2
+        )),
+        "expected cooldown KernelEvent::Retry, got {events:?}"
+    );
+    assert_eq!(mock.bodies().len(), 2);
+}

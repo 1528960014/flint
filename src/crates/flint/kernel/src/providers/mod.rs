@@ -2,6 +2,7 @@
 //! and unified dispatch across OpenAI Responses, Anthropic Messages, and OpenAI Chat Completions.
 
 mod openai_compat;
+pub(crate) use openai_compat::MAX_ROUTE_COOLDOWN_S;
 mod replay;
 pub(crate) use replay::StreamReplay;
 mod transport;

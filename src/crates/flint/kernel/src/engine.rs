@@ -2311,6 +2311,7 @@ impl KernelSession {
         let mut request_retries = 0;
         let mut stream_retries = 0;
         let mut waited_s = 0.0;
+        let mut cooldown_retry_announced = false;
         let mut summary_ends = Vec::new();
         // This journal cannot outlive the model call. Only its accepted response
         // reaches digest/history and execute_tool_batch; prior rounds stay sealed.
@@ -2368,9 +2369,18 @@ impl KernelSession {
             };
 
             let remaining = cfg.retry_budget_s.map(|b| (b - waited_s).max(0.0));
-            let admission = provider.send_with_cooldown(
-                &mut ctx, &mut self.http, remaining, retry_backoff(request_retries),
-            ).await;
+            let already_announced = std::mem::take(&mut cooldown_retry_announced);
+            let cooldown_events = Arc::clone(&self.ports.events);
+            let admission = provider
+                .send_with_cooldown(
+                    &mut ctx,
+                    &mut self.http,
+                    remaining,
+                    retry_backoff(request_retries),
+                    already_announced,
+                    Some(cooldown_events),
+                )
+                .await;
             // Retry.wait_s remains the advertised minimum; these counters record
             // time actually spent in shared admission, including jitter/extensions.
             if !admission.waited.is_zero() {
@@ -2456,6 +2466,18 @@ impl KernelSession {
             }
             let wait_s =
                 hint.unwrap_or_else(|| retry_backoff(*retries));
+            // 超过共享冷却上限的 429 直接 fail-fast，避免既不写入冷却表又虚假宣告长等待后零等待重试。
+            if error.status == 429
+                && wait_s.is_finite()
+                && wait_s > crate::providers::MAX_ROUTE_COOLDOWN_S
+            {
+                tracing::warn!(
+                    wait_s,
+                    max_cooldown_s = crate::providers::MAX_ROUTE_COOLDOWN_S,
+                    "failing fast on oversized 429 Retry-After exceeding shared cooldown cap"
+                );
+                return Err(KernelCallError::Model(error));
+            }
             // Never panic on an out-of-range Retry-After, or shorten a server
             // delay to fit the budget and then hammer the same overloaded route.
             let deadline = Duration::try_from_secs_f64(wait_s)
@@ -2480,6 +2502,7 @@ impl KernelSession {
             if error.status == 429 {
                 // The shared gate owns the complete wait (floor + per-sender jitter);
                 // sleeping here as well would double-charge this call's retry budget.
+                cooldown_retry_announced = true;
                 continue;
             }
             tokio::select! {

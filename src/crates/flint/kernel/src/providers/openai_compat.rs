@@ -7,16 +7,67 @@ use super::{
     NormalizedResponse, Provider, ProviderError, SendContext,
 };
 use crate::config::{FreehandConfig, ProviderKind};
+use crate::ports::{EventSinkPort, KernelEvent};
 use rand::Rng;
 use regex::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+/// 共享路由冷却表的最大有限等待窗口（秒）。
+/// 超过该阈值的 Retry-After 通常属于账号级/日级配额重置（如数十分钟到数天），
+/// 不应写入全局共享冷却表锁死多号池路由，也不应在 `retry_budget_s: None` 时静默死等。
+pub(crate) const MAX_ROUTE_COOLDOWN_S: f64 = 60.0;
+
+/// 从响应体提取 `resets_in_seconds`（支持顶层或 `error` 对象内，兼容数组信封）。
+fn parse_resets_in_seconds(body: &str) -> Option<f64> {
+    let val: Value = serde_json::from_str(body.trim()).ok()?;
+    let obj = match &val {
+        Value::Array(arr) => arr.first()?.as_object()?,
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    let raw = obj
+        .get("error")
+        .and_then(Value::as_object)
+        .and_then(|e| e.get("resets_in_seconds"))
+        .or_else(|| obj.get("resets_in_seconds"))?;
+    let secs = raw.as_f64()?;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+/// 判断一次 429 响应是否允许写入全局共享路由冷却表。
+///
+/// 不可重试的账号级配额耗尽（如 `usage_limit_reached`、`insufficient_quota` 等）
+/// 以及携带超长 `resets_in_seconds` 或超长有限 `Retry-After` 的 429，
+/// 均不写入共享冷却表，避免毒化多号池网关路由导致后续会话静默死等。
+pub(super) fn should_publish_cooldown(
+    body: &str,
+    retry_after_s: Option<f64>,
+    effective_wait_s: f64,
+) -> bool {
+    let code = super::extract_error_code(body);
+    if super::is_non_retryable_code(code.as_deref()) {
+        return false;
+    }
+    if parse_resets_in_seconds(body).is_some_and(|secs| secs > MAX_ROUTE_COOLDOWN_S) {
+        return false;
+    }
+    // 有限可表示但超出上限的 Retry-After 不写入共享冷却表；
+    // 不可表示/溢出的值（如 1e300）保留交由 publish 按 fail-closed 语义处理。
+    let is_oversized_finite = |s: f64| {
+        s.is_finite() && Duration::try_from_secs_f64(s).is_ok() && s > MAX_ROUTE_COOLDOWN_S
+    };
+    if is_oversized_finite(effective_wait_s) || retry_after_s.is_some_and(is_oversized_finite) {
+        return false;
+    }
+    true
+}
 
 // The quota belongs to a provider route, not to a KernelSession or an HTTP
 // connection pool. Retain only a digest, never an endpoint token, header value
@@ -120,6 +171,16 @@ impl QuotaRoute {
         let until = Duration::try_from_secs_f64(minimum_s)
             .ok()
             .and_then(|d| now.checked_add(d.max(Duration::from_millis(1))));
+        // 有限可表示但超过上限的长周期冷却（如账号级 219062s）直接跳过，
+        // 避免锁死全局共享路由导致 retry_budget_s: None 的会话静默死等。
+        if until.is_some() && minimum_s > MAX_ROUTE_COOLDOWN_S {
+            tracing::warn!(
+                retry_after_s = minimum_s,
+                max_cooldown_s = MAX_ROUTE_COOLDOWN_S,
+                "skipping oversized finite route cooldown window to avoid locking shared route"
+            );
+            return;
+        }
         let mut windows = windows().lock().expect("quota windows");
         windows.retain(|_, w| w.is_none_or(|end| end > now));
         windows
@@ -133,10 +194,20 @@ impl QuotaRoute {
             .or_insert(until);
     }
 
+    #[cfg(test)]
     async fn admit(
         self,
         budget: Option<f64>,
         cancel: &CancellationToken,
+    ) -> (Result<(), ProviderError>, Duration) {
+        self.admit_with_observer(budget, cancel, |_| {}).await
+    }
+
+    async fn admit_with_observer(
+        self,
+        budget: Option<f64>,
+        cancel: &CancellationToken,
+        mut on_wait: impl FnMut(f64),
     ) -> (Result<(), ProviderError>, Duration) {
         let start = Instant::now();
         let mut slept = false;
@@ -159,19 +230,32 @@ impl QuotaRoute {
             let Some(floor) = window else {
                 break Ok(());
             };
+            // 双保险：即使表里出现超出 MAX_ROUTE_COOLDOWN_S 的窗口也直接 fail-fast，绝不死等。
+            let release = floor.and_then(|f| {
+                let floor_remaining_s = f.saturating_duration_since(now).as_secs_f64();
+                (floor_remaining_s <= MAX_ROUTE_COOLDOWN_S)
+                    .then(|| release_at(f, &mut rand::thread_rng()))
+                    .flatten()
+            });
             // Draw per admission (not once per shared window). Every worker
             // waits on the *far* side of the maximum Retry-After seen so far.
-            let release = floor.and_then(|f| release_at(f, &mut rand::thread_rng()));
             let Some(at) = release.filter(|at| {
                 budget.is_none_or(|b| at.saturating_duration_since(start).as_secs_f64() <= b)
             }) else {
                 break Err(ProviderError::HttpStatus {
                     status: 429,
-                    body: "Shared route cooldown exceeds the available retry budget or timer range"
+                    body: "Shared route cooldown exceeds the available retry budget, cap, or timer range"
                         .into(),
                     retry_after_s: floor.map(|t| t.saturating_duration_since(now).as_secs_f64()),
                 });
             };
+            let wait_s = at.saturating_duration_since(now).as_secs_f64();
+            tracing::info!(
+                wait_s,
+                remaining_budget_s = ?budget,
+                "waiting on shared route 429 cooldown before sending request"
+            );
+            on_wait(wait_s);
             slept = true;
             tokio::select! {
                 biased;
@@ -209,6 +293,8 @@ struct Admission {
     remaining: Option<f64>,
     waited: Cell<Duration>,
     blocked: Cell<bool>,
+    retry_announced: Cell<bool>,
+    events: Option<Arc<dyn EventSinkPort>>,
 }
 tokio::task_local! { static ADMISSION: Admission; }
 
@@ -225,6 +311,8 @@ impl Provider {
         http: &mut ModelHttpPool,
         remaining: Option<f64>,
         fallback_s: f64,
+        retry_announced: bool,
+        events: Option<Arc<dyn EventSinkPort>>,
     ) -> GovernedResponse {
         let route = QuotaRoute::new(ctx.cfg, ctx.api_key);
         let state = Admission {
@@ -232,6 +320,8 @@ impl Provider {
             remaining,
             waited: Cell::default(),
             blocked: Cell::default(),
+            retry_announced: Cell::new(retry_announced),
+            events,
         };
         ADMISSION
             .scope(state, async {
@@ -250,12 +340,21 @@ impl Provider {
                     if !blocked_locally {
                         if let Err(ProviderError::HttpStatus {
                             status: 429,
+                            body,
                             retry_after_s,
-                            ..
                         }) = &result
                         {
-                            // Publish even if this caller has no retries or budget left.
-                            route.publish(retry_after_s.unwrap_or(fallback_s));
+                            let wait_s = retry_after_s.unwrap_or(fallback_s);
+                            // 仅对可重试的短时 429 发布共享冷却窗口，避免账号级配额耗尽毒化全局路由。
+                            if should_publish_cooldown(body, *retry_after_s, wait_s) {
+                                route.publish(wait_s);
+                            } else {
+                                tracing::warn!(
+                                    retry_after_s = ?retry_after_s,
+                                    error_code = ?super::extract_error_code(body),
+                                    "skipping shared route cooldown publish for non-retryable or oversized 429"
+                                );
+                            }
                         }
                     }
                     GovernedResponse {
@@ -280,7 +379,29 @@ async fn admit_post(
                 .map(|b| (b - a.waited.get().as_secs_f64()).max(0.0))
         })
         .unwrap_or(budget);
-    let (result, elapsed) = route.admit(budget, cancel).await;
+    let (result, elapsed) = route
+        .admit_with_observer(budget, cancel, |wait_s| {
+            let _ = ADMISSION.try_with(|a| {
+                // 若上一轮刚对同一次 HTTP 429 上抛过 Retry，消费该标记避免重复提示；
+                // 新会话/兄弟会话首次命中冷却或窗口被延长时，必须通知 UI，避免静默假死。
+                if a.retry_announced.replace(false) {
+                    return;
+                }
+                if let Some(events) = &a.events {
+                    events.emit(KernelEvent::Retry {
+                        reason: format!(
+                            "Waiting for shared route rate-limit cooldown ({wait_s:.2}s)"
+                        ),
+                        status: Some(429),
+                        wait_s,
+                        attempt: 0,
+                        max_retries: None,
+                        layer: "cooldown".into(),
+                    });
+                }
+            });
+        })
+        .await;
     let _ = ADMISSION.try_with(|a| {
         a.waited.set(a.waited.get().saturating_add(elapsed));
         a.blocked.set(result.is_err());
@@ -445,11 +566,20 @@ pub(super) async fn post(
         if scoped.is_none() {
             if let Err(ProviderError::HttpStatus {
                 status: 429,
+                body,
                 retry_after_s,
-                ..
             }) = &result
             {
-                route.publish(retry_after_s.unwrap_or(0.25));
+                let wait_s = retry_after_s.unwrap_or(0.25);
+                if should_publish_cooldown(body, *retry_after_s, wait_s) {
+                    route.publish(wait_s);
+                } else {
+                    tracing::warn!(
+                        retry_after_s = ?retry_after_s,
+                        error_code = ?super::extract_error_code(body),
+                        "skipping shared route cooldown publish for non-retryable or oversized 429"
+                    );
+                }
             }
         }
         if let Err(ProviderError::HttpStatus {
