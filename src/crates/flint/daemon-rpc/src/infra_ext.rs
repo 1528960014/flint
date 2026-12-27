@@ -1917,10 +1917,55 @@ fn build_checksum_candidates(
     urls
 }
 
-fn is_staged_update_already_installed(staged: &Value, installed_release_tag: Option<&str>) -> bool {
-    let Some(installed) = installed_release_tag.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
+fn normalize_install_dir_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+    let stripped = strip_windows_verbatim(PathBuf::from(trimmed));
+    let normalized = stripped.trim().trim_end_matches(['\\', '/']);
+    if cfg!(windows) {
+        normalized.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        normalized.to_string()
+    }
+}
+
+fn read_applied_update_release_tag(
+    stage_root: &Path,
+    install_dir: &Path,
+    app_version: &str,
+) -> Option<String> {
+    let receipt_path = stage_root.join("applied-update.json");
+    if !receipt_path.is_file() {
+        return None;
+    }
+    let json = read_json_file_best_effort(&receipt_path)?;
+    let release_tag = non_empty_json_str(&json, &["releaseTag", "release_tag"])?;
+    let (local_ver, receipt_ver) = (
+        ParsedUpdateReleaseTag::parse(app_version)?,
+        ParsedUpdateReleaseTag::parse(&release_tag)?,
+    );
+    if (local_ver.major, local_ver.minor, local_ver.patch)
+        != (receipt_ver.major, receipt_ver.minor, receipt_ver.patch)
+    {
+        let _ = fs::remove_file(&receipt_path);
+        return None;
+    }
+    if let Some(receipt_dir) = non_empty_json_str(&json, &["installDir", "install_dir"]) {
+        let current_dir = install_dir.to_string_lossy();
+        if !current_dir.trim().is_empty()
+            && normalize_install_dir_for_compare(&receipt_dir)
+                != normalize_install_dir_for_compare(&current_dir)
+        {
+            return None;
+        }
+    }
+    Some(release_tag)
+}
+
+fn is_staged_update_already_installed(
+    staged: &Value,
+    installed_release_tag: Option<&str>,
+    app_version: &str,
+) -> bool {
     let Some(staged_tag) = staged
         .get("releaseTag")
         .and_then(Value::as_str)
@@ -1929,7 +1974,15 @@ fn is_staged_update_already_installed(staged: &Value, installed_release_tag: Opt
     else {
         return false;
     };
-    !is_remote_release_newer(Some(installed), staged_tag)
+    if let Some(installed) = installed_release_tag.map(str::trim).filter(|s| !s.is_empty()) {
+        return !is_remote_release_newer(Some(installed), staged_tag);
+    }
+    // Without an installed releaseTag (e.g. a build whose version.json only carries
+    // a bare semver like "1.3.5"), fall back to the same semver comparison used by
+    // is_newer_tag so already-installed builds do not loop on a leftover staged package.
+    ParsedUpdateReleaseTag::parse(app_version)
+        .zip(ParsedUpdateReleaseTag::parse(staged_tag))
+        .is_some_and(|(local, staged_ver)| staged_ver <= local)
 }
 
 fn inspect_staged_electron_update(stage_root: &Path) -> Option<Value> {
@@ -2069,7 +2122,7 @@ struct AppUpdateRuntimeState {
 
 impl AppUpdateRuntimeState {
     fn new(app_version: &str, install_dir: String, base_dir: &Path) -> Self {
-        let installed = detect_installed_release_metadata(Path::new(&install_dir), app_version);
+        let mut installed = detect_installed_release_metadata(Path::new(&install_dir), app_version);
         let repo = std::env::var("FLINT_UPDATE_REPO")
             .ok()
             .map(|s| s.trim().to_string())
@@ -2087,12 +2140,20 @@ impl AppUpdateRuntimeState {
                 .then(|| "portable".to_string())
         });
         let is_unpacked_direct = install_mode.as_deref() == Some("unpacked-direct");
+        if !is_unpacked_direct && installed.release_tag.is_none() {
+            installed.release_tag =
+                read_applied_update_release_tag(&stage_root, Path::new(&install_dir), app_version);
+        }
         let can_self_update = !is_unpacked_direct && is_update_dir_writable(&stage_root);
         let staged = if is_unpacked_direct {
             None
         } else {
             inspect_staged_electron_update(&stage_root).and_then(|mut manifest| {
-                if is_staged_update_already_installed(&manifest, installed.release_tag.as_deref()) {
+                if is_staged_update_already_installed(
+                    &manifest,
+                    installed.release_tag.as_deref(),
+                    app_version,
+                ) {
                     // The staged package is already installed (or older than the running build);
                     // remove it so restart never loops back into "update ready to install".
                     let _ = fs::remove_dir_all(stage_root.join("staged"));
@@ -14466,6 +14527,90 @@ mod tests {
         let state_newer = AppUpdateRuntimeState::new("1.2.0", install_dir.to_string_lossy().into_owned(), &base);
         assert!(state_newer.staged.is_some());
         assert!(state_newer.update_available);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn untagged_build_prunes_already_installed_staged_update_and_reads_applied_receipt() {
+        let base = std::env::temp_dir().join(format!("flint_staged_untagged_{}", Uuid::new_v4()));
+        let install_dir = base.join("app");
+        let version_dir = install_dir
+            .join("resources")
+            .join("web-ui")
+            .join("dist");
+        let updates_dir = base.join("updates");
+        let stage_dir = updates_dir.join("staged");
+        fs::create_dir_all(&version_dir).unwrap();
+
+        // Packaged build whose version.json omits releaseTag (bare semver "1.3.5").
+        fs::write(
+            version_dir.join("version.json"),
+            r#"{"name":"Flint","version":"1.3.5","buildEnv":"production"}"#,
+        )
+        .unwrap();
+
+        let write_staged = |tag: &str| {
+            fs::create_dir_all(&stage_dir).unwrap();
+            let exe = stage_dir.join("Flint-Electron-win-x64-20261228-1-setup.exe");
+            fs::write(&exe, b"MZdummy").unwrap();
+            let manifest = serde_json::json!({
+                "stageDir": stage_dir.to_string_lossy(),
+                "source": "github",
+                "releaseTag": tag,
+                "binarySha256": "a".repeat(64),
+                "binaryBytes": 7,
+                "assetName": "Flint-Electron-win-x64-20261228-1-setup.exe",
+                "assetPath": exe.to_string_lossy(),
+                "checksumVerified": true,
+            });
+            fs::write(stage_dir.join("staged-update.json"), manifest.to_string()).unwrap();
+        };
+
+        // 1) After upgrading to 1.3.5 (from v1.3.5-preview.20261228-1), leftover staged preview
+        //    must be pruned instead of looping into "Restart & Update".
+        write_staged("v1.3.5-preview.20261228-1");
+        let state = AppUpdateRuntimeState::new("1.3.5", install_dir.to_string_lossy().into_owned(), &base);
+        assert!(state.staged.is_none());
+        assert!(!state.update_available);
+        assert!(!stage_dir.exists());
+
+        // 2) Staged newer base version (1.3.6-preview) must still be preserved.
+        write_staged("v1.3.6-preview.20261229-1");
+        let state_newer = AppUpdateRuntimeState::new("1.3.5", install_dir.to_string_lossy().into_owned(), &base);
+        assert!(state_newer.staged.is_some());
+        assert!(state_newer.update_available);
+        let _ = fs::remove_dir_all(&stage_dir);
+
+        // 3) Applied-update receipt written by the handoff waiter restores exact installed tag
+        //    so subsequent same-base previews (20261228-2) are detected as newer while 20261228-1 is pruned.
+        fs::write(
+            updates_dir.join("applied-update.json"),
+            serde_json::json!({
+                "releaseTag": "v1.3.5-preview.20261228-1",
+                "installDir": install_dir.to_string_lossy(),
+                "appliedAtUtc": "2026-12-27T19:45:25Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        write_staged("v1.3.5-preview.20261228-2");
+        let state_with_receipt =
+            AppUpdateRuntimeState::new("1.3.5", install_dir.to_string_lossy().into_owned(), &base);
+        assert_eq!(
+            state_with_receipt.installed_release_tag.as_deref(),
+            Some("v1.3.5-preview.20261228-1")
+        );
+        assert!(state_with_receipt.is_newer_tag("v1.3.5-preview.20261228-2"));
+        assert!(!state_with_receipt.is_newer_tag("v1.3.5-preview.20261228-1"));
+        assert!(state_with_receipt.staged.is_some());
+        let _ = fs::remove_dir_all(&stage_dir);
+
+        // 4) Stale receipt from an older base version (1.3.5) is ignored and pruned on 1.3.6.
+        let state_upgraded =
+            AppUpdateRuntimeState::new("1.3.6", install_dir.to_string_lossy().into_owned(), &base);
+        assert!(state_upgraded.installed_release_tag.is_none());
+        assert!(!updates_dir.join("applied-update.json").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

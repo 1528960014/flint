@@ -559,6 +559,37 @@ function Start-VerifiedInstaller([string]$installerPath, [string]$expectedSha, [
   } finally { $file.Dispose() }
 }
 
+function Complete-AppliedStagedUpdate([string]$installerPath, [string]$expectedSha, [string]$targetDir) {
+  if (-not $installerPath) { return }
+  try {
+    $stageDir = Split-Path -Parent $installerPath
+    if (-not $stageDir) { return }
+    if ((Split-Path -Leaf $stageDir) -ne 'staged') { return }
+    $manifestPath = Join-Path $stageDir 'staged-update.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifestSha = [string]$manifest.binarySha256
+    if (-not $manifestSha -or -not $manifestSha.Equals($expectedSha, [StringComparison]::OrdinalIgnoreCase)) { return }
+    $updatesRoot = Split-Path -Parent $stageDir
+    $releaseTag = [string]$manifest.releaseTag
+    if ($updatesRoot -and $releaseTag) {
+      $receipt = [ordered]@{
+        releaseTag = $releaseTag
+        binarySha256 = $manifestSha
+        installDir = if ($targetDir) { $targetDir } else { '' }
+        appliedAtUtc = [DateTime]::UtcNow.ToString('o')
+      }
+      $receiptPath = Join-Path $updatesRoot 'applied-update.json'
+      [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+      Write-UpdateLog "Recorded applied update receipt for $releaseTag at $receiptPath"
+    }
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-UpdateLog "Cleaned applied staged update directory $stageDir"
+  } catch {
+    Write-UpdateLog ("Failed to finalize staged update cleanup: " + $_.Exception.Message)
+  }
+}
+
 function Invoke-FlintNsisWaiter {
   $mutex = $null
   $mutexAcquired = $false
@@ -687,6 +718,7 @@ function Invoke-FlintNsisWaiter {
     }
 
     if ($exitCode -eq 0) {
+      Complete-AppliedStagedUpdate $installer $expectedSha $installDir
       Set-ProgressStatus $(if ($isZh) { '更新完成，正在启动新版 Flint...' } else { 'Update complete, launching Flint...' })
       if ($appExe -and (Test-Path -LiteralPath $appExe)) {
         $appProcName = [IO.Path]::GetFileNameWithoutExtension($appExe)
@@ -813,6 +845,33 @@ function Start-PortableExe([string]$exePath) {
   [void][Diagnostics.Process]::Start($ri)
 }
 
+function Complete-AppliedPortableStagedUpdate([string]$stagedPath, [string]$expectedSha, [string]$targetExe) {
+  if (-not $stagedPath) { return }
+  try {
+    $stageDir = Split-Path -Parent $stagedPath
+    if (-not $stageDir -or (Split-Path -Leaf $stageDir) -ne 'staged') { return }
+    $manifestPath = Join-Path $stageDir 'staged-update.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifestSha = [string]$manifest.binarySha256
+    if (-not $manifestSha -or -not $manifestSha.Equals($expectedSha, [StringComparison]::OrdinalIgnoreCase)) { return }
+    $updatesRoot = Split-Path -Parent $stageDir
+    $releaseTag = [string]$manifest.releaseTag
+    if ($updatesRoot -and $releaseTag) {
+      $receipt = [ordered]@{
+        releaseTag = $releaseTag
+        binarySha256 = $manifestSha
+        installDir = if ($targetExe) { (Split-Path -Parent $targetExe) } else { '' }
+        appliedAtUtc = [DateTime]::UtcNow.ToString('o')
+      }
+      $receiptPath = Join-Path $updatesRoot 'applied-update.json'
+      [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    }
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-UpdateLog "Cleaned applied portable staged update directory $stageDir"
+  } catch {}
+}
+
 function Invoke-FlintPortableWaiter {
   $mutex = $null
   $mutexAcquired = $false
@@ -881,6 +940,7 @@ function Invoke-FlintPortableWaiter {
       if (Test-Path -LiteralPath $target) { [IO.File]::Move($target, $backup) }
       [IO.File]::Move($tmpNew, $target)
       if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+      Complete-AppliedPortableStagedUpdate $env:FLINT_INSTALLER $env:FLINT_INSTALLER_SHA256 $target
       Write-UpdateLog "Portable executable replaced cleanly; relaunching $target"
       Start-PortableExe $target
       return 0
@@ -1009,6 +1069,20 @@ fi
 
 rm -rf "$BACKUP_APP" >/dev/null 2>&1 || true
 /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+STAGE_DIR="$(dirname "$PKG")"
+if [ "$(basename "$STAGE_DIR")" = "staged" ] && [ -f "$STAGE_DIR/staged-update.json" ]; then
+  if grep -i -q "$EXPECTED_SHA" "$STAGE_DIR/staged-update.json" 2>/dev/null; then
+    UPDATES_ROOT="$(dirname "$STAGE_DIR")"
+    REL_TAG="$(sed -n 's/.*"releaseTag"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$STAGE_DIR/staged-update.json" | head -n 1 || true)"
+    if [ -n "$REL_TAG" ]; then
+      printf '{"releaseTag":"%s","binarySha256":"%s","installDir":"%s","appliedAtUtc":"%s"}\\n' \\
+        "$REL_TAG" "$EXPECTED_SHA" "$TARGET_APP" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \\
+        > "$UPDATES_ROOT/applied-update.json" 2>/dev/null || true
+    fi
+    rm -rf "$STAGE_DIR" >/dev/null 2>&1 || true
+    log "Cleaned applied staged update directory $STAGE_DIR"
+  fi
+fi
 log "Replaced $TARGET_APP cleanly; relaunching"
 /usr/bin/open -n "$TARGET_APP" --args --updated >/dev/null 2>&1 || true
 exit 0`;
