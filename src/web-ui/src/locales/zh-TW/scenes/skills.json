@@ -41,7 +41,21 @@
     "searchPlaceholder": "搜尋技能...",
     "addTooltip": "新增技能",
     "viewGrid": "網格檢視",
-    "viewList": "列表檢視"
+    "viewList": "列表檢視",
+    "sortLabel": "依排名維度排序",
+    "sort": {
+      "comprehensive": "綜合排名",
+      "usage": "最常使用",
+      "recent": "最近使用",
+      "status": "啟用優先",
+      "name": "名稱 A-Z"
+    },
+    "statusLabel": "依啟用狀態篩選",
+    "status": {
+      "all": "全部狀態",
+      "enabled": "已啟用",
+      "disabled": "已停用"
+    }
   },
   "filters": {
     "source": "{{source}}",
@@ -61,7 +75,9 @@
     "groups": "建立和整理可重複使用的技能分組。",
     "sceneLabel": "按使用場景篩選",
     "scene": {
+      "ranked": "排行榜",
       "recent": "最近用過",
+      "ai": "AI 與智能體",
       "browser": "網頁與桌面",
       "coding": "程式與除錯",
       "testing": "測試與評審",
@@ -72,7 +88,9 @@
       "general": "通用能力"
     },
     "sceneDescriptions": {
+      "ranked": "依綜合評分、呼叫頻次與啟用狀態排序的已安裝總榜",
       "recent": "你最常呼叫的順手技能，點一下直接開用",
+      "ai": "智能體編排、提示詞最佳化、RAG 與大模型工作流",
       "browser": "瀏覽器自動化、頁面除錯與桌面軟體操控",
       "coding": "程式碼提交、系統排錯與 Spark 應用開發",
       "testing": "程式碼評審、測試加固與交付前實測驗證",
@@ -89,7 +107,9 @@
     "expandAll": "展開全部",
     "collapse": "收起",
     "quickTry": "試一試",
-    "recentTitle": "最近常用",
+    "recentTitle": "最近常用 Top 榜",
+    "topRankedTitle": "已安裝 Top 榜",
+    "viewFullRanking": "查看完整排行 →",
     "disabledBadge": "已停用",
     "searchResults": "搜尋結果",
     "resultCount": "{{count}} 個",

@@ -3,6 +3,7 @@ import { Icon, IconButton, OverflowText, Switch } from '@openbitfun/ui';
 import { ArrowUpRight } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import type { SkillCategoryId } from '@/features/skill-presentation/skillCategories';
+import { getInstalledRankTone } from '../installedRanking';
 import type { SkillsDisplayMode } from '../skillsSceneStore';
 import './SkillCard.scss';
 
@@ -28,6 +29,7 @@ interface SkillCardProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'chi
   subtitleSlug?: string;
   description?: string;
   category?: SkillCategoryId;
+  rank?: number;
   sourceLabel?: string;
   usageBadge?: string;
   ariaLabel?: string;
@@ -48,6 +50,8 @@ const SkillCard: React.FC<SkillCardProps> = ({
   name,
   description,
   category,
+  rank,
+  usageBadge,
   ariaLabel,
   iconKind = 'skill',
   layout = 'grid',
@@ -98,6 +102,14 @@ const SkillCard: React.FC<SkillCardProps> = ({
 
       <div className="skills-card__body" data-openbitfun-component="skill-card" data-openbitfun-part="body">
         <div className="skills-card__title-row" data-openbitfun-component="skill-card" data-openbitfun-part="titleRow">
+          {typeof rank === 'number' && rank > 0 ? (
+            <span
+              className={`skills-card__rank skills-card__rank--${getInstalledRankTone(rank)}`}
+              data-testid="skill-card-rank"
+            >
+              #{rank}
+            </span>
+          ) : null}
           <span
             className="skills-card__name"
             data-testid="skill-list-item-title"
@@ -106,6 +118,9 @@ const SkillCard: React.FC<SkillCardProps> = ({
           >
             <OverflowText behavior="marquee" title="">{name}</OverflowText>
           </span>
+          {usageBadge ? (
+            <span className="skills-card__usage-badge">{usageBadge}</span>
+          ) : null}
           {globallyDisabled ? (
             <span className="skills-card__status-tag skills-card__status-tag--disabled">
               {t('shelf.disabledBadge')}

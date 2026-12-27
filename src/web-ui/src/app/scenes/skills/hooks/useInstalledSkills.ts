@@ -20,8 +20,14 @@ import {
   type ResolvedSkillPresentation,
   type SkillCategoryId,
 } from '@/features/skill-presentation';
+import {
+  rankInstalledSkills,
+  type InstalledSkillRankMeta,
+  type InstalledSortMode,
+  type InstalledStatusFilter,
+} from '../installedRanking';
 
-export type SkillSceneCategoryFilter = 'all' | 'recent' | SkillCategoryId;
+export type SkillSceneCategoryFilter = 'all' | 'ranked' | 'recent' | SkillCategoryId;
 
 const log = createLogger('SkillsScene:useInstalledSkills');
 const EMPTY_SKILLS: SkillInfo[] = [];
@@ -40,6 +46,8 @@ interface UseInstalledSkillsOptions {
   searchQuery: string;
   activeFilter: InstalledFilter;
   sceneCategory?: SkillSceneCategoryFilter;
+  sortMode?: InstalledSortMode;
+  statusFilter?: InstalledStatusFilter;
   locale?: string;
   enabled?: boolean;
 }
@@ -48,6 +56,8 @@ export function useInstalledSkills({
   searchQuery,
   activeFilter,
   sceneCategory = 'all',
+  sortMode = 'comprehensive',
+  statusFilter = 'all',
   locale,
   enabled = true,
   workspace: targetWorkspace,
@@ -501,11 +511,18 @@ export function useInstalledSkills({
     })
   ), [activeFilter, skills]);
 
-  const { sceneCategoryCounts, recentCount, unlocalizedCount } = useMemo(() => {
+  const { sceneCategoryCounts, recentCount, unlocalizedCount, enabledCount, disabledCount } = useMemo(() => {
     const categoryCounts: Partial<Record<SkillCategoryId, number>> = {};
     let recent = 0;
     let unlocalized = 0;
+    let enabled = 0;
+    let disabled = 0;
     for (const skill of filterScopedSkills) {
+      if (globallyDisabledSkillKeys.has(skill.key)) {
+        disabled += 1;
+      } else {
+        enabled += 1;
+      }
       const presentation = presentationByKey.get(skill.key);
       if (!presentation) continue;
       categoryCounts[presentation.category] = (categoryCounts[presentation.category] ?? 0) + 1;
@@ -520,17 +537,23 @@ export function useInstalledSkills({
       sceneCategoryCounts: categoryCounts,
       recentCount: recent,
       unlocalizedCount: unlocalized,
+      enabledCount: enabled,
+      disabledCount: disabled,
     };
-  }, [filterScopedSkills, presentationByKey]);
+  }, [filterScopedSkills, globallyDisabledSkillKeys, presentationByKey]);
 
-  const filteredSkills = useMemo(() => {
+  const { filteredSkills, rankByKey } = useMemo(() => {
     const matched = filterScopedSkills.filter((skill) => {
       const presentation = presentationByKey.get(skill.key);
+      const isDisabled = globallyDisabledSkillKeys.has(skill.key);
+
+      if (statusFilter === 'enabled' && isDisabled) return false;
+      if (statusFilter === 'disabled' && !isDisabled) return false;
 
       let matchesSceneCategory = true;
       if (sceneCategory === 'recent') {
         matchesSceneCategory = Boolean(presentation?.usage && presentation.usage.count > 0);
-      } else if (sceneCategory !== 'all') {
+      } else if (sceneCategory !== 'all' && sceneCategory !== 'ranked') {
         matchesSceneCategory = presentation?.category === sceneCategory;
       }
 
@@ -546,16 +569,28 @@ export function useInstalledSkills({
       return matchesSceneCategory && matchesQuery;
     });
 
-    if (sceneCategory === 'recent') {
-      return [...matched].sort((left, right) => {
-        const leftUsed = presentationByKey.get(left.key)?.usage?.lastUsedAt ?? 0;
-        const rightUsed = presentationByKey.get(right.key)?.usage?.lastUsedAt ?? 0;
-        return rightUsed - leftUsed || left.name.localeCompare(right.name);
-      });
-    }
+    const effectiveSort: InstalledSortMode =
+      sceneCategory === 'recent' && sortMode === 'comprehensive' ? 'recent' : sortMode;
+    const ranked = rankInstalledSkills(
+      matched,
+      presentationByKey,
+      globallyDisabledSkillKeys,
+      effectiveSort,
+    );
 
-    return matched;
-  }, [filterScopedSkills, normalizedQuery, presentationByKey, sceneCategory]);
+    return {
+      filteredSkills: ranked.sorted,
+      rankByKey: ranked.rankByKey,
+    };
+  }, [
+    filterScopedSkills,
+    globallyDisabledSkillKeys,
+    normalizedQuery,
+    presentationByKey,
+    sceneCategory,
+    sortMode,
+    statusFilter,
+  ]);
 
   const { counts, sourceGroups } = useMemo(() => {
     const counts: Record<InstalledFilter, number> = {
@@ -582,9 +617,12 @@ export function useInstalledSkills({
     catalogReady: enabled && loadedContextKey === capabilityKey && !loading && !error,
     skills,
     presentationByKey,
+    rankByKey: rankByKey as ReadonlyMap<string, InstalledSkillRankMeta>,
     sceneCategoryCounts,
     recentCount,
     unlocalizedCount,
+    enabledCount,
+    disabledCount,
     duplicateSourcesByKey,
     diagnostics,
     diagnosticsAvailable,
