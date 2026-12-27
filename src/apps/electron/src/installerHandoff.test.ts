@@ -410,3 +410,75 @@ class NewPortable {
     const replacedHash = createHash('sha256').update(await fs.readFile(targetExe)).digest('hex');
     assert.equal(replacedHash, hash);
   });
+
+test('Windows waiter cleans staged directory and records applied-update.json only after exit 0',
+  { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flint staged cleanup '));
+    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    const installDir = path.join(root, 'InstallDir');
+    const updatesDir = path.join(root, 'updates');
+    const stageDir = path.join(updatesDir, 'staged');
+    await fs.mkdir(installDir, { recursive: true });
+    await fs.mkdir(stageDir, { recursive: true });
+
+    const installerExe = path.join(stageDir, 'Flint-Electron-win-x64-20261228-1-setup.exe');
+    const ps = path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const compileScript = `$ErrorActionPreference = 'Stop'
+Add-Type -Language CSharp -OutputAssembly $env:FLINT_TEST_STAGE_EXE -OutputType WindowsApplication -TypeDefinition @'
+using System;
+using System.IO;
+using System.Reflection;
+class StageFixture {
+  static int Main() {
+    string file = Assembly.GetExecutingAssembly().Location;
+    if (File.Exists(file + ".guard-abort")) { return 101; }
+    return 0;
+  }
+}
+'@`;
+    await promisify(execFile)(ps, ['-NoProfile', '-NonInteractive', '-Command', compileScript], {
+      windowsHide: true,
+      env: { ...process.env, FLINT_TEST_STAGE_EXE: installerExe },
+    });
+    const hash = createHash('sha256').update(await fs.readFile(installerExe)).digest('hex');
+    const manifest = {
+      releaseTag: 'v1.3.5-preview.20261228-1',
+      binarySha256: hash,
+      assetName: path.basename(installerExe),
+      assetPath: installerExe,
+      checksumVerified: true,
+    };
+    await fs.writeFile(path.join(stageDir, 'staged-update.json'), JSON.stringify(manifest), 'utf8');
+
+    const logPath = path.join(root, 'handoff.log');
+    const isAlive = (p: number) => {
+      try { process.kill(p, 0); return true; }
+      catch (err) { return (err as NodeJS.ErrnoException).code !== 'ESRCH'; }
+    };
+
+    // 1) Guard abort (101) must preserve staged directory and never write applied-update.json
+    await fs.writeFile(installerExe + '.guard-abort', '1');
+    const abortedPid = await armInstallerWaiter(installerExe, hash, 9999999, {
+      installDir,
+      logPath,
+      relaunchCheckTimeoutSec: 1,
+    });
+    for (let i = 0; i < 160 && isAlive(abortedPid); ++i) await delay(50);
+    await fs.access(path.join(stageDir, 'staged-update.json'));
+    await assert.rejects(fs.access(path.join(updatesDir, 'applied-update.json')), { code: 'ENOENT' });
+
+    // 2) Exit 0 must clean updates/staged and write updates/applied-update.json
+    await fs.unlink(installerExe + '.guard-abort');
+    const okPid = await armInstallerWaiter(installerExe, hash, 9999999, {
+      installDir,
+      logPath,
+      relaunchCheckTimeoutSec: 1,
+    });
+    for (let i = 0; i < 160 && isAlive(okPid); ++i) await delay(50);
+    await assert.rejects(fs.access(stageDir), { code: 'ENOENT' });
+    const receiptRaw = await fs.readFile(path.join(updatesDir, 'applied-update.json'), 'utf8');
+    const receipt = JSON.parse(receiptRaw) as { releaseTag: string; binarySha256: string; installDir: string };
+    assert.equal(receipt.releaseTag, 'v1.3.5-preview.20261228-1');
+    assert.equal(receipt.binarySha256, hash);
+    assert.equal(receipt.installDir, installDir);
+  });
