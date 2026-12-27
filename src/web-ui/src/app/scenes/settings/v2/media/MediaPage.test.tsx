@@ -323,4 +323,58 @@ describe('Settings v2 MediaPage redesign', () => {
     await flush();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('network boom');
   });
+
+  it('lists Aliyun Bailian Qwen3-ASR Flash first in cloud presets, applies it, and normalizes /chat/completions when fetching models', async () => {
+    mocks.getSettingsAsync.mockResolvedValueOnce({
+      voice_input: {
+        enabled: true,
+        provider: 'cloud',
+        model_id: 'sensevoice-small-int8',
+        default_language: 'auto',
+        max_recording_seconds: 60,
+        microphone_device_id: '',
+        download_source: 'auto',
+        shortcut_code: 'ControlRight',
+        cloud_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        cloud_api_key: 'sk-bailian',
+        cloud_model_id: 'qwen3-asr-flash',
+        correction_enabled: true,
+      },
+    });
+    mocks.listModelsByConfig.mockResolvedValueOnce([
+      { id: 'qwen-plus' },
+      { id: 'qwen3-asr-flash' },
+    ]);
+
+    await act(async () => { root.render(<MediaPage navigationRequestId={1} />); });
+    await flush();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-drill="media.voiceCloud"]')!.click(); });
+    await flush();
+
+    const presetButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.sv-voice-presets button'));
+    expect(presetButtons[0]?.textContent).toContain('Bailian');
+    expect(presetButtons[0]?.textContent).toContain('Qwen3-ASR Flash');
+    expect(host.textContent).toContain('compatible-mode');
+    expect(host.textContent).toContain('qwen3-asr-flash');
+
+    await act(async () => { presetButtons[0].click(); });
+    await flush();
+    expect(mocks.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      voice_input: expect.objectContaining({
+        cloud_base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        cloud_model_id: 'qwen3-asr-flash',
+      }),
+    }));
+
+    const fetchBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '获取模型')!;
+    await act(async () => { fetchBtn.click(); });
+    await flush();
+    expect(mocks.listModelsByConfig).toHaveBeenCalledWith({
+      base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      api_key: 'sk-bailian',
+      provider: 'openai',
+    });
+    const chips = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="voice-remote-models"] button'));
+    expect(chips.map(b => b.textContent)).toEqual(['qwen3-asr-flash', 'qwen-plus']);
+  });
 });

@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button, IconButton, Input, StatusPill, Switch } from '@openbitfun/ui';
-import { Check, Copy, KeyRound, Pencil, Play, Trash2 } from 'lucide-react';
+import { Check, Copy, KeyRound, Pencil, Play, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { getEffectiveModelCapabilities } from '@/infrastructure/config/services/modelCategory';
@@ -10,9 +10,10 @@ import { useNotification } from '@/shared/notification-system';
 import { ProductBrandIcon } from '@/shared/ui/ProductBrandIcon';
 import { SettingsRow, SettingsRowGroup } from '../primitives';
 import { modelsCopy } from './copy';
-import { aggregateProviderTestState, countModelRefs, type ProviderSummary } from './modelsState';
+import { aggregateProviderTestState, countModelRefs, parseModelNameList, type ProviderSummary } from './modelsState';
 import { EditEndpointDialog, UpdateApiKeyDialog } from './ProviderDialogs';
-import type { TestStatus } from './useModelsData';
+import { ProviderModelDiscoveryDialog } from './ProviderModelDiscoveryDialog';
+import type { AddModelsOptions, AddModelsResult, TestStatus } from './useModelsData';
 
 interface Props {
   summary: ProviderSummary;
@@ -23,7 +24,7 @@ interface Props {
   connectionTestSupported: boolean;
   onTest: (model: AIModelConfig, ok: (ms: number) => string, fail: string) => Promise<TestStatus | null>;
   onToggleEnabled: (id: string, enabled: boolean) => Promise<void>;
-  onAddModel: (summary: ProviderSummary, modelName: string) => Promise<boolean>;
+  onAddModels: (summary: ProviderSummary, modelNames: readonly string[], options?: AddModelsOptions) => Promise<AddModelsResult>;
   onDeleteModel: (id: string) => Promise<void>;
   onDeleteProvider: (groupKey: string) => Promise<void>;
   onUpdateConnection: (groupKey: string, patch: { name?: string; provider?: string; base_url?: string; api_key?: string; clearApiKey?: boolean }) => Promise<void>;
@@ -39,7 +40,7 @@ export function ProviderDetailSubPage({
   connectionTestSupported,
   onTest,
   onToggleEnabled,
-  onAddModel,
+  onAddModels,
   onDeleteModel,
   onDeleteProvider,
   onUpdateConnection,
@@ -50,10 +51,13 @@ export function ProviderDetailSubPage({
   const notification = useNotification();
   const [editingKey, setEditingKey] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [newModel, setNewModel] = useState('');
   const [adding, setAdding] = useState(false);
+  const [addFeedback, setAddFeedback] = useState<{ tone: 'error' | 'warning' | 'success'; message: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [pendingToggle, setPendingToggle] = useState<string | null>(null);
+  const addInputRef = useRef<HTMLInputElement>(null);
 
   const testState = aggregateProviderTestState(summary, testing, testResults);
   const capLabels: Record<string, string> = {
@@ -81,22 +85,47 @@ export function ProviderDetailSubPage({
     else if (result) notification.error(result.message);
   };
 
+  const applyAddFeedback = (result: AddModelsResult): boolean => {
+    const addedCount = result.added.length;
+    const skippedCount = result.skipped.length;
+    if (addedCount === 0 && skippedCount > 0) {
+      const msg = copy.allModelsDuplicate(skippedCount);
+      setAddFeedback({ tone: 'warning', message: msg });
+      notification.warning(msg);
+      return false;
+    }
+    if (addedCount > 0) {
+      const msg = skippedCount > 0
+        ? copy.modelsAddedWithSkipped(addedCount, skippedCount)
+        : (addedCount === 1 ? copy.modelAdded(result.added[0]) : copy.modelsAddedCount(addedCount));
+      setAddFeedback({ tone: 'success', message: msg });
+      notification.success(msg);
+      return true;
+    }
+    return false;
+  };
+
   const handleAdd = async () => {
-    const trimmed = newModel.trim();
-    if (!trimmed || adding) return;
+    const parsed = parseModelNameList(newModel);
+    if (!parsed.length || adding) return;
     setAdding(true);
+    setAddFeedback(null);
     try {
-      const ok = await onAddModel(summary, trimmed);
-      if (!ok) notification.warning(copy.duplicateModel);
-      else {
-        setNewModel('');
-        notification.success(copy.modelAdded(trimmed));
-      }
-    } catch {
-      notification.error(copy.saveFailed);
+      const result = await onAddModels(summary, parsed);
+      if (applyAddFeedback(result)) setNewModel('');
+    } catch (error) {
+      const msg = error instanceof Error && error.message.trim() ? error.message : copy.saveFailed;
+      setAddFeedback({ tone: 'error', message: msg });
+      notification.error(msg);
     } finally {
       setAdding(false);
     }
+  };
+
+  const handleDiscoveryAdd = async (modelNames: readonly string[], options?: AddModelsOptions) => {
+    const result = await onAddModels(summary, modelNames, options);
+    applyAddFeedback(result);
+    return result;
   };
 
   const handleDeleteProvider = async () => {
@@ -199,19 +228,51 @@ export function ProviderDetailSubPage({
         </SettingsRow>
       </SettingsRowGroup>
 
-      <SettingsRowGroup title={copy.modelsGroup} count={summary.totalCount}>
+      <SettingsRowGroup
+        title={copy.modelsGroup}
+        count={summary.totalCount}
+        actions={!summary.isSubscription ? (
+          <Button size="sm" variant="outline" leadingIcon={<RefreshCw size={13} />}
+            data-testid="settings-provider-fetch-models"
+            onClick={() => setDiscoverOpen(true)}>
+            {copy.fetchModels}
+          </Button>
+        ) : undefined}
+      >
         {!summary.isSubscription && (
-          <div className="sv-models-add-row">
-            <Input size="sm" value={newModel} placeholder={copy.addModelPlaceholder} disabled={adding}
-              onChange={e => setNewModel(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void handleAdd(); }
-              }} />
-            <Button size="sm" variant="primary" disabled={!newModel.trim() || adding} loading={adding}
-              onClick={() => void handleAdd()}>
-              {copy.addModel}
-            </Button>
-          </div>
+          <>
+            <div className="sv-models-add-row">
+              <Input ref={addInputRef} size="sm" value={newModel} placeholder={copy.addModelPlaceholder} disabled={adding}
+                onChange={e => { setNewModel(e.target.value); if (addFeedback) setAddFeedback(null); }}
+                onPaste={e => {
+                  const text = e.clipboardData?.getData('text') ?? '';
+                  if (!/[\r\n]/.test(text)) return;
+                  e.preventDefault();
+                  const normalized = text.replace(/[\r\n]+/g, ', ');
+                  const input = e.currentTarget;
+                  const start = input.selectionStart ?? newModel.length;
+                  const end = input.selectionEnd ?? newModel.length;
+                  setNewModel(`${newModel.slice(0, start)}${normalized}${newModel.slice(end)}`);
+                  if (addFeedback) setAddFeedback(null);
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void handleAdd(); }
+                }} />
+              <Button size="sm" variant="primary" disabled={!newModel.trim() || adding} loading={adding}
+                onClick={() => void handleAdd()}>
+                {copy.addModel}
+              </Button>
+            </div>
+            {addFeedback && (
+              <p
+                role={addFeedback.tone === 'success' ? 'status' : 'alert'}
+                className="sv-models-inline-feedback"
+                data-tone={addFeedback.tone}
+              >
+                {addFeedback.message}
+              </p>
+            )}
+          </>
         )}
         {summary.models.map(model => {
           const id = model.id ?? model.model_name;
@@ -266,6 +327,14 @@ export function ProviderDetailSubPage({
           summary={summary}
           onSave={patch => onUpdateConnection(summary.key, patch)}
           onClose={() => setEditingEndpoint(false)}
+        />
+      )}
+      {discoverOpen && (
+        <ProviderModelDiscoveryDialog
+          summary={summary}
+          onAddModels={handleDiscoveryAdd}
+          onSwitchToManual={() => window.setTimeout(() => addInputRef.current?.focus(), 0)}
+          onClose={() => setDiscoverOpen(false)}
         />
       )}
     </div>

@@ -127,7 +127,7 @@ export default function ModelsPage(_props: SettingsPageProps) {
             connectionTestSupported={data.connectionTestSupported}
             onTest={data.testModel}
             onToggleEnabled={data.toggleModelEnabled}
-            onAddModel={data.addModelToProvider}
+            onAddModels={data.addModelsToProvider}
             onDeleteModel={data.deleteModel}
             onDeleteProvider={data.deleteProvider}
             onUpdateConnection={data.updateProviderConnection}

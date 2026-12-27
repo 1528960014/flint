@@ -105,6 +105,21 @@ export function parseModelNameList(raw: string): string[] {
   return uniqModelNames(raw.split(/[,\n，]+/));
 }
 
+export function usesProviderOnlyName(model: Pick<AIModelConfig, 'name' | 'model_name'>): boolean {
+  const rawName = model.name?.trim() || '';
+  const rawModelName = model.model_name?.trim() || '';
+  if (!rawName || !rawModelName) return false;
+  return !rawName.endsWith(` - ${rawModelName}`) && !rawName.endsWith(`/${rawModelName}`);
+}
+
+function cloneAuthConfig(auth: AIModelConfig['auth']): AIModelConfig['auth'] | undefined {
+  if (!auth) return undefined;
+  if (auth.type === 'subscription_pool') {
+    return { ...auth, accounts: [...auth.accounts] };
+  }
+  return { ...auth };
+}
+
 export function createModelConfigRecord(options: {
   existingModels: readonly AIModelConfig[];
   instanceId: string;
@@ -114,8 +129,19 @@ export function createModelConfigRecord(options: {
   apiKey?: string;
   modelName: string;
   templateId?: string;
+  nameStyle?: 'provider' | 'dashed';
+  contextWindow?: number;
+  auth?: AIModelConfig['auth'];
+  customHeaders?: AIModelConfig['custom_headers'];
+  customHeadersMode?: AIModelConfig['custom_headers_mode'];
+  skipSslVerify?: boolean;
+  customRequestBody?: AIModelConfig['custom_request_body'];
+  customRequestBodyMode?: AIModelConfig['custom_request_body_mode'];
+  responsesDefaults?: AIModelConfig['responses_defaults'];
+  inlineThinkInText?: boolean;
 }): AIModelConfig {
   const cleanName = options.modelName.trim();
+  const cleanProviderName = options.providerName.trim();
   const cleanBase = options.baseUrl.trim().replace(/\/+$/, '');
   const category = resolveModelCategory(cleanName, undefined, options.format);
   const existingIds = options.existingModels.map(model => model.id).filter((id): id is string => Boolean(id));
@@ -124,9 +150,16 @@ export function createModelConfigRecord(options: {
     [PROVIDER_INSTANCE_METADATA_KEY]: options.instanceId,
   };
   if (options.templateId) metadata.provider_template_id = options.templateId;
-  return {
+  const resolvedContextWindow =
+    typeof options.contextWindow === 'number'
+    && Number.isInteger(options.contextWindow)
+    && options.contextWindow > 0
+      ? options.contextWindow
+      : DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS;
+  const clonedAuth = cloneAuthConfig(options.auth);
+  const record: AIModelConfig = {
     id,
-    name: `${options.providerName.trim()} - ${cleanName}`,
+    name: options.nameStyle === 'provider' ? cleanProviderName : `${cleanProviderName} - ${cleanName}`,
     provider: options.format,
     model_name: cleanName,
     base_url: cleanBase,
@@ -135,10 +168,27 @@ export function createModelConfigRecord(options: {
     enabled: true,
     category,
     capabilities: getCapabilitiesByCategory(category),
-    context_window: DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+    context_window: resolvedContextWindow,
     recommended_for: [],
     metadata,
   };
+  if (clonedAuth) record.auth = clonedAuth;
+  if (options.customHeaders && typeof options.customHeaders === 'object') {
+    record.custom_headers = { ...options.customHeaders };
+  }
+  if (options.customHeadersMode != null) record.custom_headers_mode = options.customHeadersMode;
+  if (typeof options.skipSslVerify === 'boolean') record.skip_ssl_verify = options.skipSslVerify;
+  if (options.customRequestBody !== undefined && options.customRequestBody !== null) {
+    record.custom_request_body = options.customRequestBody;
+  }
+  if (options.customRequestBodyMode != null) record.custom_request_body_mode = options.customRequestBodyMode;
+  if (options.responsesDefaults && typeof options.responsesDefaults === 'object') {
+    record.responses_defaults = { ...options.responsesDefaults };
+  }
+  if (typeof options.inlineThinkInText === 'boolean') {
+    record.inline_think_in_text = options.inlineThinkInText;
+  }
+  return record;
 }
 
 export function buildNewProviderModels(options: {

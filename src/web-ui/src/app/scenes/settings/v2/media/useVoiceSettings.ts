@@ -215,7 +215,9 @@ export function useVoiceSettings() {
       const isDefaultOpenAi = !cur.cloud_base_url
         || cur.cloud_base_url.includes('siliconflow')
         || cur.cloud_base_url.includes('groq.com')
-        || cur.cloud_base_url.includes('api.openai.com');
+        || cur.cloud_base_url.includes('api.openai.com')
+        || cur.cloud_base_url.includes('dashscope')
+        || cur.cloud_base_url.includes('maas.aliyuncs.com');
       const isNonGeminiModel = !cur.cloud_model_id || !cur.cloud_model_id.includes('gemini');
       await updateConfig({
         provider: 'gemini',

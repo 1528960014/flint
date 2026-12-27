@@ -66,6 +66,12 @@ const GEMINI_PRESETS = [
 
 const CLOUD_PRESETS = [
   {
+    id: 'aliyun-bailian',
+    label: '阿里云百炼 · Qwen3-ASR Flash',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    modelId: 'qwen3-asr-flash',
+  },
+  {
     id: 'siliconflow',
     label: '硅基流动 · SenseVoice',
     baseUrl: 'https://api.siliconflow.cn/v1',
@@ -386,7 +392,9 @@ export const VoiceInputSettingsSection: React.FC = () => {
       const isDefaultOpenAi = !config.cloud_base_url
         || config.cloud_base_url.includes('siliconflow')
         || config.cloud_base_url.includes('groq.com')
-        || config.cloud_base_url.includes('api.openai.com');
+        || config.cloud_base_url.includes('api.openai.com')
+        || config.cloud_base_url.includes('dashscope')
+        || config.cloud_base_url.includes('maas.aliyuncs.com');
       const isNonGeminiModel = !config.cloud_model_id || !config.cloud_model_id.includes('gemini');
       void updateConfig({
         provider: 'gemini',
@@ -691,7 +699,11 @@ export const VoiceInputSettingsSection: React.FC = () => {
                   </Button>
                 ))}
               </div>
-              <ConfigPageRow label="API Base URL" description="兼容 OpenAI /v1/audio/transcriptions 协议" align="center">
+              <ConfigPageRow
+                label="API Base URL"
+                description="同时支持 OpenAI /v1/audio/transcriptions 与阿里云百炼 compatible-mode（qwen3-asr-flash，独立业务空间可填 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1）"
+                align="center"
+              >
                 <Input
                   size="sm"
                   disabled={saving}

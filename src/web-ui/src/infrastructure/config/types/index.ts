@@ -682,13 +682,25 @@ export interface SkillMarketConfig {
   sources: SkillMarketSource[];
 }
 
+export type SkillMarketBoard = 'hot' | 'featured' | 'stars' | 'relevance';
+
+export interface SkillMarketSourceLabel {
+  id: string;
+  name: string;
+}
+
 export interface SkillMarketResults {
   skills: SkillMarketItem[];
   sourceErrors: string[];
+  sources?: SkillMarketSourceLabel[];
+  total?: number;
+  page?: number;
+  hasMore?: boolean;
 }
 
 export interface SkillMarketItem {
   marketName?: string;
+  sourceId?: string;
   id: string;
   name: string;
   description: string;
@@ -696,6 +708,148 @@ export interface SkillMarketItem {
   installs: number;
   url: string;
   installId: string;
+  oneLiner?: string;
+  summaryZh?: string;
+  author?: string;
+  repo?: string;
+  stars?: number;
+  featured?: boolean;
+  globalRank?: number;
+  categoryRank?: number;
+  featuredRank?: number;
+  rankTier?: string;
+  primaryCategory?: string;
+  primaryCategoryName?: string;
+  subCategory?: string;
+  subCategoryName?: string;
+  useCaseTags?: string[];
+  installCmd?: string;
+  boardRank?: number;
+}
+
+export interface SkillMarketSubCategory {
+  code: string;
+  name: string;
+  count: number;
+}
+
+export interface SkillMarketCategoryTopSkill {
+  slug: string;
+  displayName: string;
+  oneLiner?: string;
+  stars?: number;
+  globalRank?: number;
+  categoryRank?: number;
+  featured?: boolean;
+}
+
+export interface SkillMarketCategory {
+  code: string;
+  name: string;
+  enName?: string;
+  icon?: string;
+  color?: string;
+  desc?: string;
+  count: number;
+  featuredCount?: number;
+  staticCount?: number;
+  subCategories?: SkillMarketSubCategory[];
+  topSkills?: SkillMarketCategoryTopSkill[];
+}
+
+export interface SkillMarketHotTag {
+  tag: string;
+  count: number;
+}
+
+export interface SkillMarketCategoriesResponse {
+  version?: string;
+  stats?: {
+    total?: number;
+    featured?: number;
+    primaryCategories?: number;
+    subCategories?: number;
+    staticPages?: number;
+  };
+  categories: SkillMarketCategory[];
+  hotTags: SkillMarketHotTag[];
+}
+
+export interface SkillMarketGuide {
+  oneLiner?: string;
+  whenToUse?: string[];
+  highlights?: string[];
+  quickStart?: string[];
+  samplePrompt?: string;
+}
+
+export interface SkillMarketRelatedSkill {
+  slug: string;
+  displayName: string;
+  author?: string;
+  stars?: number;
+  categoryRank?: number;
+  primaryCategoryName?: string;
+  oneLiner?: string;
+}
+
+export interface SkillMarketDetail {
+  slug: string;
+  displayName: string;
+  author?: string;
+  repo?: string;
+  branch?: string;
+  skillPath?: string;
+  stars?: number;
+  featured?: boolean;
+  globalRank?: number;
+  categoryRank?: number;
+  featuredRank?: number | null;
+  primaryCategory?: string;
+  primaryCategoryName?: string;
+  subCategoryName?: string;
+  useCaseTags?: string[];
+  oneLiner?: string;
+  summaryZh?: string;
+  summaryEn?: string;
+  guide?: SkillMarketGuide;
+  installCmd?: string;
+  detailUrl?: string;
+  githubUrl?: string;
+  relatedSkills?: SkillMarketRelatedSkill[];
+}
+
+export interface SkillMarketCollectionSkill {
+  slug: string;
+  displayName: string;
+  oneLiner?: string;
+  summaryZh?: string;
+  author?: string;
+  repo?: string;
+  stars?: number;
+  featured?: boolean;
+  globalRank?: number;
+  categoryRank?: number;
+  primaryCategory?: string;
+  primaryCategoryName?: string;
+  useCaseTags?: string[];
+  detailUrl?: string;
+  installCmd?: string;
+}
+
+export interface SkillMarketCollection {
+  id: string;
+  name: string;
+  badge?: string;
+  color?: string;
+  desc?: string;
+  count: number;
+  skills: SkillMarketCollectionSkill[];
+}
+
+export interface SkillMarketCollectionsResponse {
+  version?: string;
+  collections: SkillMarketCollection[];
 }
 
 export interface SkillMarketDownloadResult {

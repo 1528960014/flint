@@ -184,9 +184,104 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 16px 8px;
 
   > :first-child { flex: 1 1 auto; min-width: 0; }
+}
+
+.sv-models-inline-feedback {
+  margin: 0;
+  padding: 0 16px 10px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--flint-sv-muted);
+
+  &[data-tone='error'] {
+    color: var(--flint-status-danger, var(--openbitfun-color-content-danger));
+  }
+
+  &[data-tone='warning'] {
+    color: var(--flint-sv-warm);
+  }
+
+  &[data-tone='success'] {
+    color: var(--openbitfun-color-status-success-emphasis);
+  }
+}
+
+.sv-models-discovery {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+
+  &__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+
+    > :first-child { flex: 1 1 200px; min-width: 0; }
+  }
+
+  &__status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    border-radius: 8px;
+    font-size: var(--openbitfun-type-body-xs-font-size);
+    color: var(--flint-sv-muted);
+
+    &[data-tone='error'] {
+      border-color: color-mix(in srgb, var(--openbitfun-color-content-danger) 35%, transparent);
+      color: var(--flint-status-danger, var(--openbitfun-color-content-danger));
+    }
+  }
+
+  &__scroll {
+    max-height: 320px;
+    border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    border-radius: 10px;
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    position: relative;
+
+    & + &::before {
+      content: '';
+      position: absolute;
+      inset: 0 12px auto;
+      border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    }
+  }
+
+  &__item-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex: none;
+  }
+
+  &__more {
+    display: flex;
+    justify-content: center;
+    padding: 8px;
+  }
 }
 
 .sv-models-badge {

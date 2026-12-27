@@ -2,11 +2,8 @@ import {
   captureConfirmationAnchor,
   Button,
   ConfirmDialog,
-  Empty,
   Icon,
   IconButton,
-  LoadingState,
-  OverflowText,
   ScrollArea,
   Select,
   StatusPill,
@@ -20,7 +17,7 @@ import {
   DialogHeading,
   DialogTitle,
 } from '@openbitfun/ui';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
@@ -60,7 +57,6 @@ import { createLogger } from '@/shared/utils/logger';
 import { useInstalledSkills, type SkillSceneCategoryFilter } from './hooks/useInstalledSkills';
 import { useSkillLocalization } from './hooks/useSkillLocalization';
 import { trySkillInChat } from './trySkillInChat';
-import { useSkillsPageLayout } from './hooks/useSkillsPageLayout';
 import {
   isChineseLocale,
   SKILL_CATEGORIES,
@@ -69,15 +65,14 @@ import {
   type SkillCategoryId,
 } from '@/features/skill-presentation';
 import { SkillScanDiagnostics } from './components/SkillScanDiagnostics';
-import { SkillsPagination } from './components/SkillsPagination';
 import { useSkillMarket } from './hooks/useSkillMarket';
 import { SkillMarketSettings } from '@/infrastructure/config/components/SkillMarketSettings';
 import SkillCard from './components/SkillCard';
-import { SkillsGrid } from './components/SkillsGrid';
 import { AddSkillDialog } from './components/AddSkillDialog';
 import SkillGroupsView from './components/SkillGroupsView';
 import { useUserSkillGroups } from '@/features/skill-groups/useUserSkillGroups';
 import { resolveSkillGroups } from '@/features/skill-groups/skillGroups';
+import { SkillStore } from './market/SkillStore';
 import './SkillsScene.scss';
 import { useSkillsSceneStore, type SkillsView } from './skillsSceneStore';
 import { formatSkillDetailPath } from './skillDetailPath';
@@ -114,10 +109,7 @@ const SkillsScene: React.FC = () => {
   const desktopConfigAvailable = isDesktopRuntime() && !remoteConnectionActive;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const marketListRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [marketPageSize, setMarketPageSize] = useState(12);
-  const focusPage = useRef(false);
   const {
     activeTab,
     setActiveTab,
@@ -129,7 +121,6 @@ const SkillsScene: React.FC = () => {
     displayMode,
     isAddFormOpen,
     setSearchDraft,
-    submitMarketQuery,
     setInstalledView,
     setDisplayMode,
     setAddFormOpen,
@@ -242,8 +233,7 @@ const SkillsScene: React.FC = () => {
   const market = useSkillMarket({
     searchQuery: marketQuery,
     installedMarketIds,
-    pageSize: marketPageSize,
-    enabled: desktopConfigAvailable,
+    enabled: desktopConfigAvailable && activeTab === 'installed',
     onInstalledChanged: async () => {
       await installed.loadSkills(true);
     },
@@ -328,26 +318,9 @@ const SkillsScene: React.FC = () => {
   const installedLoadFailed = Boolean(installed.error)
     || (installed.skills.length === 0 && installed.diagnostics.length > 0);
 
-  const marketPageLayout = useSkillsPageLayout({
-    viewportRef: scrollRef,
-    contentRef,
-    gridRef: marketListRef,
-    total: market.totalLoaded,
-    hasMore: market.hasMore,
-    enabled: desktopConfigAvailable && activeTab === 'discover' && !market.marketLoading && !market.marketError,
-  });
-  useLayoutEffect(() => {
-    setMarketPageSize(marketPageLayout.pageSize);
-  }, [marketPageLayout.pageSize]);
-
-  const visibleMarketPage = activeTab === 'discover' ? market.currentPage : 0;
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    if (focusPage.current && activeTab === 'discover') {
-      marketListRef.current?.focus({ preventScroll: true });
-      focusPage.current = false;
-    }
-  }, [activeTab, installedView, nativeNavigationRequest, visibleMarketPage]);
+  }, [activeTab, installedView, nativeNavigationRequest]);
 
   const sourceCategories: CategoryInfo[] = installed.sourceGroups.map((group) => ({
     id: group.id,
@@ -710,7 +683,7 @@ const SkillsScene: React.FC = () => {
               data-openbitfun-scene="skills"
               data-openbitfun-part="pageActions"
             >
-              {desktopConfigAvailable && (
+              {desktopConfigAvailable && activeTab === 'installed' && (
                 <div className="skills-hero__search-box" data-openbitfun-scene="skills" data-openbitfun-part="controls">
                   <Search size={14} className="skills-hero__search-icon" aria-hidden="true" />
                   <input
@@ -719,11 +692,6 @@ const SkillsScene: React.FC = () => {
                     className="skills-hero__search-input"
                     value={searchValue}
                     onChange={(event) => handleSearchChange(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && activeTab === 'discover') {
-                        submitMarketQuery();
-                      }
-                    }}
                     placeholder={searchPlaceholder}
                     aria-label={searchPlaceholder}
                   />
@@ -734,7 +702,6 @@ const SkillsScene: React.FC = () => {
                       aria-label={tComponents('search.clear')}
                       onClick={() => {
                         handleSearchChange('');
-                        if (activeTab === 'discover') submitMarketQuery();
                         searchInputRef.current?.focus();
                       }}
                     >
@@ -1121,118 +1088,14 @@ const SkillsScene: React.FC = () => {
 
             {desktopConfigAvailable && activeTab === 'discover' && (
               <div className="skills-discover" id="skills-panel-discover" role="region" aria-label={t('market.title')} data-openbitfun-scene="skills" data-openbitfun-part="discover">
-                <div className="skills-discover__content">
-                  {!market.marketLoading && market.sourceErrors.length > 0 && (
-                    <div className="skills-discover__state" data-openbitfun-reading-surface="before" role="alert">
-                      {market.sourceErrors.map(error => <p key={error}>{error}</p>)}
-                    </div>
-                  )}
-                  {!market.marketLoading && !market.marketError && marketQuery && market.totalLoaded > 0 && (
-                    <div className="skills-discover__results-info" data-openbitfun-reading-surface="before" data-openbitfun-scene="skills" data-openbitfun-part="resultsInfo" role="status">
-                      <OverflowText>{t('market.resultsInfo', { query: marketQuery, count: market.totalLoaded })}</OverflowText>
-                    </div>
-                  )}
-                  {market.marketLoading && (
-                    <LoadingState className="skills-discover__state" data-openbitfun-reading-surface="before" role="status" size="sm" data-openbitfun-scene="skills" data-openbitfun-part="loading">
-                      {t('market.loading')}
-                    </LoadingState>
-                  )}
-
-                  {!market.marketLoading && market.marketError && (
-                    <Empty
-                      className="skills-discover__state"
-                      data-openbitfun-reading-surface="before"
-                      role="alert"
-                      icon={<Icon name="book-open" />}
-                      description={market.marketError}
-                      actions={<Button variant="outline" size="sm" onClick={() => void market.refresh()}>{t('list.retry')}</Button>}
-                      data-openbitfun-scene="skills"
-                      data-openbitfun-part="error"
-                    />
-                  )}
-
-                  {!market.marketLoading && !market.marketError && !market.loadingMore && market.marketSkills.length === 0 && (
-                    <Empty
-                      className="skills-discover__state"
-                      data-openbitfun-reading-surface="before"
-                      icon={<Icon name="book-open" />}
-                      description={marketQuery ? t('market.empty.noMatch') : t('market.empty.noSkills')}
-                      data-testid="skill-list-empty"
-                      data-openbitfun-scene="skills"
-                      data-openbitfun-part="empty"
-                    />
-                  )}
-
-                  {!market.marketLoading && !market.marketError && market.marketSkills.length > 0 && (
-                    <SkillsGrid
-                      rows={marketPageLayout.rows}
-                      paginated={market.totalPages > 1 || market.hasMore}
-                      id="skills-market-list"
-                      ref={marketListRef}
-                      aria-label={t('pagination.page', { page: formatNumber(market.currentPage + 1) })}
-                      aria-busy={market.loadingMore || undefined}
-                    >
-                      {market.marketSkills.map(skill => {
-                        const isInstalled = isSkillMarketItemInstalled(skill, installedMarketIds);
-                        const isDownloading = market.downloadingPackage === skill.installId;
-                        return (
-                          <SkillCard
-                            key={skill.installId}
-                            data-testid="skills-market-card"
-                            data-skill-install-id={skill.installId}
-                            data-skill-id={skill.installId}
-                            data-skill-name={skill.name}
-                            data-skill-installed={isInstalled ? 'true' : 'false'}
-                            name={skill.name}
-                            sourceLabel={skill.marketName || skill.source}
-                            description={skill.description}
-                            ariaLabel={[skill.name, skill.marketName, skill.source, isInstalled && t('market.item.installed')].filter(Boolean).join(', ')}
-                            iconKind="market"
-                            action={{
-                              icon: <Icon name={isInstalled ? 'check-circle' : 'arrow-down'} size="sm" />,
-                              label: isDownloading ? t('market.item.downloading') : isInstalled ? t('market.item.installed') : t('market.item.downloadProject'),
-                              title: isInstalled ? t('market.item.installedTooltip') : t('market.item.downloadProject'),
-                              loading: isDownloading,
-                              disabled: isDownloading || !market.hasWorkspace || market.isRemoteWorkspace || isInstalled,
-                              onClick: () => void market.handleDownload(skill, 'project'),
-                            }}
-                            onOpenDetails={() => setSelectedDetail({ type: 'market', skill })}
-                          />
-                        );
-                      })}
-                    </SkillsGrid>
-                  )}
-                  {!market.marketLoading && !market.marketError && market.marketSkills.length > 0 && (
-                    <SkillsPagination
-                      listId="skills-market-list"
-                      pagination={{
-                        page: market.currentPage + 1,
-                        totalPages: market.totalPages,
-                        start: market.currentPage * marketPageSize + 1,
-                        end: Math.min((market.currentPage + 1) * marketPageSize, market.totalLoaded),
-                      }}
-                      total={market.totalLoaded}
-                      hasMore={market.hasMore}
-                      loading={market.loadingMore}
-                      onPageChange={page => {
-                        if (page === market.currentPage + 1) return;
-                        focusPage.current = true;
-                        void market.goToPage(page - 1);
-                      }}
-                    />
-                  )}
-                  {!market.marketLoading && !market.marketError && market.pageError !== null && (
-                    <div className="skills-pagination__controls" data-openbitfun-reading-surface="before" role="alert">
-                      <span>{t('market.errorPrefix')}{market.pageError}</span>
-                      <Button variant="outline" size="sm" onClick={() => {
-                        focusPage.current = true;
-                        void market.retryPage();
-                      }}>
-                        {t('list.retry')}
-                      </Button>
-                    </div>
-                  )}
-                </div>
+                <SkillStore
+                  installedMarketIds={installedMarketIds}
+                  enabled={desktopConfigAvailable}
+                  onInstalledChanged={async () => {
+                    await installed.loadSkills(true);
+                  }}
+                  onOpenSettings={() => setMarketSettingsOpen(true)}
+                />
               </div>
             )}
           </main>

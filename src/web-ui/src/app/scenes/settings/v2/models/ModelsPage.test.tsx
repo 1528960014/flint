@@ -89,24 +89,41 @@ vi.mock('@openbitfun/ui', () => {
     Field: ({ label, children }: PropsWithChildren<{ label?: string }>) => <label>{label}{children}</label>,
     Dialog: ({ children }: PropsWithChildren) => <div role="dialog">{children}</div>,
     DialogHeader: wrap,
+    DialogHeading: wrap,
+    DialogHeaderActions: wrap,
+    DialogDescription: ({ children }: PropsWithChildren) => <p data-dialog-desc>{children}</p>,
     DialogBody: wrap,
     DialogTitle: wrap,
     DialogFooter: wrap,
     DialogClose: () => null,
-    StatusPill: ({ children }: PropsWithChildren) => <span data-pill>{children}</span>,
-    Button: ({ children, disabled, onClick }: React.ComponentProps<'button'>) => (
-      <button type="button" disabled={disabled} onClick={onClick}>{children}</button>
-    ),
-    IconButton: ({ 'aria-label': label, disabled, onClick }: React.ComponentProps<'button'>) => (
-      <button type="button" aria-label={label} disabled={disabled} onClick={onClick} />
-    ),
-    Input: ({ size: _s, ...props }: React.ComponentProps<'input'>) => <input {...props} />,
-    SearchField: ({ value, onValueChange, placeholder, 'aria-label': label }: {
-      value: string; onValueChange: (v: string) => void; placeholder?: string; 'aria-label'?: string;
+    ScrollArea: ({ children }: PropsWithChildren) => <div>{children}</div>,
+    Checkbox: ({ checked, disabled, onCheckedChange, label, description }: {
+      checked?: boolean; disabled?: boolean; onCheckedChange?: (checked: boolean) => void;
+      label?: React.ReactNode; description?: React.ReactNode;
     }) => (
-      <input type="search" value={value} placeholder={placeholder} aria-label={label}
-        onChange={e => onValueChange(e.target.value)} />
+      <label>
+        <input type="checkbox" checked={Boolean(checked)} disabled={disabled}
+          onChange={e => onCheckedChange?.(e.target.checked)} />
+        <span>{label}</span>
+        {description && <small>{description}</small>}
+      </label>
     ),
+    StatusPill: ({ children }: PropsWithChildren) => <span data-pill>{children}</span>,
+    Button: ({ children, disabled, onClick, ...rest }: React.ComponentProps<'button'> & { leadingIcon?: React.ReactNode; loading?: boolean; variant?: string; tone?: string; size?: string }) => {
+      const { leadingIcon: _l, loading: _ld, variant: _v, tone: _t, size: _sz, ...btnProps } = rest;
+      return <button type="button" disabled={disabled} onClick={onClick} {...btnProps}>{children}</button>;
+    },
+    IconButton: ({ 'aria-label': label, disabled, onClick, ...rest }: React.ComponentProps<'button'> & { icon?: React.ReactNode; loading?: boolean; variant?: string; tone?: string; size?: string }) => {
+      const { icon: _i, loading: _ld, variant: _v, tone: _t, size: _sz, ...btnProps } = rest;
+      return <button type="button" aria-label={label} disabled={disabled} onClick={onClick} {...btnProps} />;
+    },
+    Input: React.forwardRef<HTMLInputElement, React.ComponentProps<'input'> & { size?: string }>(({ size: _s, ...props }, ref) => <input ref={ref} {...props} />),
+    SearchField: React.forwardRef<HTMLInputElement, {
+      value: string; onValueChange: (v: string) => void; placeholder?: string; 'aria-label'?: string; size?: string;
+    }>(({ value, onValueChange, placeholder, 'aria-label': label }, ref) => (
+      <input ref={ref} type="search" value={value} placeholder={placeholder} aria-label={label}
+        onChange={e => onValueChange(e.target.value)} />
+    )),
     Switch: ({ checked, disabled, onChange, 'aria-label': label }: React.ComponentProps<'input'>) => (
       <input type="checkbox" role="switch" aria-label={label} checked={Boolean(checked)} disabled={disabled} onChange={onChange} />
     ),
@@ -334,5 +351,161 @@ describe('ModelsPage v2', () => {
 
     await act(async () => clearBtn.click());
     expect(store.models[0].api_key).toBe('');
+  });
+
+  const setInputValue = (input: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('adds single and comma-separated models with inherited provider config and deduplication', async () => {
+    store.models = [
+      {
+        id: 'claude-base',
+        name: 'claude',
+        provider: 'openai',
+        model_name: 'gpt-6.3-astra',
+        base_url: 'https://claude.example/v1',
+        request_url: 'https://claude.example/v1/chat/completions',
+        api_key: 'sk-inherited',
+        auth: { type: 'api_key' },
+        custom_headers: { 'X-Tenant': 'alpha' },
+        custom_headers_mode: 'merge',
+        skip_ssl_verify: true,
+        custom_request_body: '{"tier":"pro"}',
+        custom_request_body_mode: 'merge',
+        responses_defaults: { transport: 'http', context: 'full' },
+        inline_think_in_text: true,
+        enabled: true,
+        category: 'general_chat',
+        capabilities: ['text_chat', 'function_calling'],
+        context_window: 200000,
+        recommended_for: [],
+        metadata: { provider_instance_id: 'inst-claude', provider_template_id: 'openai' },
+      },
+    ];
+    await render();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-drill="provider:inst-claude"]')!.click());
+    const input = host.querySelector<HTMLInputElement>('input[placeholder*="comma"]')!;
+    const addBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === 'Add')!;
+
+    setInputValue(input, 'model-a');
+    await act(async () => addBtn.click());
+    expect(store.models).toHaveLength(2);
+    expect(store.models[1]).toMatchObject({
+      name: 'claude',
+      model_name: 'model-a',
+      api_key: 'sk-inherited',
+      auth: { type: 'api_key' },
+      custom_headers: { 'X-Tenant': 'alpha' },
+      custom_headers_mode: 'merge',
+      skip_ssl_verify: true,
+      custom_request_body: '{"tier":"pro"}',
+      custom_request_body_mode: 'merge',
+      responses_defaults: { transport: 'http', context: 'full' },
+      inline_think_in_text: true,
+      metadata: { provider_instance_id: 'inst-claude', provider_template_id: 'openai' },
+    });
+
+    setInputValue(input, 'model-b');
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(store.models.map(m => m.model_name)).toEqual(['gpt-6.3-astra', 'model-a', 'model-b']);
+
+    setInputValue(input, 'model-a, model-c，model-b, model-d');
+    await act(async () => addBtn.click());
+    expect(store.models.map(m => m.model_name)).toEqual(['gpt-6.3-astra', 'model-a', 'model-b', 'model-c', 'model-d']);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Added 2');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('skipped 2');
+
+    // Multiline paste is normalized to comma-separated items before <input> strips newlines.
+    setInputValue(input, '');
+    act(() => {
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+        clipboardData: { getData: (type: string) => string };
+      };
+      pasteEvent.clipboardData = { getData: () => 'model-e\nmodel-f\r\nmodel-a' };
+      input.dispatchEvent(pasteEvent);
+    });
+    await act(async () => addBtn.click());
+    expect(store.models.map(m => m.model_name)).toEqual([
+      'gpt-6.3-astra', 'model-a', 'model-b', 'model-c', 'model-d', 'model-e', 'model-f',
+    ]);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Added 2');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('skipped 1');
+  });
+
+  it('shows real inline error alert when saving a model fails and resets loading state', async () => {
+    mocks.updateConfig.mockRejectedValueOnce(new Error('Invalid ai selectors: bad task_models'));
+    await render();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-drill="provider:inst-openai"]')!.click());
+    const input = host.querySelector<HTMLInputElement>('input[placeholder*="comma"]')!;
+    const addBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === 'Add')!;
+    setInputValue(input, 'gpt-4.1');
+    await act(async () => addBtn.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Invalid ai selectors: bad task_models');
+    expect(addBtn.disabled).toBe(false);
+    expect(store.models).toHaveLength(2);
+  });
+
+  it('discovers remote models, filters via search, multi-selects and batch-adds new models', async () => {
+    store.models[0] = {
+      ...store.models[0],
+      custom_headers: { 'X-Org': 'flint' },
+      custom_headers_mode: 'merge',
+      skip_ssl_verify: true,
+    };
+    mocks.listModelsByConfig.mockResolvedValueOnce([
+      { id: 'gpt-4o', display_name: 'GPT 4o Existing', context_window: 128000 },
+      { id: 'gpt-4.1-mini', display_name: 'GPT 4.1 Mini', context_window: 256000 },
+      { id: 'o4-mini', display_name: 'o4 mini' },
+    ]);
+    await render();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-drill="provider:inst-openai"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="settings-provider-fetch-models"]')!.click());
+
+    expect(mocks.listModelsByConfig).toHaveBeenCalledWith({
+      base_url: 'https://api.openai.com/v1',
+      api_key: 'sk-test-1',
+      provider: 'openai',
+      custom_headers: { 'X-Org': 'flint' },
+      custom_headers_mode: 'merge',
+      skip_ssl_verify: true,
+    });
+    const existingRow = host.querySelector('[data-testid="discovery-model-item"][data-model-id="gpt-4o"]')!;
+    expect(existingRow.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(existingRow.textContent).toContain('Added');
+
+    const search = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="search"]')!;
+    setInputValue(search, 'mini');
+    const items = host.querySelectorAll('[data-testid="discovery-model-item"]');
+    expect(items).toHaveLength(2);
+    for (const row of Array.from(items)) {
+      await act(async () => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    }
+    const confirmBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(b => b.textContent?.includes('Add selected (2)'))!;
+    await act(async () => confirmBtn.click());
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    const addedMini = store.models.find(m => m.model_name === 'gpt-4.1-mini');
+    const addedO4 = store.models.find(m => m.model_name === 'o4-mini');
+    expect(addedMini).toMatchObject({ context_window: 256000, api_key: 'sk-test-1', skip_ssl_verify: true });
+    expect(addedO4).toMatchObject({ api_key: 'sk-test-1', skip_ssl_verify: true });
+  });
+
+  it('shows inline error in discovery dialog when remote fetch fails and supports retry', async () => {
+    mocks.listModelsByConfig
+      .mockRejectedValueOnce(new Error('HTTP 401 unauthorized'))
+      .mockResolvedValueOnce([{ id: 'gpt-4.1-nano' }]);
+    await render();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-drill="provider:inst-openai"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="settings-provider-fetch-models"]')!.click());
+    expect(host.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('HTTP 401 unauthorized');
+    const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(b => b.textContent === 'Retry')!;
+    await act(async () => retryBtn.click());
+    expect(host.querySelector('[data-testid="discovery-model-item"][data-model-id="gpt-4.1-nano"]')).not.toBeNull();
   });
 });

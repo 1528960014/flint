@@ -30,6 +30,12 @@ export const GEMINI_PRESETS: readonly VoicePreset[] = [
 
 export const CLOUD_PRESETS: readonly VoicePreset[] = [
   {
+    id: 'aliyun-bailian',
+    label: 'Aliyun Bailian · Qwen3-ASR Flash',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    modelId: 'qwen3-asr-flash',
+  },
+  {
     id: 'siliconflow',
     label: 'SiliconFlow · SenseVoice',
     baseUrl: 'https://api.siliconflow.cn/v1',
@@ -135,7 +141,11 @@ export function mediaCopy(language: string | undefined) {
     baseUrlGemini: s('API Base URL (optional proxy)', 'API Base URL（可选反代）', 'API Base URL（可選反代）'),
     baseUrlGeminiDesc: s('Defaults to generativelanguage.googleapis.com or your proxy endpoint.', '默认走官方 generativelanguage.googleapis.com，也可填反代地址。', '預設使用官方 generativelanguage.googleapis.com，也可填反代位址。'),
     baseUrlCloud: 'API Base URL',
-    baseUrlCloudDesc: s('OpenAI-compatible /v1/audio/transcriptions endpoint.', '兼容 OpenAI /v1/audio/transcriptions 协议。', '相容 OpenAI /v1/audio/transcriptions 協定。'),
+    baseUrlCloudDesc: s(
+      'Supports OpenAI /v1/audio/transcriptions and Aliyun Bailian compatible-mode (qwen3-asr-flash; workspace URL: https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1).',
+      '同时支持 OpenAI /v1/audio/transcriptions 与阿里云百炼 compatible-mode（qwen3-asr-flash，独立业务空间可填 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1）。',
+      '同時支援 OpenAI /v1/audio/transcriptions 與阿里雲百煉 compatible-mode（qwen3-asr-flash，獨立業務空間可填 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1）。',
+    ),
     modelIdGemini: s('Gemini model', 'Gemini 模型', 'Gemini 模型'),
     modelIdGeminiDesc: s('Sends audio/wav directly with your vocabulary for one-step transcription & fix.', '一步直传 audio/wav 并携带个人词库完成转写与纠错。', '一步直傳 audio/wav 並攜帶個人詞庫完成轉寫與糾錯。'),
     modelIdCloud: s('Cloud model ID', '云端模型 ID', '雲端模型 ID'),

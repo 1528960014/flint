@@ -18,9 +18,9 @@ describe('Skills scene presentation', () => {
     expect(source).toContain('className="skills-shelves"');
     expect(source).toContain('className="skills-recent-strip"');
     expect(source).toContain('groupedShelves.map');
-    // Marketplace still uses paginated server-backed grid; installed uses smooth grouped scroll.
-    expect(source.match(/<SkillsPagination\b/g)).toHaveLength(1);
-    expect(source.match(/<SkillsGrid\b/g)).toHaveLength(1);
+    // Marketplace renders modular Skill Store v2; installed uses smooth grouped scroll.
+    expect(source).toContain('<SkillStore');
+    expect(source).not.toContain('<SkillsPagination');
   });
 
   it('uses an airy responsive 4->3->2->1 gallery grid and compact list mode aligned with Spark', () => {
@@ -103,7 +103,8 @@ describe('Skills scene presentation', () => {
     const source = readSibling('./SkillsScene.tsx');
     const card = readSibling('./components/SkillCard.tsx');
 
-    expect(source.match(/<SkillCard\b/g)).toHaveLength(2);
+    expect(source.match(/<SkillCard\b/g)).toHaveLength(1);
+    expect(source).toContain('<SkillStore');
     expect(card).toContain('skills-card__float-actions');
     expect(card).toContain('skills-card__try-btn');
     expect(source).not.toContain('data-openbitfun-part="installedCardDelete"');

@@ -35,11 +35,27 @@ import type {
   SkillInfo,
   SkillScanReport,
   SkillLevel,
+  SkillMarketBoard,
+  SkillMarketCategoriesResponse,
+  SkillMarketCollectionsResponse,
+  SkillMarketDetail,
   SkillMarketDownloadResult,
   SkillMarketItem,
   SkillMarketResults,
   SkillValidationResult,
 } from '../../config/types';
+
+export interface SkillMarketQueryParams {
+  query?: string;
+  limit?: number;
+  sourceId?: string;
+  category?: string;
+  subCategory?: string;
+  sort?: SkillMarketBoard;
+  tag?: string;
+  featured?: boolean;
+  page?: number;
+}
 export interface GetSkillConfigsParams {
   forceRefresh?: boolean;
   workspaceId?: string;
@@ -670,6 +686,74 @@ export class ConfigAPI {
       return result;
     } catch (error) {
       throw createTauriCommandError(command, error, { query, limit });
+    }
+  }
+
+  async querySkillMarketsFiltered(params: SkillMarketQueryParams): Promise<SkillMarketResults> {
+    const trimmedQuery = params.query?.trim() || undefined;
+    const command = trimmedQuery ? 'search_skill_market' : 'list_skill_market';
+    const request: Record<string, unknown> = {
+      query: trimmedQuery,
+      limit: params.limit ?? 36,
+      includeDiagnostics: true,
+    };
+    const sourceId = params.sourceId?.trim();
+    if (sourceId) request.sourceId = sourceId;
+    if (params.category && params.category !== 'all') request.category = params.category;
+    if (params.subCategory && params.subCategory !== 'all') request.subCategory = params.subCategory;
+    if (params.tag?.trim()) request.tag = params.tag.trim();
+    if (params.sort && params.sort !== 'hot') request.sort = params.sort;
+    if (params.featured) request.featured = true;
+    if (typeof params.page === 'number' && params.page > 0) request.page = params.page;
+    try {
+      const result = await api.invoke<SkillMarketResults | SkillMarketItem[]>(command, { request });
+      if (Array.isArray(result)) return { skills: result, sourceErrors: [] };
+      if (!result || !Array.isArray(result.skills) || !Array.isArray(result.sourceErrors)) {
+        throw new Error('Invalid marketplace response');
+      }
+      return result;
+    } catch (error) {
+      throw createTauriCommandError(command, error, request);
+    }
+  }
+
+  async getSkillMarketCategories(sourceId?: string): Promise<SkillMarketCategoriesResponse | null> {
+    const trimmedSource = sourceId?.trim();
+    try {
+      const res = await api.invoke<SkillMarketCategoriesResponse>('get_skill_market_categories', {
+        request: trimmedSource ? { sourceId: trimmedSource } : {},
+      });
+      if (!res || !Array.isArray(res.categories)) return null;
+      return {
+        ...res,
+        hotTags: Array.isArray(res.hotTags) ? res.hotTags : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async getSkillMarketCollections(sourceId?: string): Promise<SkillMarketCollectionsResponse | null> {
+    const trimmedSource = sourceId?.trim();
+    try {
+      const res = await api.invoke<SkillMarketCollectionsResponse>('get_skill_market_collections', {
+        request: trimmedSource ? { sourceId: trimmedSource } : {},
+      });
+      if (!res || !Array.isArray(res.collections)) return null;
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  async getSkillMarketDetail(installId: string): Promise<SkillMarketDetail | null> {
+    try {
+      const res = await api.invoke<SkillMarketDetail>('get_skill_market_detail', {
+        request: { installId },
+      });
+      return res && typeof res === 'object' ? res : null;
+    } catch {
+      return null;
     }
   }
 

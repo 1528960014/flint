@@ -126,8 +126,11 @@ export function VoiceCloudSubPage({ voice }: Props) {
     setFetchState('idle');
     setFetchError('');
     try {
+      const normalizedBaseUrl = isGemini
+        ? baseUrl
+        : baseUrl.replace(/\/+$/, '').replace(/\/(chat\/completions|audio\/transcriptions)$/i, '');
       const list = await aiApi.listModelsByConfig({
-        base_url: baseUrl,
+        base_url: normalizedBaseUrl,
         api_key: config.cloud_api_key.trim(),
         provider: isGemini ? 'gemini' : 'openai',
       });

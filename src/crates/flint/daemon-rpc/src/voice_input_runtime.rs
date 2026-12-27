@@ -1491,12 +1491,13 @@ impl DaemonVoiceInputRuntime {
                 .map(str::to_string)
                 .unwrap_or(voice_cfg.cloud_model_id);
             return self
-                .transcribe_cloud(
+                .transcribe_cloud_with_vocab(
                     wav_base64,
                     &voice_cfg.cloud_base_url,
                     &voice_cfg.cloud_api_key,
                     &model_id,
                     &language,
+                    vocab_terms,
                     voice_cfg.proxy_url,
                 )
                 .await;
@@ -1630,7 +1631,9 @@ impl DaemonVoiceInputRuntime {
         })
     }
 
-    /// Transcribes a base64-encoded WAV using an OpenAI-compatible `/audio/transcriptions` endpoint.
+    /// Transcribes a base64-encoded WAV using either OpenAI-compatible
+    /// `/audio/transcriptions` multipart or chat/completions `input_audio` JSON
+    /// (Aliyun Bailian `qwen3-asr-flash`, `qwen-audio*`, `*-audio-preview`, etc.).
     #[allow(clippy::too_many_arguments)]
     pub async fn transcribe_cloud(
         &self,
@@ -1641,6 +1644,25 @@ impl DaemonVoiceInputRuntime {
         language: &str,
         proxy_url: Option<String>,
     ) -> Result<VoiceTranscribeResponse, String> {
+        self.transcribe_cloud_with_vocab(
+            wav_base64, base_url, api_key, model_id, language, &[], proxy_url,
+        )
+        .await
+    }
+
+    /// Same as [`Self::transcribe_cloud`] with personal vocabulary hotwords injected
+    /// as a system message when using the `chat/completions` + `input_audio` protocol.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transcribe_cloud_with_vocab(
+        &self,
+        wav_base64: &str,
+        base_url: &str,
+        api_key: &str,
+        model_id: &str,
+        language: &str,
+        vocab_terms: &[VoiceVocabTerm],
+        proxy_url: Option<String>,
+    ) -> Result<VoiceTranscribeResponse, String> {
         let base = base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err("voice/not-ready: cloud STT base URL is empty".to_string());
@@ -1648,41 +1670,88 @@ impl DaemonVoiceInputRuntime {
         if api_key.trim().is_empty() {
             return Err("voice/not-ready: cloud STT API key is empty".to_string());
         }
-        let model = if model_id.trim().is_empty() {
-            "FunAudioLLM/SenseVoiceSmall"
-        } else {
+        let use_chat_audio = should_use_chat_audio_protocol(base, model_id);
+        let is_bailian = is_bailian_endpoint(base);
+        let model = if !model_id.trim().is_empty() {
             model_id.trim()
+        } else if is_bailian {
+            "qwen3-asr-flash"
+        } else {
+            "FunAudioLLM/SenseVoiceSmall"
         };
 
+        let compact_b64: String = wav_base64
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
         let wav_bytes = base64::engine::general_purpose::STANDARD
-            .decode(wav_base64.trim())
+            .decode(&compact_b64)
             .map_err(|e| format!("voice/invalid-audio: invalid base64: {}", e))?;
         let parsed =
             parse_pcm16_wav(&wav_bytes).map_err(|e| format!("voice/invalid-audio: {}", e))?;
         let audio_seconds = parsed.duration_seconds();
 
-        let endpoint = if base.ends_with("/audio/transcriptions") {
-            base.to_string()
-        } else {
-            format!("{}/audio/transcriptions", base)
-        };
-
-        let boundary = format!("----flint-voice-{}", Uuid::new_v4().simple());
-        let body = build_multipart_audio_body(&boundary, &wav_bytes, model, language);
+        if use_chat_audio {
+            // Guard against silent recordings so chat-audio models do not hallucinate vocab context.
+            let peak_amp = parsed
+                .samples
+                .iter()
+                .map(|&s| s.unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            if peak_amp < 300 {
+                return Ok(VoiceTranscribeResponse {
+                    text: String::new(),
+                    audio_seconds,
+                    inference_seconds: 0.0,
+                    provider: "cloud".to_string(),
+                    model_id: model.to_string(),
+                });
+            }
+        }
 
         let client = build_http_client(proxy_url.as_deref(), Duration::from_secs(45))?;
         let started = Instant::now();
-        let resp = client
-            .post(&endpoint)
-            .bearer_auth(api_key.trim())
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={}", boundary),
-            )
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| format!("voice/failed: cloud request failed: {}", e))?;
+
+        let resp = if use_chat_audio {
+            let endpoint = normalize_chat_completions_endpoint(base);
+            let payload = build_chat_audio_payload(
+                base,
+                model,
+                &compact_b64,
+                language,
+                vocab_terms,
+            );
+            client
+                .post(&endpoint)
+                .bearer_auth(api_key.trim())
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("voice/failed: cloud request failed: {}", e))?
+        } else {
+            let endpoint = if base.ends_with("/audio/transcriptions") {
+                base.to_string()
+            } else {
+                format!("{}/audio/transcriptions", base)
+            };
+
+            let boundary = format!("----flint-voice-{}", Uuid::new_v4().simple());
+            let body = build_multipart_audio_body(&boundary, &wav_bytes, model, language);
+
+            client
+                .post(&endpoint)
+                .bearer_auth(api_key.trim())
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| format!("voice/failed: cloud request failed: {}", e))?
+        };
 
         let status = resp.status();
         let raw = resp
@@ -1699,11 +1768,15 @@ impl DaemonVoiceInputRuntime {
             ));
         }
 
-        let text = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
-            .unwrap_or(raw);
-        let cleaned = clean_recognized_text(&text);
+        let cleaned = if use_chat_audio {
+            parse_chat_audio_transcript_json(&raw)?
+        } else {
+            let text = serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+                .unwrap_or(raw);
+            clean_recognized_text(&text)
+        };
 
         Ok(VoiceTranscribeResponse {
             text: cleaned,
@@ -1918,7 +1991,7 @@ impl DaemonVoiceInputRuntime {
                 }
             }
         };
-        let url = format!("{}/models", base.trim_end_matches("/audio/transcriptions"));
+        let url = normalize_cloud_models_url(base);
         match client.get(&url).bearer_auth(api_key.trim()).send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();
@@ -2441,6 +2514,182 @@ pub(crate) fn parse_gemini_transcript_json(raw: &str) -> Result<String, String> 
         .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
         .collect::<Vec<_>>()
         .join("");
+    Ok(clean_recognized_text(&combined))
+}
+
+pub(crate) fn is_bailian_endpoint(base_url: &str) -> bool {
+    let lower = base_url.trim().to_ascii_lowercase();
+    if lower.contains("/compatible-mode") {
+        return true;
+    }
+    let host = extract_host(&lower);
+    matches!(
+        host.as_str(),
+        "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com"
+    ) || host.ends_with(".maas.aliyuncs.com")
+}
+
+pub(crate) fn should_use_chat_audio_protocol(base_url: &str, model_id: &str) -> bool {
+    let lower_base = base_url.trim().to_ascii_lowercase();
+    if lower_base.contains("/chat/completions") || is_bailian_endpoint(base_url) {
+        return true;
+    }
+    let lower_model = model_id.trim().to_ascii_lowercase();
+    lower_model.starts_with("qwen3-asr")
+        || lower_model.starts_with("qwen-audio")
+        || lower_model.starts_with("qwen2-audio")
+        || lower_model.contains("-audio-preview")
+}
+
+fn should_attach_asr_options(base_url: &str, model_id: &str) -> bool {
+    if is_bailian_endpoint(base_url) {
+        return true;
+    }
+    let lower_model = model_id.trim().to_ascii_lowercase();
+    lower_model.starts_with("qwen3-asr") || lower_model.starts_with("qwen-audio")
+}
+
+pub(crate) fn normalize_chat_completions_endpoint(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        return trimmed.to_string();
+    }
+    let stripped = trimmed
+        .strip_suffix("/audio/transcriptions")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    format!("{stripped}/chat/completions")
+}
+
+pub(crate) fn normalize_cloud_models_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let stripped = trimmed
+        .strip_suffix("/chat/completions")
+        .or_else(|| trimmed.strip_suffix("/audio/transcriptions"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    format!("{stripped}/models")
+}
+
+pub(crate) fn build_chat_audio_vocab_context(vocab: &[VoiceVocabTerm]) -> Option<String> {
+    const MAX_ENTRIES: usize = 120;
+    const MAX_CONTEXT_CHARS: usize = 1200;
+
+    let mut items = Vec::new();
+    let mut used_chars = 0usize;
+    for entry in vocab.iter().take(MAX_ENTRIES) {
+        let term = entry.term.trim();
+        if term.is_empty() {
+            continue;
+        }
+        let aliases: Vec<&str> = entry
+            .aliases
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .take(3)
+            .collect();
+        let piece = if aliases.is_empty() {
+            term.to_string()
+        } else {
+            format!("{term}（{}）", aliases.join("、"))
+        };
+        let extra = piece.chars().count() + usize::from(!items.is_empty()) * 2;
+        if used_chars + extra > MAX_CONTEXT_CHARS {
+            break;
+        }
+        used_chars += extra;
+        items.push(piece);
+    }
+
+    if items.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "常见专有名词与热词（仅在发音匹配时使用标准拼写）：{}",
+            items.join("、")
+        ))
+    }
+}
+
+pub(crate) fn build_chat_audio_payload(
+    base_url: &str,
+    model: &str,
+    compact_wav_base64: &str,
+    language: &str,
+    vocab: &[VoiceVocabTerm],
+) -> Value {
+    let mut messages = Vec::with_capacity(2);
+    if let Some(context) = build_chat_audio_vocab_context(vocab) {
+        messages.push(json!({
+            "role": "system",
+            "content": [
+                {
+                    "type": "text",
+                    "text": context,
+                }
+            ],
+        }));
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": [
+            {
+                "type": "input_audio",
+                "input_audio": {
+                    "data": format!("data:audio/wav;base64,{compact_wav_base64}")
+                }
+            }
+        ]
+    }));
+
+    let mut payload = json!({
+        "model": model,
+        "stream": false,
+        "messages": messages,
+    });
+
+    if should_attach_asr_options(base_url, model) {
+        let mut asr_options = json!({ "enable_itn": true });
+        let lang = language.trim().to_ascii_lowercase();
+        if !lang.is_empty() && lang != "auto" {
+            asr_options["language"] = Value::String(lang);
+        }
+        payload["asr_options"] = asr_options;
+    }
+
+    payload
+}
+
+pub(crate) fn parse_chat_audio_transcript_json(raw: &str) -> Result<String, String> {
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| format!("voice/failed: invalid chat-audio JSON response: {}", e))?;
+    let content = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|msg| msg.get("content"));
+    let combined = match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| {
+                if let Some(s) = item.as_str() {
+                    return Some(s);
+                }
+                let ty = item.get("type").and_then(Value::as_str);
+                if ty.is_none() || ty == Some("text") {
+                    item.get("text").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    };
     Ok(clean_recognized_text(&combined))
 }
 
@@ -2969,6 +3218,317 @@ mod tests {
             .expect_err("cancelled download must fail");
         assert_eq!(cancelled, "cancelled");
         assert!(!slow_dest.exists());
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bailian_protocol_routing_normalization_and_helpers() {
+        assert!(should_use_chat_audio_protocol(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ""
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "custom-model"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen3-asr-flash"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://ws-abc123.cn-beijing.maas.aliyuncs.com/v1",
+            "any-model"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "http://127.0.0.1:8080/v1/chat/completions",
+            "custom-asr"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "http://127.0.0.1:8080/compatible-mode/v1",
+            "custom-asr"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://api.openai.com/v1",
+            "qwen3-asr-flash"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://api.openai.com/v1",
+            "Qwen-Audio-3.1-ASR-Flash"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://api.openai.com/v1",
+            "qwen2-audio-7b-instruct"
+        ));
+        assert!(should_use_chat_audio_protocol(
+            "https://api.openai.com/v1",
+            "gpt-4o-audio-preview"
+        ));
+        assert!(!should_use_chat_audio_protocol(
+            "https://api.siliconflow.cn/v1",
+            "FunAudioLLM/SenseVoiceSmall"
+        ));
+        assert!(!should_use_chat_audio_protocol(
+            "https://api.groq.com/openai/v1",
+            "whisper-large-v3-turbo"
+        ));
+
+        assert_eq!(
+            normalize_chat_completions_endpoint("https://dashscope.aliyuncs.com/compatible-mode/v1/"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_completions_endpoint(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions/"
+            ),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_chat_completions_endpoint(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/audio/transcriptions"
+            ),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        );
+
+        assert_eq!(
+            normalize_cloud_models_url("https://dashscope.aliyuncs.com/compatible-mode/v1/"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
+        );
+        assert_eq!(
+            normalize_cloud_models_url(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+            ),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
+        );
+        assert_eq!(
+            normalize_cloud_models_url("https://api.openai.com/v1/audio/transcriptions/"),
+            "https://api.openai.com/v1/models"
+        );
+
+        // Vocab truncation keeps prompt concise
+        let huge_vocab: Vec<VoiceVocabTerm> = (0..150)
+            .map(|i| VoiceVocabTerm {
+                term: format!("SuperLongTermName_{i:03}"),
+                aliases: vec!["alias-a".to_string(), "alias-b".to_string()],
+            })
+            .collect();
+        let ctx = build_chat_audio_vocab_context(&huge_vocab).expect("context");
+        assert!(ctx.contains("SuperLongTermName_000"));
+        assert!(ctx.chars().count() <= 1300, "unexpectedly long: {}", ctx.chars().count());
+        assert!(build_chat_audio_vocab_context(&[]).is_none());
+
+        // Response parser handles string and content array
+        assert_eq!(
+            parse_chat_audio_transcript_json(
+                r#"{"choices":[{"message":{"content":"<|zh|> 今天 3 点开会"}}]}"#
+            )
+            .unwrap(),
+            "今天 3 点开会"
+        );
+        assert_eq!(
+            parse_chat_audio_transcript_json(
+                r#"{"choices":[{"message":{"content":[{"type":"text","text":"Flint "},{"type":"audio","text":"ignore"},{"text":"Qwen3-ASR"}]}}]}"#
+            )
+            .unwrap(),
+            "Flint Qwen3-ASR"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcribe_bailian_chat_audio_and_probe_normalization() {
+        let (dir, _cfg, rt) = fresh_runtime("bailian");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_payloads = Arc::new(RwLock::new(Vec::<Value>::new()));
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new()
+            .route(
+                "/compatible-mode/v1/chat/completions",
+                post({
+                    let calls = Arc::clone(&calls);
+                    let seen_payloads = Arc::clone(&seen_payloads);
+                    move |headers: HeaderMap, Json(payload): Json<Value>| {
+                        let calls = Arc::clone(&calls);
+                        let seen_payloads = Arc::clone(&seen_payloads);
+                        async move {
+                            let auth = headers
+                                .get(reqwest::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let ct = headers
+                                .get(reqwest::header::CONTENT_TYPE)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth != "Bearer dash-key" || !ct.starts_with("application/json") {
+                                return (StatusCode::UNAUTHORIZED, "bad header".to_string());
+                            }
+                            let n = calls.fetch_add(1, Ordering::SeqCst);
+                            seen_payloads.write().await.push(payload);
+                            if n == 0 {
+                                (
+                                    StatusCode::OK,
+                                    json!({
+                                        "choices": [{
+                                            "message": { "content": "<|zh|> 帮我检查 Flint 的 3 个 PR" }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (
+                                    StatusCode::OK,
+                                    json!({
+                                        "choices": [{
+                                            "message": {
+                                                "content": [
+                                                    { "type": "text", "text": "使用 Qwen3-ASR " },
+                                                    { "type": "text", "text": "Flash 转写" }
+                                                ]
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/compatible-mode/v1/models",
+                get({
+                    let probe_hits = Arc::clone(&probe_hits);
+                    move |headers: HeaderMap| {
+                        let probe_hits = Arc::clone(&probe_hits);
+                        async move {
+                            let auth = headers
+                                .get(reqwest::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth != "Bearer dash-key" {
+                                return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                            }
+                            probe_hits.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(json!({ "data": [{ "id": "qwen3-asr-flash" }] })),
+                            )
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let raw_b64 = make_tone_wav_base64(8_000, 1200);
+        // Inject whitespace/newline to verify Data URI strips it cleanly.
+        let multiline_b64 = format!("{}\n  {}", &raw_b64[..40], &raw_b64[40..]);
+        let vocab = vec![VoiceVocabTerm {
+            term: "Flint".to_string(),
+            aliases: vec!["弗林特".to_string()],
+        }];
+
+        // Call 1: auto language omits asr_options.language, empty model falls back to qwen3-asr-flash, vocab injected
+        let res1 = rt
+            .transcribe_cloud_with_vocab(
+                &multiline_b64,
+                &format!("http://{addr}/compatible-mode/v1"),
+                "dash-key",
+                "",
+                "auto",
+                &vocab,
+                None,
+            )
+            .await
+            .expect("bailian call 1 ok");
+        assert_eq!(res1.text, "帮我检查 Flint 的 3 个 PR");
+        assert_eq!(res1.provider, "cloud");
+        assert_eq!(res1.model_id, "qwen3-asr-flash");
+
+        // Call 2: explicit language sets asr_options.language, strips /audio/transcriptions, array response parsed
+        let res2 = rt
+            .transcribe_cloud_with_vocab(
+                &raw_b64,
+                &format!("http://{addr}/compatible-mode/v1/audio/transcriptions"),
+                "dash-key",
+                "qwen-audio-3.1-asr-flash",
+                "zh",
+                &[],
+                None,
+            )
+            .await
+            .expect("bailian call 2 ok");
+        assert_eq!(res2.text, "使用 Qwen3-ASR Flash 转写");
+        assert_eq!(res2.model_id, "qwen-audio-3.1-asr-flash");
+
+        let payloads = seen_payloads.read().await;
+        assert_eq!(payloads.len(), 2);
+
+        let p1 = &payloads[0];
+        assert_eq!(p1["model"], "qwen3-asr-flash");
+        assert_eq!(p1["stream"], false);
+        assert_eq!(p1["asr_options"]["enable_itn"], true);
+        assert!(p1["asr_options"].get("language").is_none());
+        assert_eq!(p1["messages"][0]["role"], "system");
+        assert_eq!(p1["messages"][0]["content"][0]["type"], "text");
+        let sys_text = p1["messages"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(sys_text.contains("Flint") && sys_text.contains("弗林特"));
+        let data_uri = p1["messages"][1]["content"][0]["input_audio"]["data"]
+            .as_str()
+            .unwrap();
+        assert_eq!(data_uri, format!("data:audio/wav;base64,{raw_b64}"));
+        assert!(!data_uri.contains('\n') && !data_uri.contains(' '));
+
+        let p2 = &payloads[1];
+        assert_eq!(p2["model"], "qwen-audio-3.1-asr-flash");
+        assert_eq!(p2["asr_options"]["enable_itn"], true);
+        assert_eq!(p2["asr_options"]["language"], "zh");
+        assert_eq!(p2["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(p2["messages"][0]["role"], "user");
+        drop(payloads);
+
+        // Silent audio on chat-audio short-circuits before hitting the network
+        let silent_b64 = make_tone_wav_base64(8_000, 0);
+        let res_silent = rt
+            .transcribe_cloud_with_vocab(
+                &silent_b64,
+                &format!("http://{addr}/compatible-mode/v1"),
+                "dash-key",
+                "qwen3-asr-flash",
+                "auto",
+                &vocab,
+                None,
+            )
+            .await
+            .expect("silent bailian call ok");
+        assert!(res_silent.text.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Probe normalization strips /chat/completions and /audio/transcriptions
+        let probe1 = rt
+            .test_cloud_connection(
+                &format!("http://{addr}/compatible-mode/v1/chat/completions"),
+                "dash-key",
+                None,
+            )
+            .await;
+        assert!(probe1.success, "probe1 failed: {:?}", probe1);
+        let probe2 = rt
+            .test_cloud_connection(
+                &format!("http://{addr}/compatible-mode/v1/audio/transcriptions"),
+                "dash-key",
+                None,
+            )
+            .await;
+        assert!(probe2.success, "probe2 failed: {:?}", probe2);
+        assert_eq!(probe_hits.load(Ordering::SeqCst), 2);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

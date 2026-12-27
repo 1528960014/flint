@@ -2,17 +2,43 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { aiApi } from '@/infrastructure/api';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
-import { getProviderGroupKey, removeProviderModelConfigs } from '@/infrastructure/config/services/modelConfigs';
+import {
+  getProviderDisplayName,
+  getProviderGroupKey,
+  getProviderInstanceId,
+  removeProviderModelConfigs,
+} from '@/infrastructure/config/services/modelConfigs';
 import type { AIModelConfig, DefaultModelsConfig, TaskModelsConfig } from '@/infrastructure/config/types';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
-import { modelNameLookupKey } from '../../pages/ai/modelSettingsDraftHelpers';
+import { modelNameLookupKey, uniqModelNames } from '../../pages/ai/modelSettingsDraftHelpers';
 import { resolveRequestUrl } from '../../pages/ai/modelRequestUrl';
-import { buildProviderSummaries, createModelConfigRecord, type ProviderSummary } from './modelsState';
+import {
+  buildProviderSummaries,
+  createModelConfigRecord,
+  usesProviderOnlyName,
+  type ProviderSummary,
+} from './modelsState';
 
 export interface TestStatus {
   success: boolean;
   message: string;
+}
+
+export interface AddModelsOptions {
+  /** Optional discovered context window tokens keyed by model ID (or lowercase key). */
+  contextWindows?: Record<string, number | undefined>;
+}
+
+export interface AddModelsResult {
+  added: string[];
+  skipped: string[];
+}
+
+class NoModelsAddedError extends Error {
+  constructor() {
+    super('No new models to add');
+  }
 }
 
 const DEFAULT_TASK_MODELS: TaskModelsConfig = {
@@ -153,30 +179,98 @@ export function useModelsData() {
     if (scope.isCurrent()) setModels(next);
   }, [scope]);
 
-  const addModelToProvider = useCallback(async (summary: ProviderSummary, modelName: string) => {
-    const trimmed = modelName.trim();
-    const exists = summary.models.some(item => modelNameLookupKey(item.model_name) === modelNameLookupKey(trimmed));
-    if (exists) return false;
-    const first = summary.models[0];
-    if (!first) return false;
-    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => {
-      const record = createModelConfigRecord({
-        existingModels: current ?? [],
-        instanceId: summary.key,
-        providerName: summary.name,
-        format: summary.format,
-        baseUrl: summary.baseUrl,
-        apiKey: first.api_key,
-        modelName: trimmed,
-        templateId: typeof first.metadata?.provider_template_id === 'string'
-          ? first.metadata.provider_template_id
-          : undefined,
+  const addModelsToProvider = useCallback(async (
+    summary: ProviderSummary,
+    modelNames: readonly string[],
+    options?: AddModelsOptions,
+  ): Promise<AddModelsResult> => {
+    const candidates: string[] = [];
+    const seenInput = new Set<string>();
+    for (const raw of uniqModelNames([...modelNames])) {
+      const key = modelNameLookupKey(raw);
+      if (!key || seenInput.has(key)) continue;
+      seenInput.add(key);
+      candidates.push(raw);
+    }
+    if (!candidates.length) return { added: [], skipped: [] };
+
+    const added: string[] = [];
+    const skipped: string[] = [];
+    try {
+      const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => {
+        const list = current ?? [];
+        const members = list.filter(item => getProviderGroupKey(item) === summary.key);
+        const representative = members[0];
+        if (!representative) {
+          throw new Error(`Provider "${summary.name}" is no longer available.`);
+        }
+        const existingKeys = new Set(members.map(item => modelNameLookupKey(item.model_name)));
+        added.length = 0;
+        skipped.length = 0;
+        const created: AIModelConfig[] = [];
+        const instanceId = getProviderInstanceId(representative) ?? summary.key;
+        const providerName = getProviderDisplayName(representative) || summary.name;
+        const nameStyle = usesProviderOnlyName(representative) ? 'provider' : 'dashed';
+        const format = representative.provider || summary.format;
+        const baseUrl = representative.base_url || summary.baseUrl;
+        const apiKey = representative.api_key?.trim()
+          ? representative.api_key
+          : (members.find(item => item.api_key?.trim())?.api_key ?? '');
+        const templateId = typeof representative.metadata?.provider_template_id === 'string'
+          ? representative.metadata.provider_template_id
+          : undefined;
+
+        for (const modelName of candidates) {
+          const lookupKey = modelNameLookupKey(modelName);
+          if (existingKeys.has(lookupKey)) {
+            skipped.push(modelName);
+            continue;
+          }
+          existingKeys.add(lookupKey);
+          const discoveredContext =
+            options?.contextWindows?.[modelName] ?? options?.contextWindows?.[lookupKey];
+          created.push(createModelConfigRecord({
+            existingModels: [...list, ...created],
+            instanceId,
+            providerName,
+            format,
+            baseUrl,
+            apiKey,
+            modelName,
+            templateId,
+            nameStyle,
+            contextWindow: discoveredContext,
+            auth: representative.auth,
+            customHeaders: representative.custom_headers,
+            customHeadersMode: representative.custom_headers_mode,
+            skipSslVerify: representative.skip_ssl_verify,
+            customRequestBody: representative.custom_request_body,
+            customRequestBodyMode: representative.custom_request_body_mode,
+            responsesDefaults: representative.responses_defaults,
+            inlineThinkInText: representative.inline_think_in_text,
+          }));
+          added.push(modelName);
+        }
+
+        if (!created.length) {
+          throw new NoModelsAddedError();
+        }
+        return [...list, ...created];
       });
-      return [...(current ?? []), record];
-    });
-    if (scope.isCurrent()) setModels(next);
-    return true;
+      if (scope.isCurrent()) setModels(next);
+      return { added, skipped };
+    } catch (error) {
+      if (error instanceof NoModelsAddedError) {
+        return { added: [], skipped };
+      }
+      throw error;
+    }
   }, [scope]);
+
+  const addModelToProvider = useCallback(async (summary: ProviderSummary, modelName: string) => {
+    const result = await addModelsToProvider(summary, [modelName]);
+    return result.added.length > 0;
+  }, [addModelsToProvider]);
 
   const updateProviderConnection = useCallback(async (
     groupKey: string,
@@ -224,6 +318,7 @@ export function useModelsData() {
     deleteModel,
     deleteProvider,
     appendModels,
+    addModelsToProvider,
     addModelToProvider,
     updateProviderConnection,
   };

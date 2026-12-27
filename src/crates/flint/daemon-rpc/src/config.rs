@@ -2309,4 +2309,100 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn real_app_json_model_add_roundtrip_with_expected_models_succeeds() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("real-app-json-add-model");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial_models = json!([
+            {
+                "id": "model-1",
+                "name": "claude",
+                "model_name": "model-one",
+                "provider": "openai",
+                "base_url": "https://example.invalid/v1",
+                "request_url": "https://example.invalid/v1/chat/completions",
+                "api_key": "sk-fixture",
+                "auth": { "type": "api_key" },
+                "enabled": true,
+                "category": "multimodal",
+                "capabilities": ["text_chat", "image_understanding", "function_calling"],
+                "context_window": 400000,
+                "max_tokens": null,
+                "custom_headers_mode": null,
+                "custom_request_body_mode": null,
+                "inline_think_in_text": true,
+                "skip_ssl_verify": false,
+                "reasoning": { "catalog": { "source": "auto" }, "presets": [] },
+                "reasoning_off_strategy": "reasoning_effort_none",
+                "supported_reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+                "recommended_for": [],
+                "metadata": { "provider_instance_id": "provider_fixture_1" }
+            }
+        ]);
+        let doc = json!({
+            "product_id": "flint",
+            "schema_version": 1,
+            "ai": {
+                "models": initial_models,
+                "task_models": {},
+                "default_models": {
+                    "primary": "model-1",
+                    "fast": null,
+                    "economy": null,
+                    "search": null,
+                    "image_understanding": null,
+                    "image_generation": null,
+                    "speech_recognition": null
+                },
+                "agent_model_defaults": {
+                    "mode": "primary",
+                    "subagents": {
+                        "default": { "kind": "fixed", "model_id": "fast" },
+                        "builtin": { "ResearchSpecialist": { "kind": "inherit" } },
+                        "fork": { "kind": "inherit" }
+                    }
+                },
+                "agent_model_selections": {
+                    "mode": { "kind": "model", "model_ref": "model-1" },
+                    "subagents": {
+                        "default": { "kind": "model", "model_ref": "fast" },
+                        "builtin": { "ResearchSpecialist": { "kind": "inherit" } },
+                        "fork": { "kind": "inherit" }
+                    }
+                }
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(8);
+        let read_models = store.get_path(Some("ai.models")).await.unwrap();
+        let mut next_models = read_models.as_array().unwrap().clone();
+        next_models.push(json!({
+            "id": "model-two",
+            "name": "claude",
+            "model_name": "model-two",
+            "provider": "openai",
+            "base_url": "https://example.invalid/v1",
+            "request_url": "https://example.invalid/v1/chat/completions",
+            "api_key": "sk-fixture",
+            "auth": { "type": "api_key" },
+            "enabled": true,
+            "category": "general_chat",
+            "capabilities": ["text_chat", "function_calling"],
+            "context_window": 200000,
+            "inline_think_in_text": true,
+            "skip_ssl_verify": false,
+            "recommended_for": [],
+            "metadata": { "provider_instance_id": "provider_fixture_1" }
+        }));
+        store
+            .set_checked("ai.models", Value::Array(next_models), Some(&read_models), &events)
+            .await
+            .expect("adding a model with real app.json shape and expectedModels must succeed");
+        let committed = store.get_path(Some("ai.models")).await.unwrap();
+        assert_eq!(committed.as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
 }
