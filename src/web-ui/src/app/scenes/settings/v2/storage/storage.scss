@@ -1,0 +1,25 @@
+/* Settings v2 Data & Storage styles — strictly design tokens, zero raw color literals. */
+.sv-storage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.sv-storage-path {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--openbitfun-font-mono);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  color: var(--flint-sv-muted);
+}
+
+.sv-storage-issues {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}

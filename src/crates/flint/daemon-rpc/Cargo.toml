@@ -42,6 +42,7 @@ notify = { workspace = true }
 openbitfun-acp = { path = "../../interfaces/acp", default-features = false, features = ["client"] }
 openbitfun-agent-runtime = { path = "../../execution/agent-runtime", default-features = false, features = ["session-event-journal"] }
 openbitfun-core = { path = "../../assembly/core", default-features = false, features = ["flint-checkpoint", "flint-memory2", "flint-orchestration", "flint-spark-runtime", "git", "local-storage", "process-runtime", "remote-connect", "remote-workspace", "runtime-services", "skills", "snapshot", "ssh-remote", "workspace-runtime", "workspace-search"] }
+openbitfun-config-contracts = { path = "../../contracts/config-contracts" }
 openbitfun-product-domains = { path = "../../contracts/product-domains" }
 openbitfun-services-integrations = { path = "../../services/services-integrations", features = ["skillhub"] }
 openbitfun-core-types = { path = "../../contracts/core-types" }

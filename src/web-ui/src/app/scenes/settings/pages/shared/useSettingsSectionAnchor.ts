@@ -2,7 +2,8 @@ import { useLayoutEffect } from 'react';
 import { useSettingsStore } from '../../settingsStore';
 import type { SettingsSectionId } from '../../settingsTypes';
 
-const SECTION_FLASH_DURATION_MS = 1200;
+const SECTION_FLASH_DURATION_MS = 1000;
+const MAX_SECTION_FLASH_HEIGHT_PX = 260;
 
 /** Search and legacy links point into the existing page, without opening another view. */
 export function useSettingsSectionAnchor(sectionId: SettingsSectionId, ready = true): string {
@@ -32,19 +33,24 @@ export function useSettingsSectionAnchor(sectionId: SettingsSectionId, ready = t
       anchor.focus({ preventScroll: true });
     }
 
-    // Gently flash the destination section so search / deep-link jumps are immediately locatable.
-    anchor.removeAttribute('data-settings-flash');
-    void anchor.offsetWidth;
-    anchor.setAttribute('data-settings-flash', 'true');
-    const flashTimer = window.setTimeout(() => {
+    // Guard section flash to compact targets so large panels are never painted full-height.
+    const canFlash = !anchor.matches('.sv-sheet, .sv-sub, .sv-embedded, [data-settings-v2-subpage]')
+      && anchor.getBoundingClientRect().height <= MAX_SECTION_FLASH_HEIGHT_PX;
+    let flashTimer: number | undefined;
+    if (canFlash) {
       anchor.removeAttribute('data-settings-flash');
-    }, SECTION_FLASH_DURATION_MS);
+      void anchor.offsetWidth;
+      anchor.setAttribute('data-settings-flash', 'true');
+      flashTimer = window.setTimeout(() => {
+        anchor.removeAttribute('data-settings-flash');
+      }, SECTION_FLASH_DURATION_MS);
+    }
 
     const page = anchor.closest('.openbitfun-config-page-layout');
     const events = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
     events.forEach(event => page?.addEventListener(event, stop, { passive: true }));
     return () => {
-      window.clearTimeout(flashTimer);
+      if (flashTimer !== undefined) window.clearTimeout(flashTimer);
       anchor.removeAttribute('data-settings-flash');
       observer?.disconnect();
       events.forEach(event => page?.removeEventListener(event, stop));

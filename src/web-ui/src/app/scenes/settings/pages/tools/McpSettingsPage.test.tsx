@@ -64,14 +64,6 @@ vi.mock('@/infrastructure/config/components/MCPServerConfigDialog', () => ({
   MCPServerConfigDialog: () => <div data-testid="visual-server-dialog" />,
 }));
 
-vi.mock('./WebSearchSettingsPage', () => ({
-  WebSearchSettingsSection: () => null,
-}));
-
-vi.mock('./ModulesPanelsSettingsPage', () => ({
-  ModulesPanelsSection: () => null,
-}));
-
 import {
   cancelPendingSettingsNavigation,
   getSettingsDraftSnapshot,

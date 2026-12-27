@@ -1,5 +1,6 @@
 {
   "externalControl": {
+    "disclosureSummary": "進階：本機對外控制 HTTP API 與權杖簽發",
     "port": "監聽連接埠",
     "title": "外部控制",
     "enable": "啟用本機 HTTP 存取",
@@ -294,7 +295,18 @@
       "dataDir": "資料目錄",
       "openDataDir": "開啟資料夾",
       "syncSuccess": "Slipwing 狀態已更新",
-      "syncFailed": "Slipwing 同步失敗"
+      "syncFailed": "Slipwing 同步失敗",
+      "browserBlockerDesktopControlOff": "瀏覽器連線已停用：請先在下方「桌面控制」中開啟「允許桌面控制」，再選擇瀏覽器並連線。",
+      "browserBlockerMissingBundle": "瀏覽器連線已停用：目前安裝套件缺少內建 Slipwing 元件，請重新安裝或重建桌面端後再試。",
+      "browserBlockerNodeMissing": "瀏覽器連線已停用：未偵測到 Node.js 22+ 執行環境。請安裝 Node.js 22 或更新版本，然後點擊右上角重新整理狀態。",
+      "browserBlockerNodeTooOld": "瀏覽器連線已停用：目前偵測到的 Node.js 版本為 {{node}}，需要 Node.js 22 或更新版本。請升級 Node.js 後點擊右上角重新整理狀態。",
+      "browserOnlyEdgeDetectedDesc": "未偵測到 Google Chrome，但已偵測到本機安裝的 Microsoft Edge。請在上方「預設網頁瀏覽器」中選擇「本機 Edge」，再開啟連線。",
+      "browserConnectedEdgeMismatchDesc": "目前已連線本機 Edge，但上方預設瀏覽器已切換為 Chrome。如需改連 Chrome，請先關閉目前連線後再重新開啟。",
+      "browserConnectedChromeMismatchDesc": "目前已連線本機 Chrome，但上方預設瀏覽器已切換為 Edge。如需改連 Edge，請先關閉目前連線後再重新開啟。",
+      "statusSummaryBundled": "v{{version}} · {{tools}} 個工具 · 內建 Node {{node}}",
+      "browserConnectedWispDesc": "已連線 Wisp 指紋瀏覽器引擎（{{tabs}} 個分頁），不是本機 Chrome。",
+      "browserConnectedWispSimpleDesc": "已連線 Wisp 指紋瀏覽器引擎，不是本機 Chrome。",
+      "browserWispStaleDesc": "已儲存的是 Wisp 指紋瀏覽器路由（指紋瀏覽器可能已停止），不是本機 Chrome。點擊「重新連線」可改連本機 Chrome。"
     },
     "engine": {
       "label": "控制引擎",
@@ -474,8 +486,5 @@
   },
   "executionAdvanced": {
     "summary": "進階引擎、工具協定與審核容量"
-  },
-  "externalControl": {
-    "disclosureSummary": "進階：本機對外控制 HTTP API 與權杖簽發"
   }
 }

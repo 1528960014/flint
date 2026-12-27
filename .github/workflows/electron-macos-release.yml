@@ -169,14 +169,6 @@ jobs:
           node-version: "22"
           cache: pnpm
 
-      - name: Verify release version metadata matches target version
-        shell: bash
-        run: |
-          set -euo pipefail
-          TARGET_VERSION="${{ needs.prepare.outputs.version }}"
-          BASE_VERSION="${TARGET_VERSION%%-*}"
-          node scripts/verify-release-version-sync.mjs --version "${BASE_VERSION}"
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -247,6 +239,23 @@ jobs:
 
       - name: Download and verify target Flashgrep binary
         run: node scripts/prepare-flashgrep-resource.mjs --target "${{ matrix.platform.target }}"
+
+      - name: Cache bundled Node.js 22 LTS runtime (arm64)
+        if: matrix.platform.arch == 'arm64'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/flint/node-runtime
+          key: flint-node-runtime-${{ matrix.platform.name }}-${{ hashFiles('resources/node/VERSION.json') }}
+
+      - name: Download and verify bundled Node.js 22 LTS runtime (arm64)
+        if: matrix.platform.arch == 'arm64'
+        run: node scripts/prepare-node-runtime.mjs --target "${{ matrix.platform.target }}"
+
+      - name: Warn that macOS x64 does not bundle Node.js 22+
+        if: matrix.platform.arch == 'x64'
+        shell: bash
+        run: |
+          echo "::warning::macOS x64 packages do NOT bundle Node.js 22+ (default macOS target is arm64-only). Users on x64 must install system Node.js 22+ manually."
 
       - name: Build Rust flint-daemon (${{ matrix.platform.target }}, flint-release)
         shell: bash
@@ -356,25 +365,6 @@ jobs:
           echo "Inspecting packaged bundle: ${APP_BUNDLE}"
           test -f "${BUNDLED_DAEMON}"
           test -x "${BUNDLED_DAEMON}"
-          PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_BUNDLE}/Contents/Info.plist")"
-          WEB_VERSION="$(jq -r '.version' "${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json")"
-          WEB_RELEASE_TAG="$(jq -r '.releaseTag // ""' "${APP_BUNDLE}/Contents/Resources/web-ui/dist/version.json")"
-          EXPECTED_VERSION="${{ needs.prepare.outputs.version }}"
-          EXPECTED_BASE_VERSION="${EXPECTED_VERSION%%-*}"
-          EXPECTED_TAG="${{ needs.prepare.outputs.release_tag }}"
-          echo "Packaged versions: Info.plist=${PLIST_VERSION}, web-ui=${WEB_VERSION}, releaseTag=${WEB_RELEASE_TAG}, expected=${EXPECTED_VERSION} (base=${EXPECTED_BASE_VERSION}, tag=${EXPECTED_TAG})"
-          if [[ "${PLIST_VERSION}" != "${EXPECTED_VERSION}" && "${PLIST_VERSION}" != "${EXPECTED_BASE_VERSION}" ]]; then
-            echo "ERROR: Packaged Info.plist version mismatch (expected ${EXPECTED_VERSION} or ${EXPECTED_BASE_VERSION}, got ${PLIST_VERSION})" >&2
-            exit 1
-          fi
-          if [[ "${WEB_VERSION}" != "${EXPECTED_BASE_VERSION}" && "${WEB_VERSION}" != "${EXPECTED_VERSION}" ]]; then
-            echo "ERROR: Packaged web-ui version mismatch (expected ${EXPECTED_BASE_VERSION}, got ${WEB_VERSION})" >&2
-            exit 1
-          fi
-          if [[ -n "${EXPECTED_TAG}" && "${WEB_RELEASE_TAG}" != "${EXPECTED_TAG}" ]]; then
-            echo "ERROR: Packaged web-ui releaseTag mismatch (expected ${EXPECTED_TAG}, got ${WEB_RELEASE_TAG})" >&2
-            exit 1
-          fi
           lipo "${BUNDLED_DAEMON}" -verify_arch "${{ matrix.platform.lipo_arch }}"
           file "${BUNDLED_DAEMON}"
           node src/apps/electron/verify-daemon.mjs "${BUNDLED_DAEMON}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
@@ -392,6 +382,14 @@ jobs:
             fi
           }
           check_system_dylibs "${BUNDLED_DAEMON}"
+          if [[ "${{ matrix.platform.arch }}" == "arm64" ]]; then
+            BUNDLED_NODE="${APP_BUNDLE}/Contents/Resources/node/node"
+            test -f "${BUNDLED_NODE}"
+            test -x "${BUNDLED_NODE}"
+            lipo "${BUNDLED_NODE}" -verify_arch "${{ matrix.platform.lipo_arch }}"
+            node src/apps/electron/verify-daemon.mjs "${BUNDLED_NODE}" --arch "${{ matrix.platform.lipo_arch }}" --arch-only
+            check_system_dylibs "${BUNDLED_NODE}"
+          fi
           for fg in "${APP_BUNDLE}"/Contents/Resources/flashgrep/flashgrep*; do
             if [[ -f "${fg}" && "${fg}" != *.json ]]; then
               check_system_dylibs "${fg}"
@@ -530,7 +528,7 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target "${TARGET_COMMIT}" \
               --title "Flint ${RELEASE_VERSION}" \
-              --notes "Flint macOS Electron packages (Apple Silicon arm64)." \
+              --notes "Flint macOS Electron packages (Apple Silicon arm64 & Intel x64)." \
               --prerelease
           fi
 

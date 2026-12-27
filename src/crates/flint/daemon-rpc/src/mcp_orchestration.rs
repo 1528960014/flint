@@ -4897,8 +4897,15 @@ impl DaemonMcpOrchestrationServer {
             self.adapter.clone(),
             bound_workspace_root,
         ));
-        let provider: Arc<dyn ToolProvider> =
+        let spark_provider: Arc<dyn ToolProvider> =
             Arc::new(SparkToolsOverlayProvider::new(wave1_provider));
+        let provider: Arc<dyn ToolProvider> = Arc::new(
+            crate::config_v2::SettingsToolsOverlayProvider::new(
+                spark_provider,
+                Arc::clone(&self.adapter.config),
+                Arc::clone(&self.adapter.events),
+            ),
+        );
         let server = Arc::new(
             McpServer::new(Arc::clone(&provider), generate_session_token())
                 .with_workspace_root(workspace_key),

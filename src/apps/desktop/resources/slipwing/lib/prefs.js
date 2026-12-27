@@ -152,17 +152,15 @@ function resolveSettings({ cwd = process.cwd(), routine, request = {}, env = pro
  */
 function runnerOptions(settings, values) {
   const way = WAYS[settings.mode.value];
-  const own = values.session || values.chrome || values.space;
+  const own = values.session || values.chrome || values.browser || values.space;
   return {
     ...values,
     ...(way.input ? { 'allow-input': true } : {}),
     ...(way.pace ? { pace: way.pace } : {}),
     ...(way.screen ? { screen: true } : {}),
     ...(settings.pointer.from !== 'built-in' ? { pointer: settings.pointer.value } : {}),
-    ...(!own && settings.browser.value === 'chrome' ? { chrome: true } : {}),
-    // Edge reuses the user's-own-browser channel: the saved route (written by connect --browser edge)
-    // carries the Edge CDP flags, so the script attaches to Edge the same way it does to Chrome.
-    ...(!own && settings.browser.value === 'edge' ? { chrome: true } : {}),
+    ...(!own && settings.browser.value === 'chrome' ? { browser: 'chrome' } : {}),
+    ...(!own && settings.browser.value === 'edge' ? { browser: 'edge' } : {}),
     ...(!own && settings.browser.value === 'space' ? { space: true } : {}),
   };
 }

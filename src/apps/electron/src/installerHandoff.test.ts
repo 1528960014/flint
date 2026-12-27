@@ -19,6 +19,7 @@ import {
   normalizeNsisDirArg,
   resolveWritableMacOsAppBundle,
   resolveWritablePortableExecutable,
+  verifyAndRunNsisAfterExit,
 } from './installerHandoff.ts';
 
 test('NSIS argument builders format silent auto-update and interactive fallback flags cleanly', () => {
@@ -109,6 +110,17 @@ test('platform target resolvers guard writable portable and macOS app bundle pat
     ),
     null,
   );
+});
+
+test('Windows NSIS waiter PowerShell script keeps bundled-node comment intact without accidental JS escapes', () => {
+  assert.doesNotMatch(verifyAndRunNsisAfterExit, /\r|\n[^\n#]*\bode\.exe\b/i);
+  assert.match(
+    verifyAndRunNsisAfterExit,
+    /^# Matches strictly by ExecutablePath prefix under \$installDir so bundled\n# resources\/node\/node\.exe locks are caught without touching system node\.exe\.$/m,
+  );
+  // 确认模板里没有被 JS 误解释出来的控制字符或单反斜杠 \r / \n 导致的半截路径
+  assert.equal(verifyAndRunNsisAfterExit.includes('\r'), false);
+  assert.equal(verifyAndRunNsisAfterExit.includes('esources'), true);
 });
 
 // Exercise the real PowerShell/FileShare/ProcessStartInfo boundary. The target

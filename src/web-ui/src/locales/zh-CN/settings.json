@@ -76,7 +76,7 @@
         "description": "连接 MCP 服务、配置网页搜索引擎、可选模块与 Skill 市场"
       },
       "acp": {
-        "label": "外部智能体",
+        "label": "ACP",
         "description": "接入本机或 SSH 外部智能体，并管理 Antigravity 账号池"
       },
       "modules": {

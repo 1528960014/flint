@@ -24,10 +24,11 @@
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
+    }
 
-      .quick-actions-config__row-controls {
-        opacity: 1;
-      }
+    &:hover .quick-actions-config__row-controls,
+    &:focus-within .quick-actions-config__row-controls {
+      opacity: 1;
     }
   }
 
@@ -69,8 +70,20 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
-    opacity: 0;
+    opacity: 1;
     transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &__row-controls button {
+      opacity: 0.68;
+      transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    }
+
+    &__row:hover &__row-controls button,
+    &__row:focus-within &__row-controls button {
+      opacity: 1;
+    }
   }
 
   &__delete-btn {

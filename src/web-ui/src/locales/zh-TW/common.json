@@ -921,7 +921,8 @@
         "rename": "重新命名專案",
         "copyPath": "複製路徑",
         "reveal": "在資源管理器中開啟",
-        "close": "關閉項目"
+        "close": "關閉項目",
+        "workspaceSettings": "工作區設定"
       },
       "renameDialog": {
         "title": "重新命名專案",

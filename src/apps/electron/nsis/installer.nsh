@@ -40,7 +40,8 @@
   Var /GLOBAL flintDetectedUserDataPath
 
   ; Recursively scans a directory up to a bounded depth for Flint user-data
-  ; markers while skipping known app-owned directories (`resources`, `locales`,
+  ; markers while skipping known app-owned directories (`resources` — which also
+  ; houses bundled `resources\node\node.exe` and Slipwing assets — `locales`,
   ; `swiftshader`, `node_modules`, `.git`).
   ;
   ; Stack input (top -> bottom):
@@ -281,8 +282,126 @@
   Call un.flintGuardInstallDir
 !macroend
 
-!macro customRemoveFiles
+!macro customCheckAppRunning
+  ; 安全进程检查钩子：覆盖 app-builder-lib 默认 `StartsWith('$INSTDIR')` 缺尾分隔符导致的
+  ; 兄弟目录误杀风险（例如 `C:\Apps\Flint` 误停 `C:\Apps\FlintTools` 下的进程）。
+  ; 仅在 PowerShell 可用时通过环境变量传入带尾 `\` 的规范化 `$INSTDIR\`（避免单引号转义问题）。
+  Var /GLOBAL flintPsAvailable
+  Var /GLOBAL flintCheckRc
+  Var /GLOBAL flintCheckRetry
+  Var /GLOBAL flintSafeRoot
+
+  nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if ((Get-Command Get-CimInstance -ErrorAction SilentlyContinue) -and ((Get-ExecutionPolicy -Scope Process) -ne 'Restricted')) { exit 0 } else { exit 1 }"`
+  Pop $flintPsAvailable
+
+  StrCpy $flintSafeRoot $INSTDIR
+  StrCpy $flintCheckRc $flintSafeRoot 1 -1
+  ${If} $flintCheckRc == "\"
+    StrCpy $flintSafeRoot $flintSafeRoot -1
+  ${EndIf}
+  StrCpy $flintSafeRoot "$flintSafeRoot\"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "FLINT_GUARD_INSTDIR", w "$flintSafeRoot") i.r0'
+
   ${if} ${isUpdated}
+    Sleep 300
+  ${endif}
+
+  ${If} $flintPsAvailable == 0
+    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "$$r=$$env:FLINT_GUARD_INSTDIR; if (-not $$r -or $$r.Length -le 3) { exit 1 }; if ((Get-CimInstance -ClassName Win32_Process | ? {$$_.ProcessId -ne $$PID -and $$_.Path -and $$_.Path.StartsWith($$r, [System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0) { exit 0 } else { exit 1 }"`
+    Pop $flintCheckRc
+  ${Else}
+    !ifdef INSTALL_MODE_PER_ALL_USERS
+      nsExec::Exec `"$CmdPath" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+    !else
+      nsExec::Exec `"$CmdPath" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+    !endif
+    Pop $flintCheckRc
+  ${EndIf}
+
+  ${If} $flintCheckRc == 0
+    ${if} ${isUpdated}
+      Sleep 1000
+      Goto flint_stop_procs
+    ${endif}
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK flint_stop_procs
+    Quit
+
+    flint_stop_procs:
+    DetailPrint "$(appClosing)"
+    ${If} $flintPsAvailable == 0
+      nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "$$r=$$env:FLINT_GUARD_INSTDIR; if ($$r -and $$r.Length -gt 3) { Get-CimInstance -ClassName Win32_Process | ? {$$_.ProcessId -ne $$PID -and $$_.Path -and $$_.Path.StartsWith($$r, [System.StringComparison]::OrdinalIgnoreCase)} | % { Stop-Process -Id $$_.ProcessId } }"`
+      Pop $flintCheckRc
+    ${Else}
+      !ifdef INSTALL_MODE_PER_ALL_USERS
+        nsExec::Exec `taskkill /IM "${APP_EXECUTABLE_FILENAME}"`
+      !else
+        nsExec::Exec `"$CmdPath" /C taskkill /IM "${APP_EXECUTABLE_FILENAME}" /FI "USERNAME eq %USERNAME%"`
+      !endif
+      Pop $flintCheckRc
+    ${EndIf}
+    Sleep 300
+
+    StrCpy $flintCheckRetry 0
+    ${Do}
+      IntOp $flintCheckRetry $flintCheckRetry + 1
+      ${If} $flintPsAvailable == 0
+        nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "$$r=$$env:FLINT_GUARD_INSTDIR; if (-not $$r -or $$r.Length -le 3) { exit 1 }; if ((Get-CimInstance -ClassName Win32_Process | ? {$$_.ProcessId -ne $$PID -and $$_.Path -and $$_.Path.StartsWith($$r, [System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0) { exit 0 } else { exit 1 }"`
+      ${Else}
+        !ifdef INSTALL_MODE_PER_ALL_USERS
+          nsExec::Exec `"$CmdPath" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+        !else
+          nsExec::Exec `"$CmdPath" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+        !endif
+      ${EndIf}
+      Pop $flintCheckRc
+      ${If} $flintCheckRc != 0
+        ${ExitDo}
+      ${EndIf}
+      Sleep 1000
+      ${If} $flintPsAvailable == 0
+        nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "$$r=$$env:FLINT_GUARD_INSTDIR; if ($$r -and $$r.Length -gt 3) { Get-CimInstance -ClassName Win32_Process | ? {$$_.ProcessId -ne $$PID -and $$_.Path -and $$_.Path.StartsWith($$r, [System.StringComparison]::OrdinalIgnoreCase)} | % { Stop-Process -Id $$_.ProcessId -Force } }"`
+      ${Else}
+        !ifdef INSTALL_MODE_PER_ALL_USERS
+          nsExec::Exec `taskkill /F /IM "${APP_EXECUTABLE_FILENAME}"`
+        !else
+          nsExec::Exec `"$CmdPath" /C taskkill /F /IM "${APP_EXECUTABLE_FILENAME}" /FI "USERNAME eq %USERNAME%"`
+        !endif
+      ${EndIf}
+      Pop $flintCheckRc
+      Sleep 500
+      ${If} $flintCheckRetry > 1
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY flint_retry_continue
+        Quit
+        flint_retry_continue:
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro customRemoveFiles
+  ; 普通卸载保持安全最小改动：不接入上游不防 Junction / 不检恢复错误的递归 un.atomicRMDir；
+  ; 仅在卸载前探测 `$INSTDIR\resources\node\node.exe` 是否仍被进程占用（严禁误杀系统 node.exe）。
+  ${ifNot} ${isUpdated}
+    ${If} ${FileExists} "$INSTDIR\resources\node\node.exe"
+      ClearErrors
+      FileOpen $R0 "$INSTDIR\resources\node\node.exe" a
+      ${If} ${Errors}
+        Push "uninstaller: bundled_node_locked path=$INSTDIR\resources\node\node.exe"
+        Call un.flintAppendLog
+        MessageBox MB_OK|MB_ICONSTOP|MB_TOPMOST|MB_SETFOREGROUND \
+          "检测到 Flint 内置 Node.js 文件被占用或无法写入，请先关闭相关后台任务或检查目录权限后再重试卸载（不会影响系统安装的 Node.js）。$\r$\n$\r$\n文件：$INSTDIR\resources\node\node.exe$\r$\n$\r$\n[Flint] The bundled Node.js executable inside the install folder is currently locked or inaccessible. Close Flint background tasks (or check folder permissions) and retry uninstall (your system Node.js is untouched)." \
+          /SD IDOK
+        Abort `Bundled Node.js executable is locked or inaccessible: "$INSTDIR\resources\node\node.exe".`
+      ${Else}
+        FileClose $R0
+      ${EndIf}
+    ${EndIf}
+
+    RMDir /r $INSTDIR
+    Push "uninstaller: files_removed instdir=$INSTDIR"
+    Call un.flintAppendLog
+  ${else}
+    ; 升级分支保留分阶段移动与回滚，同时显式保存 RMDir 错误态并跳过 `.`/`..` 判断真实残留。
     CreateDirectory "$PLUGINSDIR\old-install"
 
     Push ""
@@ -292,20 +411,48 @@
     ${if} $R0 != 0
       Push "uninstaller: file_busy path=$R0 instdir=$INSTDIR"
       Call un.flintAppendLog
-      DetailPrint "File is busy, aborting: $R0"
+      DetailPrint "File is busy or inaccessible, restoring: $R0"
 
-      ; Attempt to restore previous directory before aborting
       Push ""
       Call un.restoreFiles
-      Pop $R0
-
+      Pop $R1
+      Push "uninstaller: atomic_restore_completed instdir=$INSTDIR"
+      Call un.flintAppendLog
       Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
     ${endif}
-  ${endif}
 
-  ; Move out of $INSTDIR so it can be removed cleanly
-  SetOutPath $TEMP
-  RMDir /r $INSTDIR
-  Push "uninstaller: files_removed instdir=$INSTDIR"
-  Call un.flintAppendLog
+    SetOutPath $TEMP
+    ClearErrors
+    RMDir /r $INSTDIR
+    StrCpy $R2 "0"
+    ${If} ${Errors}
+      StrCpy $R2 "1"
+    ${EndIf}
+
+    ; 显式遍历 `$INSTDIR\*.*` 跳过 `.` 和 `..`，避免 `${FileExists} "$INSTDIR\*.*"` 把空根目录误判为残留。
+    StrCpy $R3 ""
+    FindFirst $R4 $R5 "$INSTDIR\*.*"
+    ${DoWhile} $R5 != ""
+      ${If} $R5 != "."
+      ${AndIf} $R5 != ".."
+        StrCpy $R3 $R5
+        ${ExitDo}
+      ${EndIf}
+      FindNext $R4 $R5
+    ${Loop}
+    FindClose $R4
+
+    ${If} $R3 != ""
+      Push "uninstaller: remove_failed_residual_attempting_restore instdir=$INSTDIR entry=$R3 rmdir_err=$R2"
+      Call un.flintAppendLog
+      DetailPrint "Failed to remove residual files in $INSTDIR; attempting restore"
+      Push ""
+      Call un.restoreFiles
+      Pop $R1
+      Abort `Failed to completely remove "$INSTDIR"; restore attempted.`
+    ${EndIf}
+
+    Push "uninstaller: files_removed instdir=$INSTDIR rmdir_err=$R2"
+    Call un.flintAppendLog
+  ${endif}
 !macroend

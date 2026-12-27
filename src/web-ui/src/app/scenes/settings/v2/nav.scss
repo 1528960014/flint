@@ -1,0 +1,95 @@
+// Settings v2 left navigation rail — 3 hairline-separated segments,
+// search hit-count badges, dimming for zero-hit items, and narrow-mode results.
+
+.openbitfun-settings-nav {
+  .sv-nav-title {
+    padding: 4px 10px 2px;
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-heading-card-line-height);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  [data-segment] + [data-segment] {
+    margin-block-start: 4px;
+    padding-block-start: 6px;
+    border-block-start: var(--settings-hairline, 1px) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  }
+
+  [data-v2-page] {
+    transition: opacity var(--flint-dur-fast) var(--flint-ease-out);
+  }
+
+  [data-v2-page][data-dim='true'] {
+    opacity: 0.42;
+
+    &:hover,
+    &:focus-visible {
+      opacity: 0.78;
+    }
+  }
+
+  .sv-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding-inline: 5px;
+    border-radius: var(--openbitfun-radius-pill, 999px);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--openbitfun-type-label-sm-font-weight);
+    line-height: var(--openbitfun-type-meta-line-height);
+    color: var(--openbitfun-color-content-secondary);
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+  }
+
+  [data-openbitfun-state='active'] .sv-count {
+    color: var(--openbitfun-color-accent-default);
+    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
+  }
+
+  .sv-narrow-results {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+
+    > .sv-sheet {
+      padding: 8px 10px 20px;
+    }
+  }
+
+  &:has(.sv-narrow-results) > [data-openbitfun-component='scroll-area'],
+  &:has(.sv-narrow-results) > [data-openbitfun-part='body'] {
+    display: none;
+  }
+}
+
+@media (min-resolution: 2dppx) {
+  .openbitfun-settings-nav [data-segment] + [data-segment] {
+    border-block-start-width: 0.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .openbitfun-settings-nav [data-v2-page] {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .openbitfun-settings-nav {
+    [data-segment] + [data-segment] {
+      border-block-start-color: CanvasText;
+    }
+
+    .sv-count {
+      border: 1px solid CanvasText;
+      color: CanvasText;
+      background: transparent;
+    }
+  }
+}

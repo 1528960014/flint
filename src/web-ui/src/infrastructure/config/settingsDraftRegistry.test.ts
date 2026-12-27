@@ -238,4 +238,29 @@ describe('settingsDraftRegistry', () => {
     expect(getSettingsDraftSnapshot().pendingNavigation).toBeNull();
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it('blocks leaving a subPage-scoped draft on the same pageId without blocking same-subPage navigation', () => {
+    const commit = vi.fn();
+    registerSettingsDraft({
+      id: 'subpage-form',
+      pageId: 'application.input',
+      subPage: 'shortcuts',
+      label: 'Shortcuts',
+      dirty: true,
+      save: vi.fn(),
+      discard: vi.fn(),
+    });
+    expect(requestSettingsNavigation(
+      { pageId: 'application.input', subPage: 'shortcuts' },
+      { kind: 'settings', pageId: 'application.input', subPage: 'shortcuts' },
+      commit,
+    )).toBe(true);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(requestSettingsNavigation(
+      { pageId: 'application.input', subPage: 'shortcuts' },
+      { kind: 'settings', pageId: 'application.input', subPage: undefined },
+      commit,
+    )).toBe(false);
+    expect(getSettingsDraftSnapshot().pendingNavigation?.resourceLabels).toEqual(['Shortcuts']);
+  });
 });

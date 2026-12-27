@@ -677,7 +677,7 @@ fn parse_dot_path(path: &str) -> Result<Vec<&str>, String> {
     Ok(segments)
 }
 
-fn get_by_dot_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+pub(crate) fn get_by_dot_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     let segments = parse_dot_path(path).ok()?;
     let mut cursor = root;
     for segment in segments {
@@ -686,7 +686,7 @@ fn get_by_dot_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cursor)
 }
 
-fn set_by_dot_path(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
+pub(crate) fn set_by_dot_path(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
     let segments = parse_dot_path(path)?;
     if !root.is_object() {
         *root = Value::Object(Map::new());
@@ -714,7 +714,7 @@ fn set_by_dot_path(root: &mut Value, path: &str, value: Value) -> Result<(), Str
     Ok(())
 }
 
-fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
+pub(crate) fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
     let segments = parse_dot_path(path)?;
     let mut cursor = root;
     for segment in &segments[..segments.len() - 1] {
@@ -733,15 +733,16 @@ fn remove_by_dot_path(root: &mut Value, path: &str) -> Result<bool, String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ConfigLoadState {
+pub(crate) enum ConfigLoadState {
     Missing,
     Loaded,
     Unreadable(String),
 }
 
-struct ConfigRuntimeState {
-    data: Value,
-    load_state: ConfigLoadState,
+pub(crate) struct ConfigRuntimeState {
+    pub(crate) data: Value,
+    pub(crate) load_state: ConfigLoadState,
+    pub(crate) revision: u64,
 }
 
 fn load_config_file(path: &Path) -> (Value, ConfigLoadState) {
@@ -997,7 +998,7 @@ use openbitfun_core::service::config::{self as schema, GlobalConfig};
 
 // Only advertise mutable schema roots. Optional/unknown keys retain the exact
 // missing-path contract (notably appearance.selection on a new store).
-fn schema_defaults() -> &'static Value {
+pub(crate) fn schema_defaults() -> &'static Value {
     static DEFAULTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     DEFAULTS.get_or_init(|| {
         let config = GlobalConfig::default();
@@ -1037,7 +1038,7 @@ fn config_value<'a>(data: &'a Value, path: &str) -> Result<&'a Value, String> {
 
 // Bootstrap a document the typed core can actually reload. Never replace
 // arrays, credentials, explicit nulls or extension fields with typed projections.
-fn fill_missing(value: &mut Value, defaults: &Value) {
+pub(crate) fn fill_missing(value: &mut Value, defaults: &Value) {
     if let (Some(map), Some(fields)) = (value.as_object_mut(), defaults.as_object()) {
         for (key, default) in fields {
             // Treat a market as one choice: do not inject default sources into
@@ -1122,9 +1123,9 @@ fn reconcile_selectors(next: &mut Value, models: Vec<schema::AIModelConfig>) -> 
 
 /// Thread-safe, atomically persisted JSON configuration store.
 pub struct ConfigStore {
-    path: PathBuf,
-    state: Mutex<ConfigRuntimeState>,
-    io_lock: Mutex<()>,
+    pub(crate) path: PathBuf,
+    pub(crate) state: Mutex<ConfigRuntimeState>,
+    pub(crate) io_lock: Mutex<()>,
 }
 
 impl ConfigStore {
@@ -1133,7 +1134,11 @@ impl ConfigStore {
         let (data, load_state) = load_config_file(&path);
         Self {
             path,
-            state: Mutex::new(ConfigRuntimeState { data, load_state }),
+            state: Mutex::new(ConfigRuntimeState {
+                data,
+                load_state,
+                revision: 1,
+            }),
             io_lock: Mutex::new(()),
         }
     }
@@ -1150,7 +1155,7 @@ impl ConfigStore {
     /// Ensures the store is not stuck in an `Unreadable` state before allowing
     /// normal field writes. If the file was transiently unreadable at startup
     /// and has since become readable, recovers its full contents from disk first.
-    async fn ensure_writable_locked(&self) -> Result<(), String> {
+    pub(crate) async fn ensure_writable_locked(&self) -> Result<(), String> {
         let needs_recheck = {
             let guard = self.state.lock().await;
             !matches!(guard.load_state, ConfigLoadState::Loaded)
@@ -1207,7 +1212,7 @@ impl ConfigStore {
         Ok(out)
     }
 
-    async fn sync_global_config_manager(&self) {
+    pub(crate) async fn sync_global_config_manager(&self) {
         if !openbitfun_core::service::config::GlobalConfigManager::is_initialized() {
             return;
         }
@@ -1282,6 +1287,7 @@ impl ConfigStore {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
+            guard.revision += 1;
         }
         drop(_io_guard);
         self.sync_global_config_manager().await;
@@ -1383,6 +1389,7 @@ impl ConfigStore {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
+            guard.revision += 1;
         }
         drop(_io_guard);
         self.sync_global_config_manager().await;
@@ -1441,6 +1448,7 @@ impl ConfigStore {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
+            guard.revision += 1;
         }
         drop(_io_guard);
         self.sync_global_config_manager().await;
@@ -1471,6 +1479,7 @@ impl ConfigStore {
             let mut guard = self.state.lock().await;
             guard.data = reloaded.clone();
             guard.load_state = reloaded_state;
+            guard.revision += 1;
         }
         drop(_io_guard);
         self.sync_global_config_manager().await;
@@ -1584,6 +1593,7 @@ pub fn register_config_commands(router: &mut DaemonRouter, store: Arc<ConfigStor
 
     {
         let store = Arc::clone(&store);
+        crate::config_v2::register_config_v2_commands(router, Arc::clone(&store));
         router.register("reload_config", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {

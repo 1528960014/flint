@@ -76,7 +76,7 @@
         "description": "Connect MCP servers, configure web search, optional modules, and skill sources"
       },
       "acp": {
-        "label": "External Agents",
+        "label": "ACP",
         "description": "Connect local or SSH external agents and manage Antigravity accounts"
       },
       "modules": {

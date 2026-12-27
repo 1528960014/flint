@@ -323,7 +323,7 @@ async function spawnDetachedWindowsPowerShellWaiter(
   }
 }
 
-const verifyAndRunNsisAfterExit = `
+export const verifyAndRunNsisAfterExit = `
 $ErrorActionPreference = 'Stop'
 $scriptSelfPath = $MyInvocation.MyCommand.Path
 $receiptPath = $env:FLINT_WAITER_RECEIPT
@@ -494,6 +494,8 @@ function Close-ProgressWindow {
   $script:progressAsync = $null
 }
 
+# Matches strictly by ExecutablePath prefix under $installDir so bundled
+# resources/node/node.exe locks are caught without touching system node.exe.
 function Get-InstallDirProcesses([string]$dirPrefix) {
   $found = @()
   try {

@@ -5,8 +5,11 @@
   font-size: var(--openbitfun-type-body-sm-font-size);
   line-height: var(--openbitfun-type-body-sm-line-height);
   font-variant-numeric: tabular-nums;
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  border-radius: var(--openbitfun-radius-md);
+  border: var(--settings-hairline, 1px) solid var(--flint-sv-line, var(--openbitfun-color-border-subtle));
+  border-radius: 12px;
+  background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+  overflow: hidden;
 }
 
 .total, .filters, .reviewFooter { padding: var(--openbitfun-space-4); }

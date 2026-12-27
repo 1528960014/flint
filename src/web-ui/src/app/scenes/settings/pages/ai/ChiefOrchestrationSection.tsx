@@ -264,11 +264,7 @@ const ChiefOrchestrationSection: React.FC = () => {
           />
         </ConfigPageRow>
       )}
-      <ConfigPageRow
-        label={tSettings('chiefOrchestration.applyLabel', { defaultValue: '应用 Chief 编排更改' })}
-        align="center"
-        data-settings-search-preserve="true"
-      >
+      <ConfigPageRow label={tSettings('chiefOrchestration.applyLabel', { defaultValue: '应用 Chief 编排更改' })} align="center">
         <span role="status">{tSettings(saving ? 'changeStatus.saving' : failed ? 'changeStatus.error' : dirty ? 'changeStatus.unsaved' : 'changeStatus.saved')}</span>
         {dirty && <Button size="sm" variant="outline" disabled={saving} onClick={discard}>{tSettings('changeActions.discard')}</Button>}
         <Button size="sm" variant="primary" disabled={!dirty || saving} loading={saving} onClick={() => void handleSave()}>

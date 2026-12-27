@@ -33,8 +33,9 @@ files:
   - "!node_modules/**/{test,tests,__tests__,doc,docs}/**/*"
   - "!node_modules/**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
 
-# Copy only the selected target's daemon directly from its validated source.
-# Never use the shared development dist/bin directory as a release input.
+# Copy only the selected target's daemon and bundled Node.js 22 LTS runtime
+# directly from their validated sources (resources/bin/flint-daemon(.exe) and
+# resources/node/node(.exe)). Never use shared dev outputs as release inputs.
 afterPack: ./stage-daemon.mjs
 # Ensure ad-hoc macOS preview builds receive a valid bottom-up code signature
 # (required by Apple Silicon M1/M2/M3/M4) before DMG/ZIP packaging.
@@ -131,15 +132,15 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: "Flint uses the microphone for voice input and audio capture."
     NSLocalNetworkUsageDescription: "Flint connects to local development servers and companion devices on your network."
+  # Default macOS builds are Apple Silicon arm64-only (with bundled Node.js 22+).
+  # Manual x64 builds (--x64) skip bundled Node.js 22+ and require system Node 22+.
   target:
     - target: dmg
       arch:
         - arm64
-        - x64
     - target: zip
       arch:
         - arm64
-        - x64
 
 dmg:
   title: "${productName} ${version}"

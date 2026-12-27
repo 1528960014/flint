@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import React, { act } from 'react';
+import { createInstance } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 
@@ -22,6 +24,12 @@ vi.mock('./settingsRegistry', () => {
     'application.general': {
       id: 'application.general',
       categoryId: 'application',
+      labelKey: 'General',
+      descriptionKey: 'General desc',
+      icon: () => null,
+      keywords: [],
+      namespaces: [],
+      searchPhrases: [],
       component: ({ viewId, isActive }: { viewId?: string; isActive?: boolean }) => (
         <div
           data-testid="general-page"
@@ -33,27 +41,77 @@ vi.mock('./settingsRegistry', () => {
     'application.appearance': {
       id: 'application.appearance',
       categoryId: 'application',
+      labelKey: 'Appearance',
+      descriptionKey: 'Appearance desc',
+      icon: () => null,
+      keywords: [],
+      namespaces: [],
+      searchPhrases: [],
       component: () => <div data-testid="appearance-page" />,
     },
-    'ai.execution': {
-      id: 'ai.execution',
-      categoryId: 'ai',
-      sections: [{ id: 'hooks' }],
-      component: ({ sectionId }: { sectionId?: string }) => <div data-testid="execution-page" data-section={sectionId} />,
+    'application.network': {
+      id: 'application.network',
+      categoryId: 'application',
+      labelKey: 'Network',
+      descriptionKey: 'Network desc',
+      icon: () => null,
+      keywords: ['proxy'],
+      namespaces: [],
+      searchPhrases: [],
+      component: () => <div data-testid="network-page" />,
+    },
+    'tools.web-search': {
+      id: 'tools.web-search',
+      categoryId: 'tools',
+      labelKey: 'Web search',
+      descriptionKey: 'Web search desc',
+      icon: () => null,
+      keywords: [],
+      namespaces: [],
+      searchPhrases: [],
+      component: () => <div data-testid="web-search-page" />,
+    },
+    'tools.mcp': {
+      id: 'tools.mcp',
+      categoryId: 'tools',
+      labelKey: 'MCP',
+      descriptionKey: 'MCP desc',
+      icon: () => null,
+      keywords: [],
+      namespaces: [],
+      searchPhrases: [],
+      component: () => <div data-testid="mcp-page" />,
+    },
+    'tools.automation': {
+      id: 'tools.automation',
+      categoryId: 'tools',
+      labelKey: 'Automation',
+      descriptionKey: 'Automation desc',
+      icon: () => null,
+      keywords: [],
+      namespaces: [],
+      searchPhrases: [],
+      sections: [{ id: 'hooks', labelKey: 'Hooks', keywords: ['hooks'], searchPhrases: [] }],
+      component: ({ sectionId }: { sectionId?: string }) => <div data-testid="automation-page" data-section={sectionId} />,
     },
   };
   return {
     DEFAULT_SETTINGS_PAGE_ID: 'application.general',
+    SETTINGS_PAGE_MANIFESTS: Object.values(pages),
     getSettingsPageManifest: (pageId: keyof typeof pages) => pages[pageId] ?? pages['application.general'],
     isSettingsPageId: (value: string) => value in pages,
     isSettingsPageReady: preparation.ready,
     preloadSettingsPage: preparation.preload,
+    preloadAllSettingsSearchNamespaces: vi.fn(async () => undefined),
   };
 });
 
 import SettingsScene from './SettingsScene';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 import { useSettingsStore } from './settingsStore';
+import { compose } from './catalog/pagesComposer';
+import { parentDrillIdFor } from './v2/subPageStack';
+import { SettingsDrillRow } from './v2/primitives';
 import {
   registerSettingsDraft,
   resetSettingsDraftRegistryForTests,
@@ -72,6 +130,7 @@ describe('SettingsScene canonical page routing', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     useSettingsStore.setState({
+      location: undefined,
       activePageId: 'application.general',
       activeViewId: null,
       activeSectionId: null,
@@ -80,7 +139,6 @@ describe('SettingsScene canonical page routing', () => {
       pageTransitionMotion: 'instant',
       pageTransitionSequence: 0,
       searchQuery: '',
-      locateQuery: '',
     });
   });
 
@@ -102,7 +160,7 @@ describe('SettingsScene canonical page routing', () => {
       viewId: 'hooks',
     });
     await act(async () => root.render(<SettingsScene />));
-    expect(container.querySelector('[data-testid="execution-page"]')?.getAttribute('data-section')).toBe('hooks');
+    expect(container.querySelector('[data-testid="automation-page"]')?.getAttribute('data-section')).toBe('hooks');
   });
 
   it('switches pages without retaining the outgoing page for instant navigation', async () => {
@@ -173,12 +231,12 @@ describe('SettingsScene canonical page routing', () => {
     }));
     useSettingsStore.getState().openPage('application.appearance');
     await act(async () => root.render(<SettingsScene />));
-    await act(async () => useSettingsStore.getState().openPage('ai.execution'));
+    await act(async () => useSettingsStore.getState().openPage('tools.automation'));
     await act(async () => finishAppearance());
-    expect(container.querySelector('h2')?.textContent).toBe('ai.execution');
+    expect(container.querySelector('h2')?.textContent).toBe('tools.automation');
     expect(container.querySelector('[data-testid="appearance-page"]')).toBeNull();
     await act(async () => finishAutomation());
-    expect(container.querySelector('[data-testid="execution-page"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automation-page"]')).not.toBeNull();
   });
 
   it('shows an in-place retry when preparation fails and recovers without leaving settings', async () => {
@@ -196,6 +254,71 @@ describe('SettingsScene canonical page routing', () => {
     const oldPage = container.querySelector('[data-testid="general-page"]');
     await act(async () => activateSurface('peer-settings-test'));
     expect(container.querySelector('[data-testid="general-page"]')).not.toBe(oldPage);
+  });
+
+  it('renders hub drill rows, wraps legacy sub-pages with a back button, and restores focus to the trigger row', async () => {
+    useSettingsStore.getState().openDestination({ pageId: 'tools.automation' }, 'instant', { hub: true });
+    await act(async () => root.render(<SettingsScene />));
+    expect(container.querySelector('[data-settings-v2-hub="tools"]')).not.toBeNull();
+    const drill = container.querySelector<HTMLButtonElement>('[data-drill="tools.automation"]')!;
+    expect(drill).not.toBeNull();
+
+    await act(async () => drill.click());
+    expect(container.querySelector('[data-testid="automation-page"]')).not.toBeNull();
+    const back = container.querySelector<HTMLButtonElement>('[data-settings-back]')!;
+    expect(back).not.toBeNull();
+
+    await act(async () => back.click());
+    expect(container.querySelector('[data-settings-v2-hub="tools"]')).not.toBeNull();
+    expect(useSettingsStore.getState().location).toMatchObject({ hub: true, restore: true, rowId: 'tools.automation' });
+    expect(document.activeElement).toBe(container.querySelector('[data-drill="tools.automation"]'));
+  });
+
+  it('renders grouped search results in the right pane without unmounting the active page', async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'en-US',
+      fallbackLng: 'en-US',
+      ns: ['settings'],
+      resources: { 'en-US': { settings: { 'navigation.search.empty': 'No matching settings' } } },
+    });
+    await act(async () => root.render(<I18nextProvider i18n={i18n}><SettingsScene /></I18nextProvider>));
+    const page = container.querySelector('[data-testid="general-page"]')!;
+    await act(async () => useSettingsStore.getState().setSearchQuery('proxy'));
+    const results = container.querySelector('#settings-nav-results');
+    expect(results).not.toBeNull();
+    expect(results?.querySelector('[data-result="conn.proxyEnabled"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="settings-scene-content"]')?.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('[data-testid="general-page"]')).toBe(page);
+  });
+
+  it('keeps ai.session flat, resolves media/storage parent drill ids, and blocks same-pageId subPage draft loss', async () => {
+    expect(compose({ pageId: 'ai.session' })).toEqual({ page: 'chat-input', rowId: 'session' });
+    expect(parentDrillIdFor({ page: 'media', subPage: 'voice-models' })).toBe('media.voiceModels');
+    expect(parentDrillIdFor({ page: 'media', subPage: 'voice-cloud' })).toBe('media.voiceCloud');
+    expect(parentDrillIdFor({ page: 'media', subPage: 'voice-vocabulary' })).toBe('media.vocabulary');
+    expect(parentDrillIdFor({ page: 'storage', subPage: 'snapshots' })).toBe('data.snapshots');
+
+    registerSettingsDraft({
+      id: 'shortcuts-draft',
+      pageId: 'application.appearance',
+      label: 'Shortcuts Draft',
+      dirty: true,
+      save: vi.fn(async () => true),
+      discard: vi.fn(),
+    });
+    useSettingsStore.getState().openDestination({ pageId: 'application.appearance' }, 'instant', { subPage: 'characters' });
+    await act(async () => {
+      useSettingsStore.getState().openDestination({ pageId: 'application.appearance' }, 'instant', { subPage: undefined });
+    });
+    expect(useSettingsStore.getState().location?.subPage).toBe('characters');
+
+    // Verify SettingsDrillRow does not double-wrap element status in .sv-pill (P2-15).
+    await act(async () => root.render(
+      <SettingsDrillRow id="demo.row" title="Demo" icon={<span />} status={<span data-custom-pill>OK</span>} onClick={() => undefined} />,
+    ));
+    expect(container.querySelector('.sv-pill [data-custom-pill]')).toBeNull();
+    expect(container.querySelector('[data-custom-pill]')).not.toBeNull();
   });
 
 });

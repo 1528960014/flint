@@ -93,6 +93,46 @@ fn validate_loopback_cdp_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// 判断 URL 是否为 Wisp WebDriver BiDi 端点（`ws://`/`wss://` 且路径不以 `/devtools/` 开头），
+/// 与 `slipwing/lib/web-page.js` 中的 `bidiTarget()` 保持一致。
+fn is_wisp_bidi_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "ws" | "wss") {
+        return false;
+    }
+    !parsed.path().to_ascii_lowercase().starts_with("/devtools/")
+}
+
+/// 组装 `workflow.js connect` CLI 参数：
+/// - 仅当调用方省略 `browser` 且传入 Wisp BiDi 端点时允许自动走 Wisp（省略 `--browser`）；
+/// - 显式指定 `chrome` / `edge` 时若端点为 Wisp BiDi（如 `/session`）直接拒错，否则始终透传 `--browser`。
+fn build_connect_cli_args(
+    explicit_browser: Option<&str>,
+    target: &str,
+    resolved_cdp_url: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if let (Some(explicit), Some(url)) = (explicit_browser, resolved_cdp_url) {
+        if is_wisp_bidi_url(url) {
+            return Err(format!(
+                "connect --browser {explicit} takes a DevTools address, not a Wisp BiDi engine address."
+            ));
+        }
+    }
+    let mut args = match resolved_cdp_url {
+        Some(url) => vec!["connect".to_string(), "--cdp".to_string(), url.to_string()],
+        None => vec!["connect".to_string()],
+    };
+    let keep_implicit_wisp =
+        explicit_browser.is_none() && resolved_cdp_url.is_some_and(is_wisp_bidi_url);
+    if !keep_implicit_wisp {
+        args.push("--browser".to_string());
+        args.push(target.to_string());
+    }
+    Ok(args)
+}
+
 /// Validates a persisted Slipwing browser session identifier before passing it to CLI flags.
 fn is_safe_slipwing_session_id(session: &str) -> bool {
     let trimmed = session.trim();
@@ -238,6 +278,9 @@ pub struct SlipwingStatusPayload {
     pub node_available: bool,
     pub node_supported: bool,
     pub node_version: Option<String>,
+    /// Node.js 运行时来源：`"bundled"` | `"system"` | `None`（旧版宿主省略时兼容为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_source: Option<String>,
     pub running: bool,
     pub status: String,
     pub tool_count: usize,
@@ -253,11 +296,28 @@ pub struct SlipwingStatusPayload {
     pub preference_outcome: Option<SlipwingPreferenceOutcome>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeRuntimeSource {
+    Bundled,
+    System,
+}
+
+impl NodeRuntimeSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::System => "system",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeRuntimeProbe {
     pub command: PathBuf,
     pub version: String,
     pub major: u32,
+    pub source: NodeRuntimeSource,
 }
 
 #[derive(Debug, Clone)]
@@ -305,6 +365,8 @@ struct ParsedWebRoute {
     bidi_url: Option<String>,
     /// `browser: "edge"` is recorded by the bundled CLI when a connect targeted Edge.
     browser: Option<String>,
+    /// `engine: "wisp"` is recorded when a connect targeted the BiDi engine.
+    engine: Option<String>,
     /// `flags: ["--auto-connect"]` marks the user's own Chrome channel.
     auto_connect: bool,
 }
@@ -349,17 +411,23 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let engine = json
+        .get("engine")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let auto_connect = json
         .get("flags")
         .and_then(Value::as_array)
         .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some("--auto-connect")));
-    Some(ParsedWebRoute { session, cdp_url, bidi_url, browser, auto_connect })
+    Some(ParsedWebRoute { session, cdp_url, bidi_url, browser, engine, auto_connect })
 }
 
 /// Best-effort identity of the browser a saved route points at. A custom CDP
 /// endpoint without a recorded `browser` stays `None` instead of guessing.
 fn route_browser_kind(route: &ParsedWebRoute) -> Option<String> {
-    if route.bidi_url.is_some() {
+    if route.engine.as_deref() == Some("wisp") || route.bidi_url.is_some() {
         return Some("wisp".to_string());
     }
     if let Some(browser) = route.browser.as_deref() {
@@ -398,24 +466,6 @@ fn agent_browser_binary(root: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-/// Resolves whether Chrome remote debugging is ready from either the legacy
-/// `DevToolsActivePort` file or an active local debugging port (Chrome 136+
-/// `chrome://inspect/#remote-debugging` may listen on 127.0.0.1:9222 without
-/// writing `DevToolsActivePort` under `%LOCALAPPDATA%`).
-#[allow(dead_code)] // exercised in unit tests on every platform and live on Windows
-fn chrome_remote_debugging_ready(
-    devtools_port_file: Option<&str>,
-    loopback_port_open: bool,
-) -> bool {
-    devtools_port_file.is_some_and(|content| !content.trim().is_empty()) || loopback_port_open
-}
-
-#[cfg(all(target_os = "windows", not(test)))]
-fn is_loopback_port_open(port: u16) -> bool {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
-}
-
 async fn probe_local_chrome_environment() -> (bool, bool, bool) {
     #[cfg(all(target_os = "windows", not(test)))]
     {
@@ -436,7 +486,7 @@ async fn probe_local_chrome_environment() -> (bool, bool, bool) {
             }
             let chrome_installed = install_candidates.iter().any(|p| p.is_file());
 
-            let devtools_port_content = std::env::var("LOCALAPPDATA")
+            let remote_debugging_ready = std::env::var("LOCALAPPDATA")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .map(|local| {
@@ -446,14 +496,8 @@ async fn probe_local_chrome_environment() -> (bool, bool, bool) {
                         .join("User Data")
                         .join("DevToolsActivePort")
                 })
-                .and_then(|p| std::fs::read_to_string(p).ok());
-            let remote_debugging_ready = chrome_remote_debugging_ready(
-                devtools_port_content.as_deref(),
-                devtools_port_content
-                    .as_deref()
-                    .map_or(true, |c| c.trim().is_empty())
-                    && is_loopback_port_open(9222),
-            );
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|content| !content.trim().is_empty());
 
             (chrome_installed, remote_debugging_ready)
         })
@@ -620,46 +664,6 @@ fn parse_session_list_contains(stdout: &str, target_session: &str) -> bool {
 }
 
 #[allow(dead_code)]
-fn parse_session_info_connected(stdout: &str, expected_session: &str) -> Option<usize> {
-    let json: Value = serde_json::from_str(stdout.trim()).ok()?;
-    let ok = json
-        .get("success")
-        .or_else(|| json.get("ok"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !ok {
-        return None;
-    }
-    let data = json.get("data")?;
-    if data.get("active").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    if let Some(session) = data.get("session").and_then(Value::as_str) {
-        if session != expected_session {
-            return None;
-        }
-    }
-    let runtime = data.get("runtime")?;
-    if runtime.get("browserConnected").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let is_external = runtime
-        .get("connectionKind")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| kind == "external-cdp")
-        || runtime.get("externalConnection").and_then(Value::as_bool) == Some(true);
-    if !is_external {
-        return None;
-    }
-    let tabs = runtime
-        .get("pageCount")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0);
-    Some(tabs)
-}
-
-#[allow(dead_code)]
 fn parse_tab_list_count(stdout: &str) -> Option<usize> {
     let json: Value = serde_json::from_str(stdout.trim()).ok()?;
     let ok = json
@@ -786,16 +790,99 @@ pub fn parse_node_major(version_str: &str) -> Option<u32> {
     trimmed.split('.').next()?.parse::<u32>().ok()
 }
 
-pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
-    #[allow(unused_mut)]
-    let mut candidates: Vec<PathBuf> = vec![PathBuf::from("node")];
+/// 解析随包内置独立 Node.js 22+ 的候选路径列表（按优先级去重，仅保留已存在文件）。
+///
+/// 搜索优先级：
+/// 1. 显式环境变量覆盖（`FLINT_NODE_BIN`，兼容 `FLINT_BUNDLED_NODE_PATH`）
+/// 2. Electron 打包布局：`<exe_dir>/../node/node(.exe)` 与 `<exe_dir>/../resources/node/node(.exe)`
+/// 3. Tauri / 同级布局：`<exe_dir>/node/node(.exe)` 与 `<exe_dir>/resources/node/node(.exe)`
+/// 4. 开发工作区回退：`<repo_root>/resources/node/<target_key>/node(.exe)`
+pub fn resolve_bundled_node_candidates_from(
+    current_exe: Option<&Path>,
+    manifest_dir: Option<&Path>,
+    env_override: Option<&Path>,
+) -> Vec<PathBuf> {
+    let binary_name = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    let mut raw_candidates = Vec::new();
+    if let Some(explicit) = env_override {
+        raw_candidates.push(explicit.to_path_buf());
+    }
+    if let Some(exe_dir) = current_exe.and_then(Path::parent) {
+        // 仅在 Electron `resources/bin/flint-daemon(.exe)` 布局下向上一级寻找资源，
+        // 防止同级布局误探测安装目录父级中的同名 Node 可执行文件。
+        let is_electron_bin_layout = exe_dir.file_name().is_some_and(|n| n == "bin")
+            && exe_dir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "resources");
+        if is_electron_bin_layout {
+            if let Some(parent) = exe_dir.parent() {
+                raw_candidates.push(parent.join("node").join(binary_name));
+                raw_candidates.push(parent.join("resources").join("node").join(binary_name));
+            }
+        }
+        raw_candidates.push(exe_dir.join("resources").join("node").join(binary_name));
+        raw_candidates.push(exe_dir.join("node").join(binary_name));
+    }
+    if let Some(dir) = manifest_dir {
+        let target_key = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            Some("win32-x64")
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            Some("darwin-arm64")
+        } else {
+            None
+        };
+        if let Some(key) = target_key {
+            raw_candidates.push(
+                dir.join("..")
+                    .join("..")
+                    .join("..")
+                    .join("..")
+                    .join("resources")
+                    .join("node")
+                    .join(key)
+                    .join(binary_name),
+            );
+        }
+    }
+
+    let mut result = Vec::new();
+    for candidate in raw_candidates {
+        if candidate.is_file() && !result.contains(&candidate) {
+            result.push(candidate);
+        }
+    }
+    result
+}
+
+pub fn resolve_bundled_node_candidates() -> Vec<PathBuf> {
+    let env_override = std::env::var_os("FLINT_NODE_BIN")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("FLINT_BUNDLED_NODE_PATH").filter(|v| !v.is_empty()))
+        .map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    resolve_bundled_node_candidates_from(exe.as_deref(), Some(manifest_dir), env_override.as_deref())
+}
+
+fn node_runtime_candidates() -> Vec<(PathBuf, NodeRuntimeSource)> {
+    let mut candidates: Vec<(PathBuf, NodeRuntimeSource)> = resolve_bundled_node_candidates()
+        .into_iter()
+        .map(|p| (p, NodeRuntimeSource::Bundled))
+        .collect();
+
+    let mut system_candidates: Vec<PathBuf> = vec![PathBuf::from("node")];
     #[cfg(target_os = "windows")]
     {
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(PathBuf::from(&pf).join("nodejs").join("node.exe"));
+            system_candidates.push(PathBuf::from(&pf).join("nodejs").join("node.exe"));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            candidates.push(
+            system_candidates.push(
                 PathBuf::from(&local)
                     .join("Programs")
                     .join("nodejs")
@@ -803,7 +890,7 @@ pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
             );
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            candidates.push(
+            system_candidates.push(
                 PathBuf::from(&profile)
                     .join("scoop")
                     .join("shims")
@@ -812,8 +899,51 @@ pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
         }
     }
 
+    for path in system_candidates {
+        if !candidates.iter().any(|(existing, _)| existing == &path) {
+            candidates.push((path, NodeRuntimeSource::System));
+        }
+    }
+    candidates
+}
+
+#[cfg(test)]
+fn select_node_runtime_from_candidates<F>(
+    candidates: Vec<(PathBuf, NodeRuntimeSource)>,
+    mut probe_version: F,
+) -> Option<NodeRuntimeProbe>
+where
+    F: FnMut(&Path) -> Option<String>,
+{
+    let mut best_old: Option<NodeRuntimeProbe> = None;
+    for (candidate, source) in candidates {
+        let Some(version) = probe_version(&candidate) else {
+            continue;
+        };
+        let Some(major) = parse_node_major(&version) else {
+            continue;
+        };
+        let probe = NodeRuntimeProbe {
+            command: candidate,
+            version,
+            major,
+            source,
+        };
+        if probe.major >= SLIPWING_MIN_NODE_MAJOR {
+            return Some(probe);
+        }
+        if best_old.as_ref().is_none_or(|prev| probe.major > prev.major) {
+            best_old = Some(probe);
+        }
+    }
+    best_old
+}
+
+pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
+    let candidates = node_runtime_candidates();
     let deadline = Instant::now() + PROBE_BUDGET;
-    for candidate in candidates {
+    let mut best_old: Option<NodeRuntimeProbe> = None;
+    for (candidate, source) in candidates {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -825,16 +955,42 @@ pub async fn probe_node_runtime() -> Option<NodeRuntimeProbe> {
             if out.status.success() {
                 let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if let Some(major) = parse_node_major(&version) {
-                    return Some(NodeRuntimeProbe {
+                    let probe = NodeRuntimeProbe {
                         command: candidate,
                         version,
                         major,
-                    });
+                        source,
+                    };
+                    if probe.major >= SLIPWING_MIN_NODE_MAJOR {
+                        return Some(probe);
+                    }
+                    if best_old.as_ref().is_none_or(|prev| probe.major > prev.major) {
+                        best_old = Some(probe);
+                    }
                 }
             }
         }
     }
-    None
+    best_old
+}
+
+fn build_slipwing_acp_server(
+    node_cmd: &Path,
+    workflow_js: &Path,
+    data_dir: &Path,
+    extra_browser_env: &[(String, String)],
+) -> AcpExtraStdioMcpServer {
+    let mut acp_env = vec![(
+        "AGENT_DESKTOP_HOME".to_string(),
+        data_dir.to_string_lossy().to_string(),
+    )];
+    acp_env.extend(extra_browser_env.iter().cloned());
+    AcpExtraStdioMcpServer {
+        name: SLIPWING_MCP_SERVER_NAME.to_string(),
+        command: node_cmd.to_path_buf(),
+        args: vec![workflow_js.to_string_lossy().to_string(), "mcp".to_string()],
+        env: acp_env,
+    }
 }
 
 fn build_slipwing_mcp_entry(
@@ -1259,7 +1415,7 @@ impl DaemonSlipwingRuntime {
             edge_installed,
             edge_running,
             edge_remote_debugging_ready,
-            connected_browser,
+            connected_browser: connected_browser.clone(),
             ..Default::default()
         };
 
@@ -1277,6 +1433,13 @@ impl DaemonSlipwingRuntime {
             return status;
         }
 
+        // A Wisp route has no agent-browser session to enumerate; probing it
+        // as Chrome would leave a live engine looking like a dead Chrome
+        // session. Keep it `stale` (unprobed) with its wisp identity.
+        if connected_browser.as_deref() == Some("wisp") {
+            return status;
+        }
+
         if !is_safe_slipwing_session_id(&route.session) {
             status.error = Some("Invalid Slipwing browser session identifier".to_string());
             return status;
@@ -1284,18 +1447,23 @@ impl DaemonSlipwingRuntime {
 
         #[cfg(all(target_os = "windows", not(test)))]
         if let Some(ab) = root.and_then(agent_browser_binary) {
-            // Use side-effect-free `session info` instead of `tab list` so probing a running
-            // but unattached daemon never auto-launches a headless Chrome or triggers approval.
-            let mut info_cmd = process_manager::create_command(&ab);
-            info_cmd.args(["--session", &route.session, "--json", "session", "info"]);
-            if let Ok(info_out) =
-                run_command_with_timeout(info_cmd, Duration::from_secs(4)).await
-            {
-                let info_stdout = String::from_utf8_lossy(&info_out.stdout);
-                if let Some(count) = parse_session_info_connected(&info_stdout, &route.session) {
-                    status.connected = true;
-                    status.status = "connected".to_string();
-                    status.tabs = Some(count);
+            let mut list_cmd = process_manager::create_command(&ab);
+            list_cmd.args(["--json", "session", "list"]);
+            if let Ok(out) = run_command_with_timeout(list_cmd, Duration::from_secs(3)).await {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if parse_session_list_contains(&stdout, &route.session) {
+                    let mut tab_cmd = process_manager::create_command(&ab);
+                    tab_cmd.args(["--session", &route.session, "--json", "tab", "list"]);
+                    if let Ok(tab_out) =
+                        run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await
+                    {
+                        let tab_stdout = String::from_utf8_lossy(&tab_out.stdout);
+                        if let Some(count) = parse_tab_list_count(&tab_stdout) {
+                            status.connected = true;
+                            status.status = "connected".to_string();
+                            status.tabs = Some(count);
+                        }
+                    }
                 }
             }
         }
@@ -1337,6 +1505,7 @@ impl DaemonSlipwingRuntime {
             .map(|n| n.major >= SLIPWING_MIN_NODE_MAJOR)
             .unwrap_or(false);
         let node_version = node.as_ref().map(|n| n.version.clone());
+        let node_source = node.as_ref().map(|n| n.source.as_str().to_string());
 
         let (running, status, tool_count, error) = if let Some(ext) = self.extensions_store() {
             match ext
@@ -1376,6 +1545,7 @@ impl DaemonSlipwingRuntime {
             node_available,
             node_supported,
             node_version,
+            node_source,
             running,
             status,
             tool_count,
@@ -1453,18 +1623,13 @@ impl DaemonSlipwingRuntime {
         // Sync ACP extra MCP servers first so new ACP sessions see Slipwing immediately.
         if let Some(acp_bridge) = acp.as_ref() {
             if ai.slipwing_share_with_acp {
-                let mut acp_env = vec![(
-                    "AGENT_DESKTOP_HOME".to_string(),
-                    data_dir.to_string_lossy().to_string(),
-                )];
-                acp_env.extend(extra_browser_env.iter().cloned());
                 acp_bridge
-                    .set_extra_stdio_mcp_servers(vec![AcpExtraStdioMcpServer {
-                        name: SLIPWING_MCP_SERVER_NAME.to_string(),
-                        command: node.command.clone(),
-                        args: vec![workflow_js.to_string_lossy().to_string(), "mcp".to_string()],
-                        env: acp_env,
-                    }])
+                    .set_extra_stdio_mcp_servers(vec![build_slipwing_acp_server(
+                        &node.command,
+                        &workflow_js,
+                        &data_dir,
+                        &extra_browser_env,
+                    )])
                     .await;
             } else {
                 acp_bridge.set_extra_stdio_mcp_servers(Vec::new()).await;
@@ -1502,8 +1667,9 @@ impl DaemonSlipwingRuntime {
                     return Ok(status);
                 }
                 info!(
-                    "Started managed Slipwing MCP server (Node {})",
-                    node.version
+                    "Started managed Slipwing MCP server (Node {}, source={})",
+                    node.version,
+                    node.source.as_str()
                 );
             }
         }
@@ -1606,20 +1772,28 @@ impl DaemonSlipwingRuntime {
     pub async fn connect_browser(
         &self,
         cdp_url: Option<&str>,
+        browser: Option<&str>,
         set_as_default: bool,
         events: &DaemonEventBus,
     ) -> Result<SlipwingStatusPayload, String> {
-        self.connect_with_budget(cdp_url, set_as_default, events, CONNECT_BUDGET)
+        self.connect_with_budget(cdp_url, browser, set_as_default, events, CONNECT_BUDGET)
             .await
     }
 
     async fn connect_with_budget(
         &self,
         cdp_url: Option<&str>,
+        browser: Option<&str>,
         set_as_default: bool,
         events: &DaemonEventBus,
         budget: Duration,
     ) -> Result<SlipwingStatusPayload, String> {
+        let explicit_browser = match browser.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("chrome") => Some(ConnectTarget::Chrome),
+            Some("edge") => Some(ConnectTarget::Edge),
+            Some(other) => return Err(format!("Unsupported Slipwing browser target: {other}")),
+            None => None,
+        };
         let validated_cdp_url = match cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(validate_loopback_cdp_url(raw)?),
             None => None,
@@ -1630,9 +1804,21 @@ impl DaemonSlipwingRuntime {
             let _route = self.route_change.lock().await;
             // An explicit endpoint always wins; otherwise the saved default
             // browser decides whether this connects Chrome or Edge.
-            let (resolved_cdp_url, target) = match validated_cdp_url {
-                Some(url) => (Some(url), ConnectTarget::Chrome),
-                None => {
+            // An explicit browser wins over the saved default; an explicit
+            // endpoint always wins for the address. A bare Chrome connect
+            // passes `--browser chrome` so the CLI never falls back to a
+            // stale saved Wisp route (or FLINT_WISP_BIDI_URL). An explicit
+            // endpoint keeps no `--browser` flag, so a `/session` BiDi
+            // endpoint still selects the Wisp engine.
+            let (resolved_cdp_url, target) = match (explicit_browser, validated_cdp_url) {
+                (Some(ConnectTarget::Edge), None) => {
+                    let url = self.resolve_edge_cdp_url().await?;
+                    (Some(url), ConnectTarget::Edge)
+                }
+                (Some(target), Some(url)) => (Some(url), target),
+                (Some(target), None) => (None, target),
+                (None, Some(url)) => (Some(url), ConnectTarget::Chrome),
+                (None, None) => {
                     if self.effective_default_browser().await == SLIPWING_EDGE_BROWSER {
                         let url = self.resolve_edge_cdp_url().await?;
                         (Some(url), ConnectTarget::Edge)
@@ -1641,18 +1827,11 @@ impl DaemonSlipwingRuntime {
                     }
                 }
             };
-            let mut args = match resolved_cdp_url.as_deref() {
-                Some(url) => vec!["connect".to_string(), "--cdp".to_string(), url.to_string()],
-                None => vec!["connect".to_string()],
-            };
-            if target == ConnectTarget::Edge {
-                args.push("--browser".to_string());
-                args.push(SLIPWING_EDGE_BROWSER.to_string());
-            } else if resolved_cdp_url.is_none() {
-                // 显式声明 chrome 目标，防止 workflow.js 回落到遗留 Wisp BiDi 路由或环境变量
-                args.push("--browser".to_string());
-                args.push("chrome".to_string());
-            }
+            let args = build_connect_cli_args(
+                explicit_browser.map(ConnectTarget::as_str),
+                target.as_str(),
+                resolved_cdp_url.as_deref(),
+            )?;
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let cmd = self.prepare_workflow(&arg_refs).await?;
             let out = run_command_with_timeout(cmd, budget).await?;
@@ -1965,16 +2144,25 @@ mod tests {
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
         let mut code = 0;
         let stdout = match args.as_slice() {
-            ["connect"] | ["connect", "--browser", "chrome"] => {
-                let route_json = json!({"session": SLIPWING_WEB_SESSION, "flags": ["--auto-connect"]});
-                fs::write(route, route_json.to_string()).unwrap();
-                receipt(json!({"connected": true, "session": SLIPWING_WEB_SESSION, "tabs": 2}))
-            }
-            ["connect", "--cdp", _] | ["connect", "--cdp", _, "--browser", _] => {
-                let flags = json!(["--cdp", args[2], "--pin-tab"]);
+            ["connect", ..] => {
+                let mut cdp_url = None;
+                let mut browser = None;
+                let mut i = 1;
+                while i < args.len() {
+                    match args[i] {
+                        "--cdp" => { cdp_url = args.get(i + 1).copied(); i += 2; }
+                        "--browser" => { browser = args.get(i + 1).copied(); i += 2; }
+                        _ => { i += 1; }
+                    }
+                }
+                let flags = match cdp_url {
+                    Some(url) => json!(["--cdp", url, "--pin-tab"]),
+                    None => json!(["--auto-connect"]),
+                };
                 let mut route_json = json!({"session": SLIPWING_WEB_SESSION, "flags": flags});
-                if args.get(3) == Some(&"--browser") {
-                    route_json["browser"] = json!(args[4]);
+                // Mirror web-page routeFor: only Edge records a browser field.
+                if browser == Some("edge") {
+                    route_json["browser"] = json!("edge");
                 }
                 fs::write(route, route_json.to_string()).unwrap();
                 receipt(json!({"connected": true, "session": SLIPWING_WEB_SESSION, "tabs": 2}))
@@ -2052,6 +2240,7 @@ mod tests {
                 command: std::env::current_exe().unwrap(),
                 major: SLIPWING_MIN_NODE_MAJOR,
                 version: "fixture".into(),
+                source: NodeRuntimeSource::Bundled,
             });
             self.workflow_command = fixture_command;
             self
@@ -2084,6 +2273,7 @@ mod tests {
                 command: std::env::current_exe().unwrap(),
                 major: SLIPWING_MIN_NODE_MAJOR,
                 version: "fixture".into(),
+                source: NodeRuntimeSource::Bundled,
             });
             runtime.workflow_command = fixture_command;
             #[cfg(windows)]
@@ -2261,7 +2451,7 @@ mod tests {
         assert!(!initial.browser_connection.route_saved);
 
         let url = "http://127.0.0.1:9222";
-        let connected = r.connect_browser(Some(url), true, &f.events).await.unwrap();
+        let connected = r.connect_browser(Some(url), None, true, &f.events).await.unwrap();
         assert_eq!(connected.browser_connection.status, "connected");
         assert!(connected.browser_connection.connected && connected.browser_connection.route_saved);
         assert_eq!(connected.browser_connection.tabs, Some(2));
@@ -2408,7 +2598,7 @@ mod tests {
         let f = Fixture::new("connect-deadline");
         let r = &f.runtime;
         let route_guard = r.route_change.lock().await;
-        let check = |ms| r.connect_with_budget(None, true, &f.events, Duration::from_millis(ms));
+        let check = |ms| r.connect_with_budget(None, None, true, &f.events, Duration::from_millis(ms));
         let err = timeout(Duration::from_secs(3), check(50))
             .await
             .expect("route lock escaped RPC deadline")
@@ -2447,38 +2637,6 @@ mod tests {
         assert_eq!(
             parse_tab_list_count(r#"{"success":true,"data":{"tabs":[{"id":"1"},{"id":"2"}]}}"#),
             Some(2)
-        );
-        // Side-effect-free `session info` parser must accept only live external-cdp connections
-        assert_eq!(
-            parse_session_info_connected(
-                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":true,"browserConnected":true,"connectionKind":"external-cdp","externalConnection":true,"pageCount":3}}}"#,
-                SLIPWING_WEB_SESSION
-            ),
-            Some(3)
-        );
-        // Empty daemon (alive after failed attach) must NOT report connected
-        assert_eq!(
-            parse_session_info_connected(
-                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":false,"browserConnected":false,"connectionKind":null,"externalConnection":false,"pageCount":0}}}"#,
-                SLIPWING_WEB_SESSION
-            ),
-            None
-        );
-        // Accidental local headless Chrome must NOT masquerade as connected user Chrome
-        assert_eq!(
-            parse_session_info_connected(
-                r#"{"success":true,"data":{"session":"agent-desktop-web","active":true,"runtime":{"browserLaunched":true,"browserConnected":true,"connectionKind":"local","externalConnection":false,"pageCount":1}}}"#,
-                SLIPWING_WEB_SESSION
-            ),
-            None
-        );
-        // Inactive daemon returns None
-        assert_eq!(
-            parse_session_info_connected(
-                r#"{"success":true,"data":{"session":"agent-desktop-web","active":false,"runtime":null}}"#,
-                SLIPWING_WEB_SESSION
-            ),
-            None
         );
     }
 
@@ -2646,7 +2804,7 @@ mod tests {
         f.runtime.edge_cdp_override = Some(Ok(url.to_string()));
         let status = f
             .runtime
-            .connect_browser(None, true, &f.events)
+            .connect_browser(None, None, true, &f.events)
             .await
             .unwrap();
         assert!(status.browser_connection.connected);
@@ -2666,7 +2824,7 @@ mod tests {
         let f = Fixture::new("connect-chrome-default");
         let status = f
             .runtime
-            .connect_browser(None, false, &f.events)
+            .connect_browser(None, None, false, &f.events)
             .await
             .unwrap();
         assert!(status.browser_connection.connected);
@@ -2692,7 +2850,7 @@ mod tests {
         f.runtime.edge_cdp_override = Some(Err(EDGE_REMOTE_DEBUGGING_GUIDE.to_string()));
         let err = f
             .runtime
-            .connect_browser(None, false, &f.events)
+            .connect_browser(None, None, false, &f.events)
             .await
             .unwrap_err();
         assert!(
@@ -2758,7 +2916,7 @@ mod tests {
         for bad in ["--remote-host=evil", "http://10.0.0.1:9222", "http://evil.com:9222"] {
             let err = f
                 .runtime
-                .connect_with_budget(Some(bad), false, &f.events, Duration::from_secs(2))
+                .connect_with_budget(Some(bad), None, false, &f.events, Duration::from_secs(2))
                 .await
                 .expect_err("unsafe CDP URL must be rejected before invoking workflow");
             assert!(
@@ -2766,6 +2924,41 @@ mod tests {
                 "unexpected error for {bad}: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn probe_browser_connection_reports_wisp_route_as_wisp_not_chrome() {
+        let f = Fixture::new("probe-wisp-kind");
+        let route = web_route_file(f.runtime.data_dir());
+        fs::write(
+            &route,
+            r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:9333/session"}"#,
+        )
+        .unwrap();
+        let status = f.runtime.get_status().await;
+        assert_eq!(status.browser_connection.connected_browser.as_deref(), Some("wisp"));
+        assert_eq!(status.browser_connection.bidi_url.as_deref(), Some("ws://127.0.0.1:9333/session"));
+        assert_eq!(status.browser_connection.cdp_url, None);
+        // Unprobed Wisp routes stay `stale` rather than being reported as a
+        // dead Chrome session; the wisp identity is what distinguishes them.
+        assert_eq!(status.browser_connection.status, "stale");
+        assert!(!status.browser_connection.connected);
+        let _ = fs::remove_file(&route);
+    }
+
+    #[tokio::test]
+    async fn connect_with_explicit_chrome_ignores_saved_default_and_stays_legacy() {
+        let f = Fixture::new("connect-explicit-chrome");
+        let status = f
+            .runtime
+            .connect_browser(None, Some("chrome"), false, &f.events)
+            .await
+            .unwrap();
+        assert!(status.browser_connection.connected);
+        assert_eq!(status.browser_connection.connected_browser.as_deref(), Some("chrome"));
+        let route: Value = serde_json::from_str(&fs::read_to_string(f.route()).unwrap()).unwrap();
+        assert!(route.get("browser").is_none(), "chrome keeps the legacy route shape: {route}");
+        assert_eq!(route["flags"], json!(["--auto-connect"]));
     }
 
     #[tokio::test]
@@ -2795,11 +2988,225 @@ mod tests {
     }
 
     #[test]
-    fn chrome_remote_debugging_ready_falls_back_to_loopback_port() {
-        assert!(chrome_remote_debugging_ready(Some("9222\n/devtools/browser/abc\n"), false));
-        assert!(chrome_remote_debugging_ready(None, true));
-        assert!(chrome_remote_debugging_ready(Some("   \n"), true));
-        assert!(!chrome_remote_debugging_ready(None, false));
-        assert!(!chrome_remote_debugging_ready(Some("   "), false));
+    fn resolves_bundled_node_across_env_electron_and_tauri_layouts() {
+        let root = fresh_temp_dir("bundled-node-layouts");
+        let binary_name = if cfg!(target_os = "windows") {
+            "node.exe"
+        } else {
+            "node"
+        };
+
+        let explicit_dir = root.join("explicit");
+        fs::create_dir_all(&explicit_dir).unwrap();
+        let explicit_node = explicit_dir.join(binary_name);
+        fs::write(&explicit_node, b"stub").unwrap();
+
+        let electron_bin = root.join("electron").join("resources").join("bin");
+        let electron_node_dir = root.join("electron").join("resources").join("node");
+        fs::create_dir_all(&electron_bin).unwrap();
+        fs::create_dir_all(&electron_node_dir).unwrap();
+        let fake_daemon = electron_bin.join("flint-daemon");
+        let electron_node = electron_node_dir.join(binary_name);
+        fs::write(&fake_daemon, b"stub").unwrap();
+        fs::write(&electron_node, b"stub").unwrap();
+
+        let resolved_with_override =
+            resolve_bundled_node_candidates_from(Some(&fake_daemon), None, Some(&explicit_node));
+        assert_eq!(resolved_with_override, vec![explicit_node, electron_node.clone()]);
+
+        let resolved_electron =
+            resolve_bundled_node_candidates_from(Some(&fake_daemon), None, None);
+        assert_eq!(resolved_electron, vec![electron_node]);
+
+        let tauri_dir = root.join("tauri");
+        let tauri_node_dir = tauri_dir.join("resources").join("node");
+        fs::create_dir_all(&tauri_node_dir).unwrap();
+        let tauri_exe = tauri_dir.join("flint-desktop");
+        let tauri_node = tauri_node_dir.join(binary_name);
+        fs::write(&tauri_exe, b"stub").unwrap();
+        fs::write(&tauri_node, b"stub").unwrap();
+
+        let resolved_tauri = resolve_bundled_node_candidates_from(Some(&tauri_exe), None, None);
+        assert_eq!(resolved_tauri, vec![tauri_node]);
+
+        // 安装目录父级存在同名 node 时，同级布局不得探测父级目录
+        let outer_node_dir = root.join("node");
+        fs::create_dir_all(&outer_node_dir).unwrap();
+        let outer_node = outer_node_dir.join(binary_name);
+        fs::write(&outer_node, b"outer").unwrap();
+        let isolated_app = root.join("IsolatedFlint");
+        fs::create_dir_all(&isolated_app).unwrap();
+        let isolated_exe = isolated_app.join("flint-desktop");
+        fs::write(&isolated_exe, b"stub").unwrap();
+        assert!(resolve_bundled_node_candidates_from(Some(&isolated_exe), None, None).is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn select_node_runtime_prefers_bundled_and_falls_back_on_missing_or_old() {
+        let bundled = PathBuf::from("/app/resources/node/node");
+        let system = PathBuf::from("/usr/bin/node");
+
+        let hit_bundled = select_node_runtime_from_candidates(
+            vec![
+                (bundled.clone(), NodeRuntimeSource::Bundled),
+                (system.clone(), NodeRuntimeSource::System),
+            ],
+            |p| {
+                if p == bundled.as_path() {
+                    Some("v22.24.0".into())
+                } else {
+                    Some("v24.0.0".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(hit_bundled.command, bundled);
+        assert_eq!(hit_bundled.source, NodeRuntimeSource::Bundled);
+
+        let fallback_old_bundled = select_node_runtime_from_candidates(
+            vec![
+                (bundled.clone(), NodeRuntimeSource::Bundled),
+                (system.clone(), NodeRuntimeSource::System),
+            ],
+            |p| {
+                if p == bundled.as_path() {
+                    Some("v20.11.0".into())
+                } else {
+                    Some("v22.14.0".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(fallback_old_bundled.command, system);
+        assert_eq!(fallback_old_bundled.source, NodeRuntimeSource::System);
+
+        let best_old = select_node_runtime_from_candidates(
+            vec![
+                (bundled.clone(), NodeRuntimeSource::Bundled),
+                (system.clone(), NodeRuntimeSource::System),
+            ],
+            |p| {
+                if p == bundled.as_path() {
+                    Some("v18.19.0".into())
+                } else {
+                    Some("v20.18.0".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(best_old.command, system);
+        assert_eq!(best_old.major, 20);
+        assert_eq!(best_old.source, NodeRuntimeSource::System);
+    }
+
+    #[test]
+    fn share_with_acp_and_status_payload_carry_bundled_node_path_and_source() {
+        let bundled = PathBuf::from(r"C:\Program Files\Flint\resources\node\node.exe");
+        let workflow = PathBuf::from(r"C:\Program Files\Flint\resources\resources\slipwing\bin\workflow.js");
+        let data_dir = PathBuf::from(r"C:\Users\demo\AppData\Roaming\flint\slipwing");
+        let server = build_slipwing_acp_server(
+            &bundled,
+            &workflow,
+            &data_dir,
+            &[("FLINT_WISP_ENGINE".to_string(), "camoufox".to_string())],
+        );
+        assert_eq!(server.name, SLIPWING_MCP_SERVER_NAME);
+        assert_eq!(server.command, bundled);
+        assert_eq!(server.args, vec![workflow.to_string_lossy().to_string(), "mcp".to_string()]);
+        assert!(server.env.contains(&("AGENT_DESKTOP_HOME".to_string(), data_dir.to_string_lossy().to_string())));
+
+        let payload = SlipwingStatusPayload {
+            supported: true,
+            engine: "slipwing".into(),
+            bundled: true,
+            bundle_version: Some("0.4.0".into()),
+            node_available: true,
+            node_supported: true,
+            node_version: Some("v22.24.0".into()),
+            node_source: Some("bundled".into()),
+            running: true,
+            status: "running".into(),
+            tool_count: 10,
+            default_mode: "background".into(),
+            default_browser: "clean".into(),
+            share_with_acp: true,
+            data_dir: data_dir.to_string_lossy().into_owned(),
+            error: None,
+            browser_connection: SlipwingBrowserConnectionStatus::default(),
+            preference_outcome: None,
+        };
+        let wire = serde_json::to_value(&payload).unwrap();
+        assert_eq!(wire["nodeSource"], "bundled");
+
+        // 旧版载荷缺失 nodeSource 时应可平滑反序列化为 None
+        let mut legacy = wire;
+        legacy.as_object_mut().unwrap().remove("nodeSource");
+        let decoded: SlipwingStatusPayload = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.node_source, None);
+    }
+
+    #[test]
+    fn connect_cli_args_reject_explicit_browser_with_wisp_bidi_and_preserve_implicit() {
+        assert!(build_connect_cli_args(
+            Some("chrome"),
+            "chrome",
+            Some("ws://127.0.0.1:9333/session"),
+        )
+        .unwrap_err()
+        .contains("Wisp BiDi"));
+        assert!(build_connect_cli_args(
+            Some("edge"),
+            "edge",
+            Some("ws://127.0.0.1:9333/session"),
+        )
+        .unwrap_err()
+        .contains("Wisp BiDi"));
+        assert_eq!(
+            build_connect_cli_args(Some("chrome"), "chrome", Some("http://127.0.0.1:9222")).unwrap(),
+            vec!["connect", "--cdp", "http://127.0.0.1:9222", "--browser", "chrome"]
+        );
+        assert_eq!(
+            build_connect_cli_args(
+                Some("edge"),
+                "edge",
+                Some("ws://127.0.0.1:9333/devtools/browser/e1"),
+            )
+            .unwrap(),
+            vec!["connect", "--cdp", "ws://127.0.0.1:9333/devtools/browser/e1", "--browser", "edge"]
+        );
+        assert_eq!(
+            build_connect_cli_args(None, "chrome", Some("ws://127.0.0.1:9333/session")).unwrap(),
+            vec!["connect", "--cdp", "ws://127.0.0.1:9333/session"]
+        );
+        assert_eq!(
+            build_connect_cli_args(None, "chrome", None).unwrap(),
+            vec!["connect", "--browser", "chrome"]
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_explicit_chrome_or_edge_with_wisp_bidi_endpoint_before_spawning() {
+        let f = Fixture::new("connect-explicit-wisp-reject");
+        for browser in ["chrome", "edge"] {
+            let err = f
+                .runtime
+                .connect_with_budget(
+                    Some("ws://127.0.0.1:59999/session"),
+                    Some(browser),
+                    true,
+                    &f.events,
+                    Duration::from_secs(2),
+                )
+                .await
+                .expect_err("explicit browser with Wisp /session must be rejected");
+            assert!(
+                err.contains("Wisp BiDi"),
+                "expected Wisp BiDi rejection for {browser}: {err}"
+            );
+        }
+        assert!(!f.route().exists());
+        assert_eq!(read_slipwing_pref(f.runtime.data_dir(), "browser"), None);
     }
 }

@@ -49,11 +49,21 @@
     "confirm": "Install on target host"
   },
   "presets": {
-    "opencode": { "description": "Native ACP support." },
-    "dsh": { "description": "Uses Flint's bundled ACP bridge and the model settings from dsh." },
-    "omp": { "description": "Native ACP support." },
-    "claudeCode": { "description": "Connects through the official ACP adapter." },
-    "codex": { "description": "Connects through the official ACP adapter." }
+    "opencode": {
+      "description": "Native ACP support."
+    },
+    "dsh": {
+      "description": "Uses Flint's bundled ACP bridge and the model settings from dsh."
+    },
+    "omp": {
+      "description": "Native ACP support."
+    },
+    "claudeCode": {
+      "description": "Connects through the official ACP adapter."
+    },
+    "codex": {
+      "description": "Connects through the official ACP adapter."
+    }
   },
   "registry": {
     "title": "Agents",

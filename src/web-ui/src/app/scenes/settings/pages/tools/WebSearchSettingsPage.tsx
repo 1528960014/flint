@@ -13,10 +13,9 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { copyTextToClipboard } from '@/shared/utils/textSelection';
-import { Button, Icon, IconButton, Input, Select, type SelectOption, Tooltip } from '@openbitfun/ui';
+import { Button, Disclosure, Icon, IconButton, Input, Select, type SelectOption, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { settingsCopy } from '../shared/settingsCopy';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 const log = createLogger('WebSearchSettings');
 
@@ -170,9 +169,8 @@ function normalizeConfig(value: unknown): WebSearchConfig {
   };
 }
 
-const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+const WebSearchSettingsPage: React.FC = () => {
   const { t, currentLanguage } = useI18n('settings/web-search');
-  const webSearchAnchor = useSettingsSectionAnchor('web-search');
   const copy = useMemo(() => ({
     requiresKey: settingsCopy(currentLanguage, 'This service requires an API key.', '此服务需要 API Key。', '此服務需要 API Key。'),
     notice: settingsCopy(currentLanguage, 'Only save credentials on a host you trust.', '请只在可信主机上保存凭据。', '請只在信任的主機上儲存憑據。'),
@@ -405,7 +403,7 @@ const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = fa
 
   useSettingsDraft({
     id: 'web-search-settings',
-    pageId: 'tools.mcp',
+    pageId: 'tools.web-search',
     label: t('title'),
     dirty: draftDirty,
     saving: saving || credentialBusy,
@@ -461,61 +459,45 @@ const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = fa
   }, [notifyError, notifySuccess, t]);
 
   if (loading) {
-    const content = <ConfigLoadingState label={t('messages.loading')} rows={5} />;
-    if (embedded) return <div id={webSearchAnchor}>{content}</div>;
     return (
       <ConfigPageLayout>
         <ConfigPageHeader
           title={t('title')}
           subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
         />
-        <ConfigPageContent>{content}</ConfigPageContent>
+        <ConfigPageContent><ConfigLoadingState label={t('messages.loading')} rows={5} /></ConfigPageContent>
       </ConfigPageLayout>
     );
   }
 
   if (loadFailed) {
-    const content = (
-      <ConfigRetryState
-        message={t('messages.loadFailed')}
-        retryLabel={t('actions.retry')}
-        onRetry={() => void loadConfiguration()}
-        loading={loading}
-      />
-    );
-    if (embedded) return <div id={webSearchAnchor}>{content}</div>;
     return (
       <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
         <ConfigPageHeader
           title={t('title')}
           subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
         />
-        <ConfigPageContent>{content}</ConfigPageContent>
+        <ConfigPageContent>
+          <ConfigRetryState
+            message={t('messages.loadFailed')}
+            retryLabel={t('actions.retry')}
+            onRetry={() => void loadConfiguration()}
+            loading={loading}
+          />
+        </ConfigPageContent>
       </ConfigPageLayout>
     );
   }
 
-  const sectionsBody = (
-    <>
+  return (
+    <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
+      <ConfigPageHeader
+        title={t('title')}
+        subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
+      />
+      <ConfigPageContent>
         <ConfigMessage message={operationMessage} />
-        <ConfigActionBar
-          status={draftMessage?.type === 'error'
-            ? 'error'
-            : saving || credentialBusy
-              ? 'saving'
-              : draftDirty
-                ? 'unsaved'
-                : 'saved'}
-          statusMessage={draftMessage?.text}
-          saving={mutationBusy}
-          saveDisabled={!draftDirty}
-          discardDisabled={!draftDirty}
-          saveLabel={credential.trim() ? t('actions.saveCredential') : t('actions.saveConfiguration')}
-          onSave={() => void saveDraft()}
-          onDiscard={discardDraft}
-        />
         <ConfigPageSection
-          id={embedded ? webSearchAnchor : undefined}
           title={t('sections.provider.title')}
         >
           <ConfigPageRow
@@ -664,6 +646,23 @@ const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = fa
           </ConfigPageSection>
         ) : null}
 
+        <ConfigActionBar
+          status={draftMessage?.type === 'error'
+            ? 'error'
+            : saving || credentialBusy
+              ? 'saving'
+              : draftDirty
+                ? 'unsaved'
+                : 'saved'}
+          statusMessage={draftMessage?.text}
+          saving={mutationBusy}
+          saveDisabled={!draftDirty}
+          discardDisabled={!draftDirty}
+          saveLabel={credential.trim() ? t('actions.saveCredential') : t('actions.saveConfiguration')}
+          onSave={() => void saveDraft()}
+          onDiscard={discardDraft}
+        />
+
         {selectedProvider === 'openbitfun_search_http' ? (
           <ConfigPageSection
             title={t('sections.protocol.title')}
@@ -680,59 +679,44 @@ const WebSearchSettingsView: React.FC<{ embedded?: boolean }> = ({ embedded = fa
               </Tooltip>
             )}
           >
-            <div
-              ref={protocolRef}
-              id="web-search-openbitfun-protocol"
-              data-openbitfun-component="config"
-              data-openbitfun-part="collectionDetails"
-            >
-              <section>
-                <h4>{t('protocol.request.title')}</h4>
-                <p>{t('protocol.request.description')}</p>
-                <pre><code>{OPENBITFUN_PROTOCOL_REQUEST_EXAMPLE}</code></pre>
-              </section>
-              <section>
-                <h4>{t('protocol.success.title')}</h4>
-                <p>{t('protocol.success.description')}</p>
-                <pre><code>{OPENBITFUN_PROTOCOL_SUCCESS_EXAMPLE}</code></pre>
-              </section>
-              <section>
-                <h4>{t('protocol.error.title')}</h4>
-                <p>{t('protocol.error.description')}</p>
-                <pre><code>{OPENBITFUN_PROTOCOL_ERROR_EXAMPLE}</code></pre>
-                <p>
-                  {t('protocol.error.codes')}{' '}
-                  {OPENBITFUN_PROTOCOL_ERROR_CODES}
-                </p>
-              </section>
-              <ul>
-                <li>{t('protocol.notes.resultHandling')}</li>
-                <li>{t('protocol.notes.transportLimits')}</li>
-              </ul>
-            </div>
+            <Disclosure summary={t('sections.protocol.title')}>
+              <div
+                ref={protocolRef}
+                id="web-search-openbitfun-protocol"
+                data-openbitfun-component="config"
+                data-openbitfun-part="collectionDetails"
+              >
+                <section>
+                  <h4>{t('protocol.request.title')}</h4>
+                  <p>{t('protocol.request.description')}</p>
+                  <pre><code>{OPENBITFUN_PROTOCOL_REQUEST_EXAMPLE}</code></pre>
+                </section>
+                <section>
+                  <h4>{t('protocol.success.title')}</h4>
+                  <p>{t('protocol.success.description')}</p>
+                  <pre><code>{OPENBITFUN_PROTOCOL_SUCCESS_EXAMPLE}</code></pre>
+                </section>
+                <section>
+                  <h4>{t('protocol.error.title')}</h4>
+                  <p>{t('protocol.error.description')}</p>
+                  <pre><code>{OPENBITFUN_PROTOCOL_ERROR_EXAMPLE}</code></pre>
+                  <p>
+                    {t('protocol.error.codes')}{' '}
+                    {OPENBITFUN_PROTOCOL_ERROR_CODES}
+                  </p>
+                </section>
+                <ul>
+                  <li>{t('protocol.notes.resultHandling')}</li>
+                  <li>{t('protocol.notes.transportLimits')}</li>
+                </ul>
+              </div>
+            </Disclosure>
           </ConfigPageSection>
         ) : null}
 
-    </>
-  );
-
-  if (embedded) {
-    return <div className="openbitfun-web-search-embedded">{sectionsBody}</div>;
-  }
-
-  return (
-    <ConfigPageLayout data-openbitfun-component="config" data-openbitfun-part="root">
-      <ConfigPageHeader
-        title={t('title')}
-        subtitle={tSettings('navigation.pages.webSearch.description', { defaultValue: '' }) || undefined}
-      />
-      <ConfigPageContent>{sectionsBody}</ConfigPageContent>
+      </ConfigPageContent>
     </ConfigPageLayout>
   );
 };
-
-export const WebSearchSettingsSection: React.FC = () => <WebSearchSettingsView embedded />;
-
-const WebSearchSettingsPage: React.FC = () => <WebSearchSettingsView />;
 
 export default WebSearchSettingsPage;

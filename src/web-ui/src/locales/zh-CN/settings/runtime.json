@@ -1,5 +1,6 @@
 {
   "externalControl": {
+    "disclosureSummary": "高级：本地对外控制 HTTP API 与令牌签发",
     "port": "监听端口",
     "title": "外部控制",
     "enable": "启用本机 HTTP 访问",
@@ -303,7 +304,18 @@
         "chrome": "本机 Chrome（复用登录态）",
         "edge": "本机 Edge（复用登录态）",
         "space": "Agent 登录空间（独立持久会话）"
-      }
+      },
+      "statusSummaryBundled": "v{{version}} · {{tools}} 个工具 · 内置 Node {{node}}",
+      "browserBlockerDesktopControlOff": "浏览器连接已禁用：请先在下方「桌面控制」中开启「允许桌面控制」，再选择浏览器并连接。",
+      "browserBlockerMissingBundle": "浏览器连接已禁用：当前安装包缺少内置 Slipwing 组件，请重新安装或重建桌面端后重试。",
+      "browserBlockerNodeMissing": "浏览器连接已禁用：未检测到 Node.js 22+ 运行时。请安装 Node.js 22 或更高版本，然后点击右上角刷新状态。",
+      "browserBlockerNodeTooOld": "浏览器连接已禁用：当前检测到的 Node.js 版本为 {{node}}，需要 Node.js 22 或更高版本。请升级 Node.js 后点击右上角刷新状态。",
+      "browserOnlyEdgeDetectedDesc": "未检测到 Google Chrome，但已检测到本机安装的 Microsoft Edge。请在上方「默认网页浏览器」中选择「本机 Edge」，再开启连接。",
+      "browserConnectedEdgeMismatchDesc": "当前已连接本机 Edge，但上方默认浏览器已切换为 Chrome。如需改连 Chrome，请先关闭当前连接后再重新开启。",
+      "browserConnectedChromeMismatchDesc": "当前已连接本机 Chrome，但上方默认浏览器已切换为 Edge。如需改连 Edge，请先关闭当前连接后再重新开启。",
+      "browserConnectedWispDesc": "已连接 Wisp 指纹浏览器引擎（{{tabs}} 个标签页），不是本机 Chrome。",
+      "browserConnectedWispSimpleDesc": "已连接 Wisp 指纹浏览器引擎，不是本机 Chrome。",
+      "browserWispStaleDesc": "已保存的是 Wisp 指纹浏览器路由（指纹浏览器可能已停止），不是本机 Chrome。点击「重新连接」可改连本机 Chrome。"
     }
   },
   "browserLinks": {
@@ -474,8 +486,5 @@
   },
   "executionAdvanced": {
     "summary": "高级引擎、工具协议与审核容量"
-  },
-  "externalControl": {
-    "disclosureSummary": "高级：本地对外控制 HTTP API 与令牌签发"
   }
 }

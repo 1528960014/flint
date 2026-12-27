@@ -20,6 +20,7 @@ import WorkbenchLayout from '../workbench/WorkbenchLayout';
 import { SceneViewport } from '../scenes';
 import { PluginInstallerPrerequisite } from '../scenes/SceneViewport';
 import TerminalActionBridge from '../scenes/terminal/TerminalActionBridge';
+import { useSettingsOpenEventListener } from '../scenes/settings/v2/settingsOpenListener';
 import { lazyWithRecovery } from '@/shared/utils/lazyWithRecovery';
 import { RetainedMountBoundary } from '@/shared/presence';
 import { useApp } from '../hooks/useApp';
@@ -70,6 +71,7 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
   const sceneSurfaceRef = useNativeSceneBackdrop();
   const { workspace: currentWorkspace } = useCurrentWorkspace();
   const { state, toggleLeftPanel } = useApp();
+  useSettingsOpenEventListener();
   const activeSceneId = useSceneStore(selectActiveSceneId);
   const paneSelections = useSceneStore(state => state.paneSelections);
   const openTabs = useSceneStore(state => state.openTabs);

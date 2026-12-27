@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, Menu, X } from 'lucide-react';
-import { OverlayLayer } from '@openbitfun/ui';
+import { OverlayLayer, type OverlayDismissReason } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { getSettingsDraftSnapshot } from '@/infrastructure/config/settingsDraftRegistry';
+import { compose } from './catalog/pagesComposer';
 import { settingsCopy } from './pages/shared/settingsCopy';
 import SettingsNav from './SettingsNav';
 import SettingsScene from './SettingsScene';
 import { preloadSettingsShell } from './settingsRegistry';
+import { useSettingsStore } from './settingsStore';
+import { isSubPageRoute, popSubPage } from './v2/subPageStack';
 import './SettingsModalOverlay.scss';
 
 export interface SettingsModalOverlayProps {
@@ -27,8 +30,14 @@ function isEscapeConsumedByInnerControl(event: KeyboardEvent): boolean {
 
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (!target) return false;
-  if (target.closest('[data-openbitfun-component="search-field"]')) return true;
-  if (target instanceof HTMLInputElement && target.type === 'search') return true;
+  const searchContainer = target.closest('[data-openbitfun-component="search-field"]');
+  const isSearchField = Boolean(searchContainer) || (target instanceof HTMLInputElement && target.type === 'search');
+  if (isSearchField) {
+    const input = target instanceof HTMLInputElement
+      ? target
+      : searchContainer?.querySelector<HTMLInputElement>('input');
+    return Boolean(input && input.value.length > 0);
+  }
   if (target.getAttribute('role') === 'combobox' && target.getAttribute('aria-expanded') === 'true') {
     return true;
   }
@@ -93,10 +102,25 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
     return () => window.removeEventListener('keydown', guardConsumedEscape, true);
   }, [directory, isOpen, showDetail]);
 
-  const handleDismiss = () => {
+  const handleDismiss = (reason: OverlayDismissReason) => {
     if (getSettingsDraftSnapshot().pendingNavigation !== null) return;
-    if (directory) showDetail();
-    else onClose();
+    if (directory) {
+      showDetail();
+      return;
+    }
+    if (reason === 'escape-key') {
+      const state = useSettingsStore.getState();
+      const route = compose({
+        pageId: state.activePageId,
+        sectionId: state.activeSectionId ?? undefined,
+        viewId: state.activeViewId ?? undefined,
+      }, state.location);
+      if (isSubPageRoute(route)) {
+        popSubPage(route);
+        return;
+      }
+    }
+    onClose();
   };
 
   if (!isOpen) return null;
@@ -143,7 +167,7 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
           data-openbitfun-scene="settings"
           data-openbitfun-part="modalSidebar"
         >
-          <SettingsNav revealSearch={showDirectory} onNavigate={showDetail} />
+          <SettingsNav revealSearch={showDirectory} onNavigate={showDetail} inlineResults={directory} />
         </div>
         <div
           className="openbitfun-settings-modal__body"
@@ -177,7 +201,7 @@ const SettingsModalOverlay: React.FC<SettingsModalOverlayProps> = ({ isOpen, onC
               <X size={14} strokeWidth={1.85} />
             </span>
           </button>
-          <SettingsScene isActive={isOpen} />
+          <SettingsScene isActive={isOpen} showSearchResults={!directory} />
         </div>
       </div>
     </div>

@@ -16,12 +16,22 @@ import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { inspectConfigHealth, type ConfigHealth } from './configHealth';
 import { settingsCopy } from '../shared/settingsCopy';
+import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
 import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
 const log = createLogger('BackupImportSettingsPage');
 
-export const BackupImportSection: React.FC = () => {
+export interface BackupImportSettingsPageProps extends Partial<SettingsPageProps> {
+  embedded?: boolean;
+  /** Hide the built-in config health check row when hosted inside v2 StoragePage (which owns the Wave 3 health card). */
+  hideHealthCheck?: boolean;
+}
+
+function BackupImportSettingsPage({
+  embedded = false,
+  hideHealthCheck = false,
+}: BackupImportSettingsPageProps) {
   const { t, i18n } = useTranslation('settings');
   const [health, setHealth] = useState<ConfigHealth | null>(null);
   const copy = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
@@ -130,9 +140,10 @@ export const BackupImportSection: React.FC = () => {
   }, [notification, t]);
 
   return (
-    <ConfigPageSectionStack>
-      <ConfigPageSection
-        id={backupAnchor}
+    <SettingsPage pageId="data.backup" embedded={embedded}>
+      <ConfigPageSectionStack>
+        <ConfigPageSection
+          id={backupAnchor}
           title={t('backupImport.title', { defaultValue: 'Flint 配置备份与重置' })}
           description={t('backupImport.description', { defaultValue: '导出、导入、校验或恢复全局配置文件' })}
         >
@@ -178,49 +189,53 @@ export const BackupImportSection: React.FC = () => {
               </Button>
             </>
           </ConfigPageRow>
-          <ConfigPageRow
-            label={copy('Check configuration', '校验配置', '檢查設定')}
-            description={copy('Check runtime structure and file health separately.', '分别检查运行配置结构和磁盘文件健康状态。', '分別檢查執行中設定結構與磁碟檔案健康狀態。')}
-            align="center"
-          >
-            <Button
-              size="sm"
-              variant="outline"
-              leadingIcon={<ShieldCheck size={14} />}
-              loading={busy === 'validate'}
-              disabled={busy !== null}
-              onClick={() => void handleValidate()}
-            >
-              {t('backupImport.validateBtn', { defaultValue: '立即校验' })}
-            </Button>
-          </ConfigPageRow>
-          {health && (
-            <div role="status" aria-live="polite">
-              {(['runtime', 'file'] as const).map(key => {
-                const { ok, issues, legacyBool } = health[key];
-                const verdict = ok === null ? copy('Unavailable', '无法检查', '無法檢查')
-                  : key === 'file' && legacyBool
-                    ? (ok
-                      ? copy('Initialized (legacy host does not report disk diagnostics)', '配置已初始化（旧宿主不提供磁盘诊断）', '設定已初始化（舊主機不提供磁碟診斷）')
-                      : copy('Not initialized (legacy host does not report disk diagnostics)', '配置未初始化（旧宿主不提供磁盘诊断）', '設定未初始化（舊主機不提供磁碟診斷）'))
-                    : !ok ? copy('Failed', '未通过', '未通過')
-                      : issues.length ? copy('Warnings', '有警告', '有警告') : copy('Passed', '通过', '通過');
-                return (
-                  <ConfigPageRow key={key} label={key === 'runtime'
-                    ? copy('Runtime structure', '运行配置结构', '執行中設定結構')
-                    : copy('File health', '文件健康', '檔案健康')}
-                    description={issues.length > 0 && issues.map((issue, index) => (
-                      <span key={index}>
-                        {issue.severity === 'warning' ? copy('Warning', '警告', '警告') : copy('Error', '错误', '錯誤')}
-                        {issue.path ? ` · ${issue.path}` : ''}: {issue.message}<br />
-                      </span>
-                    ))}
-                  >
-                    <span>{verdict}</span>
-                  </ConfigPageRow>
-                );
-              })}
-            </div>
+          {!hideHealthCheck && (
+            <>
+              <ConfigPageRow
+                label={copy('Check configuration', '校验配置', '檢查設定')}
+                description={copy('Check runtime structure and file health separately.', '分别检查运行配置结构和磁盘文件健康状态。', '分別檢查執行中設定結構與磁碟檔案健康狀態。')}
+                align="center"
+              >
+                <Button
+                  size="sm"
+                  variant="outline"
+                  leadingIcon={<ShieldCheck size={14} />}
+                  loading={busy === 'validate'}
+                  disabled={busy !== null}
+                  onClick={() => void handleValidate()}
+                >
+                  {t('backupImport.validateBtn', { defaultValue: '立即校验' })}
+                </Button>
+              </ConfigPageRow>
+              {health && (
+                <div role="status" aria-live="polite">
+                  {(['runtime', 'file'] as const).map(key => {
+                    const { ok, issues, legacyBool } = health[key];
+                    const verdict = ok === null ? copy('Unavailable', '无法检查', '無法檢查')
+                      : key === 'file' && legacyBool
+                        ? (ok
+                          ? copy('Initialized (legacy host does not report disk diagnostics)', '配置已初始化（旧宿主不提供磁盘诊断）', '設定已初始化（舊主機不提供磁碟診斷）')
+                          : copy('Not initialized (legacy host does not report disk diagnostics)', '配置未初始化（旧宿主不提供磁盘诊断）', '設定未初始化（舊主機不提供磁碟診斷）'))
+                        : !ok ? copy('Failed', '未通过', '未通過')
+                          : issues.length ? copy('Warnings', '有警告', '有警告') : copy('Passed', '通过', '通過');
+                    return (
+                      <ConfigPageRow key={key} label={key === 'runtime'
+                        ? copy('Runtime structure', '运行配置结构', '執行中設定結構')
+                        : copy('File health', '文件健康', '檔案健康')}
+                        description={issues.length > 0 && issues.map((issue, index) => (
+                          <span key={index}>
+                            {issue.severity === 'warning' ? copy('Warning', '警告', '警告') : copy('Error', '错误', '錯誤')}
+                            {issue.path ? ` · ${issue.path}` : ''}: {issue.message}<br />
+                          </span>
+                        ))}
+                      >
+                        <span>{verdict}</span>
+                      </ConfigPageRow>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
           <ConfigPageRow
             label={t('backupImport.resetLabel', { defaultValue: '重置所有设置为默认' })}
@@ -241,13 +256,8 @@ export const BackupImportSection: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
       </ConfigPageSectionStack>
+    </SettingsPage>
   );
 };
-
-const BackupImportSettingsPage: React.FC = () => (
-  <SettingsPage pageId="data.storage">
-    <BackupImportSection />
-  </SettingsPage>
-);
 
 export default BackupImportSettingsPage;

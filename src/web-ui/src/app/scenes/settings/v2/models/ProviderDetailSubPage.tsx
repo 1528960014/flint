@@ -1,0 +1,273 @@
+import { useState } from 'react';
+import { Button, IconButton, Input, StatusPill, Switch } from '@openbitfun/ui';
+import { Check, Copy, KeyRound, Pencil, Play, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
+import { getEffectiveModelCapabilities } from '@/infrastructure/config/services/modelCategory';
+import { getModelTags } from '@/infrastructure/config/services/modelTags';
+import type { AIModelConfig, DefaultModelsConfig, TaskModelsConfig } from '@/infrastructure/config/types';
+import { useNotification } from '@/shared/notification-system';
+import { ProductBrandIcon } from '@/shared/ui/ProductBrandIcon';
+import { SettingsRow, SettingsRowGroup } from '../primitives';
+import { modelsCopy } from './copy';
+import { aggregateProviderTestState, countModelRefs, type ProviderSummary } from './modelsState';
+import { EditEndpointDialog, UpdateApiKeyDialog } from './ProviderDialogs';
+import type { TestStatus } from './useModelsData';
+
+interface Props {
+  summary: ProviderSummary;
+  defaults: DefaultModelsConfig;
+  taskModels: TaskModelsConfig;
+  testing: Record<string, boolean>;
+  testResults: Record<string, TestStatus | null>;
+  connectionTestSupported: boolean;
+  onTest: (model: AIModelConfig, ok: (ms: number) => string, fail: string) => Promise<TestStatus | null>;
+  onToggleEnabled: (id: string, enabled: boolean) => Promise<void>;
+  onAddModel: (summary: ProviderSummary, modelName: string) => Promise<boolean>;
+  onDeleteModel: (id: string) => Promise<void>;
+  onDeleteProvider: (groupKey: string) => Promise<void>;
+  onUpdateConnection: (groupKey: string, patch: { name?: string; provider?: string; base_url?: string; api_key?: string; clearApiKey?: boolean }) => Promise<void>;
+  onBack: () => void;
+}
+
+export function ProviderDetailSubPage({
+  summary,
+  defaults,
+  taskModels,
+  testing,
+  testResults,
+  connectionTestSupported,
+  onTest,
+  onToggleEnabled,
+  onAddModel,
+  onDeleteModel,
+  onDeleteProvider,
+  onUpdateConnection,
+  onBack,
+}: Props) {
+  const { i18n } = useTranslation('settings/models');
+  const copy = modelsCopy(i18n?.language);
+  const notification = useNotification();
+  const [editingKey, setEditingKey] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState(false);
+  const [newModel, setNewModel] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState<string | null>(null);
+
+  const testState = aggregateProviderTestState(summary, testing, testResults);
+  const capLabels: Record<string, string> = {
+    text_chat: copy.chat,
+    function_calling: copy.tools,
+    image_understanding: copy.vision,
+    speech_recognition: copy.speech,
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(summary.baseUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      notification.error(copy.saveFailed);
+    }
+  };
+
+  const handleTestProvider = async () => {
+    const target = summary.models.find(model => model.enabled) ?? summary.models[0];
+    if (!target) return;
+    const result = await onTest(target, copy.testOk, copy.testFail);
+    if (result?.success) notification.success(result.message);
+    else if (result) notification.error(result.message);
+  };
+
+  const handleAdd = async () => {
+    const trimmed = newModel.trim();
+    if (!trimmed || adding) return;
+    setAdding(true);
+    try {
+      const ok = await onAddModel(summary, trimmed);
+      if (!ok) notification.warning(copy.duplicateModel);
+      else {
+        setNewModel('');
+        notification.success(copy.modelAdded(trimmed));
+      }
+    } catch {
+      notification.error(copy.saveFailed);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleDeleteProvider = async () => {
+    const refs = countModelRefs(summary.models.map(m => m.id ?? ''), defaults, taskModels);
+    const confirmed = await confirmDanger(
+      copy.deleteProviderTitle(summary.name),
+      copy.deleteProviderMsg(summary.totalCount, refs),
+      { confirmText: copy.confirmDelete },
+    );
+    if (!confirmed) return;
+    await onDeleteProvider(summary.key);
+    onBack();
+  };
+
+  const handleClearKey = async () => {
+    const confirmed = await confirmDanger(
+      copy.clearKeyTitle(summary.name),
+      copy.clearKeyMsg(summary.name, summary.totalCount),
+      { confirmText: copy.confirmClearKey },
+    );
+    if (!confirmed) return;
+    await onUpdateConnection(summary.key, { api_key: '', clearApiKey: true });
+  };
+
+  const handleDeleteModel = async (model: AIModelConfig) => {
+    if (!model.id) return;
+    const refs = countModelRefs([model.id], defaults, taskModels);
+    const confirmed = await confirmDanger(
+      copy.deleteModelTitle(model.model_name),
+      copy.deleteModelMsg(refs),
+      { confirmText: copy.confirmDelete },
+    );
+    if (!confirmed) return;
+    await onDeleteModel(model.id);
+    if (summary.totalCount <= 1) onBack();
+  };
+
+  return (
+    <div data-settings-v2-subpage={`provider:${summary.key}`}>
+      <div className="sv-models-hero" data-openbitfun-scene="settings" data-openbitfun-part="group">
+        <div className="sv-models-hero__id">
+          <span className="sv-icon" aria-hidden="true">
+            {summary.providerId ? <ProductBrandIcon productId={summary.providerId} size={18} /> : summary.name.slice(0, 2).toUpperCase()}
+          </span>
+          <div>
+            <div className="sv-models-hero__title">{summary.name}</div>
+            <div className="sv-models-hero__meta">
+              <span className="sv-models-dot" data-state={testState} aria-hidden="true" />
+              <span>{summary.host || summary.baseUrl}</span>
+              <StatusPill tone="neutral">{summary.isSubscription ? copy.subscriptionFormat : summary.format}</StatusPill>
+              <span className="sv-models-badge">{copy.enabledCount(summary.enabledCount, summary.totalCount)}</span>
+            </div>
+          </div>
+        </div>
+        <div className="sv-models-actions">
+          {connectionTestSupported && (
+            <Button size="sm" variant="outline" leadingIcon={<Play size={13} />} loading={testState === 'testing'}
+              onClick={() => void handleTestProvider()}>
+              {testState === 'testing' ? copy.testing : copy.testConnection}
+            </Button>
+          )}
+          {!summary.isSubscription && (
+            <>
+              <Button size="sm" variant="outline" leadingIcon={<KeyRound size={13} />} onClick={() => setEditingKey(true)}>
+                {copy.updateKey}
+              </Button>
+              <Button size="sm" variant="outline" leadingIcon={<Pencil size={13} />} onClick={() => setEditingEndpoint(true)}>
+                {copy.editEndpoint}
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="outline" tone="danger" leadingIcon={<Trash2 size={13} />}
+            onClick={() => void handleDeleteProvider()}>
+            {copy.deleteProvider}
+          </Button>
+        </div>
+      </div>
+
+      <SettingsRowGroup title={copy.connectionGroup} note={summary.isSubscription ? copy.readOnlyKeyHint : copy.storageNote}>
+        <SettingsRow id={`provider.${summary.key}.endpoint`} title={copy.endpoint} width="input">
+          <div className="sv-models-actions">
+            <span className="sv-models-mono sv-models-note">{summary.baseUrl || '—'}</span>
+            {summary.baseUrl && (
+              <IconButton size="xs" variant="quiet" aria-label={copy.copy}
+                icon={copied ? <Check size={13} /> : <Copy size={13} />} onClick={() => void handleCopy()} />
+            )}
+          </div>
+        </SettingsRow>
+        <SettingsRow id={`provider.${summary.key}.key`} title={copy.credentials} width="choice">
+          <div className="sv-models-actions">
+            <StatusPill tone={summary.hasKey || summary.isSubscription ? 'success' : 'neutral'}>
+              {summary.isSubscription ? copy.subscriptionFormat : summary.hasKey ? copy.configured : copy.notConfigured}
+            </StatusPill>
+            {!summary.isSubscription && summary.hasKey && (
+              <Button size="sm" variant="outline" tone="danger" onClick={() => void handleClearKey()}>
+                {copy.clearKey}
+              </Button>
+            )}
+          </div>
+        </SettingsRow>
+      </SettingsRowGroup>
+
+      <SettingsRowGroup title={copy.modelsGroup} count={summary.totalCount}>
+        {!summary.isSubscription && (
+          <div className="sv-models-add-row">
+            <Input size="sm" value={newModel} placeholder={copy.addModelPlaceholder} disabled={adding}
+              onChange={e => setNewModel(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void handleAdd(); }
+              }} />
+            <Button size="sm" variant="primary" disabled={!newModel.trim() || adding} loading={adding}
+              onClick={() => void handleAdd()}>
+              {copy.addModel}
+            </Button>
+          </div>
+        )}
+        {summary.models.map(model => {
+          const id = model.id ?? model.model_name;
+          const isTesting = Boolean(model.id && testing[model.id]);
+          const result = model.id ? testResults[model.id] : null;
+          const caps = getEffectiveModelCapabilities(model).map(cap => capLabels[cap] ?? cap);
+          const tags = getModelTags(model);
+          return (
+            <div key={id} className="sv-models-row" data-openbitfun-scene="settings" data-openbitfun-part="row">
+              <div className="sv-models-row__main">
+                <div className="sv-models-row__title">
+                  <span className="sv-models-dot" data-state={isTesting ? 'testing' : result ? (result.success ? 'ok' : 'error') : 'idle'} />
+                  <span className="sv-models-mono">{model.model_name}</span>
+                </div>
+                <div className="sv-models-row__tags">
+                  {caps.map(label => <StatusPill key={label} tone="neutral">{label}</StatusPill>)}
+                  {tags.map(tag => <StatusPill key={tag} tone="neutral">{tag}</StatusPill>)}
+                  {result && <span>{result.message}</span>}
+                </div>
+              </div>
+              <div className="sv-models-row__controls">
+                {connectionTestSupported && (
+                  <IconButton size="xs" variant="quiet" aria-label={copy.testConnection} loading={isTesting}
+                    icon={<Play size={13} />}
+                    onClick={() => void onTest(model, copy.testOk, copy.testFail)} />
+                )}
+                <IconButton size="xs" variant="quiet" tone="danger" aria-label={copy.deleteModel}
+                  icon={<Trash2 size={13} />} onClick={() => void handleDeleteModel(model)} />
+                <Switch aria-label={model.model_name} checked={model.enabled} disabled={pendingToggle === id}
+                  onChange={e => {
+                    if (!model.id) return;
+                    const checked = e.target.checked;
+                    setPendingToggle(id);
+                    void onToggleEnabled(model.id, checked).catch(() => notification.error(copy.saveFailed))
+                      .finally(() => setPendingToggle(null));
+                  }} />
+              </div>
+            </div>
+          );
+        })}
+      </SettingsRowGroup>
+
+      {editingKey && (
+        <UpdateApiKeyDialog
+          summary={summary}
+          onSave={apiKey => onUpdateConnection(summary.key, { api_key: apiKey })}
+          onClose={() => setEditingKey(false)}
+        />
+      )}
+      {editingEndpoint && (
+        <EditEndpointDialog
+          summary={summary}
+          onSave={patch => onUpdateConnection(summary.key, patch)}
+          onClose={() => setEditingEndpoint(false)}
+        />
+      )}
+    </div>
+  );
+}

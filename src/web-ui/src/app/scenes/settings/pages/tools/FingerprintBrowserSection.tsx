@@ -76,24 +76,11 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
   const localPathRef = useRef('');
   localPathRef.current = localPath;
 
-  const mountedRef = useRef(false);
-  const requestSeqRef = useRef(0);
-  const nextRequestSeq = useCallback(() => ++requestSeqRef.current, []);
-  const localInstallRef = useRef<{ terminalSeen: boolean } | null>(null);
-  const lateCompletionRef = useRef<{ version?: string | null; expires: number } | null>(null);
-  const isCurrent = useCallback(
-    (seq: number) => mountedRef.current && requestSeqRef.current === seq,
-    [],
-  );
-
-  const refresh = useCallback(async ({ preserveError = false } = {}) => {
-    if (!mountedRef.current || localInstallRef.current) return;
-    const seq = nextRequestSeq();
+  const refresh = useCallback(async () => {
     setLoading(true);
-    if (!preserveError) setError(null);
+    setError(null);
     try {
       const next = await fingerprintBrowserAPI.getStatus();
-      if (!isCurrent(seq)) return;
       setStatus(next);
       setMirrorPrefix(next.downloadMirrorPrefix ?? '');
       setIdleTimeout(next.idleTimeoutSecs != null ? String(next.idleTimeoutSecs) : '');
@@ -101,58 +88,27 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
         setLocalPath(next.customExecutablePath);
       }
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('fingerprint_browser_get_status failed', err);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (isCurrent(seq)) setLoading(false);
+      setLoading(false);
     }
-  }, [isCurrent, nextRequestSeq]);
+  }, []);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      nextRequestSeq();
-    };
-  }, [nextRequestSeq]);
-
-  const onStatusChangedRef = useRef(onStatusChanged);
-  onStatusChangedRef.current = onStatusChanged;
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let active = true;
     const hasDesktopHost = typeof window !== 'undefined' && ('__TAURI__' in window || '__FLINT_DESKTOP_HOST__' in window);
-    if (!hasDesktopHost) {
-      void refresh();
-      return;
-    }
-    // A terminal event during registration can itself start the first snapshot.
-    const initialSeq = requestSeqRef.current;
+    if (!hasDesktopHost) return undefined;
 
     void import('@/infrastructure/desktop-host')
       .then(({ listenDesktopEvent }) =>
         listenDesktopEvent<FingerprintBrowserDownloadProgress>(FINGERPRINT_BROWSER_PROGRESS_EVENT, payload => {
-          if (!active || !mountedRef.current) return;
-          if (payload.phase === 'completed' || payload.phase === 'error') {
-            // For this page's install the RPC owns both status and notification.
-            if (localInstallRef.current) {
-              localInstallRef.current.terminalSeen = true;
-              return;
-            }
-            const late = lateCompletionRef.current;
-            lateCompletionRef.current = null;
-            if (payload.phase === 'completed' && late && Date.now() < late.expires &&
-                (!payload.version || !late.version || payload.version === late.version)) return;
-            setProgress(null);
-            if (payload.phase === 'error' && payload.message) setError(payload.message);
-            void refresh({ preserveError: true });
-            if (payload.phase === 'completed') onStatusChangedRef.current?.();
-            return;
-          }
-          // Progress begins a new attempt, even for a reinstall of the same version.
-          lateCompletionRef.current = null;
+          if (!active) return;
           setProgress(payload);
         }),
       )
@@ -163,146 +119,114 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
           fn();
         }
       })
-      .catch(err => log.warn('Failed to attach fingerprint browser progress listener', err))
-      .finally(() => {
-        // Subscribe first; still load status if the desktop bridge fails.
-        if (active && requestSeqRef.current === initialSeq) void refresh();
-      });
+      .catch(err => log.warn('Failed to attach fingerprint browser progress listener', err));
 
     return () => {
       active = false;
       unlisten?.();
     };
-  }, [refresh]);
-
-  // A mutation supersedes any in-flight snapshot, including its loading flag.
-  const beginMutation = () => {
-    setLoading(false);
-    setBusy(true);
-    return nextRequestSeq();
-  };
+  }, []);
 
   const handleInstall = async () => {
-    if (localInstallRef.current) return;
-    lateCompletionRef.current = null;
-    const attempt = { terminalSeen: false };
-    localInstallRef.current = attempt;
-    const seq = beginMutation();
+    setBusy(true);
     setError(null);
     try {
       const next = await fingerprintBrowserAPI.install(mirrorPrefix.trim() || undefined);
-      if (!isCurrent(seq)) return;
-      if (!attempt.terminalSeen) {
-        // The RPC and the event bus are independent. Consume at most one late echo.
-        lateCompletionRef.current = { version: next.kernelVersion, expires: Date.now() + 2000 };
-      }
       setStatus(next);
+      setProgress(null);
       notificationService.success(t('fingerprintBrowser.installSuccess'), { duration: 2500 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('fingerprint_browser_install failed', err);
       setError(msg);
       notificationService.error(t('fingerprintBrowser.installFailed'));
     } finally {
-      localInstallRef.current = null;
-      if (isCurrent(seq)) setProgress(null);
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleImportLocal = async () => {
     if (!localPath.trim()) return;
-    const seq = beginMutation();
+    setBusy(true);
     setError(null);
     try {
       const next = await fingerprintBrowserAPI.importLocal(localPath.trim());
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('fingerprintBrowser.importSuccess'), { duration: 2500 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('fingerprint_browser_import_local failed', err);
       setError(msg);
       notificationService.error(msg);
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleUninstall = async () => {
-    const seq = beginMutation();
+    setBusy(true);
     setError(null);
     try {
       const next = await fingerprintBrowserAPI.uninstall(true);
-      if (!isCurrent(seq)) return;
       setStatus(next);
       setLocalPath('');
       notificationService.success(t('fingerprintBrowser.uninstallSuccess'), { duration: 2000 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('fingerprint_browser_uninstall failed', err);
       setError(msg);
       notificationService.error(msg);
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleToggleEnabled = async (checked: boolean) => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const next = await fingerprintBrowserAPI.updateSettings({ enabled: checked });
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('toggle fingerprint browser enabled failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleToggleSlipwing = async (checked: boolean) => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const next = await fingerprintBrowserAPI.updateSettings({ useWithSlipwing: checked });
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('toggle fingerprint browser slipwing failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleSaveMirror = async () => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const next = await fingerprintBrowserAPI.updateSettings({
         downloadMirrorPrefix: mirrorPrefix.trim() || null,
       });
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('save mirror failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
@@ -310,68 +234,62 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
     const engine = String(value) as BrowserEngineKind;
     const configured = status?.configuredEngine ?? status?.engine;
     if (!engine || engine === configured) return;
-    const seq = beginMutation();
+    setBusy(true);
     setError(null);
     try {
       const next = await fingerprintBrowserAPI.updateSettings({ engine });
-      if (!isCurrent(seq)) return;
       setStatus(next);
       setLocalPath(next.customExecutablePath ?? '');
       notificationService.success(t('fingerprintBrowser.engineSwitched'), { duration: 2000 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('switch fingerprint browser engine failed', err);
       setError(msg);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleSaveIdleTimeout = async () => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const parsed = Number.parseInt(idleTimeout.trim(), 10);
       const secs = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
       const next = await fingerprintBrowserAPI.updateSettings({ idleTimeoutSecs: secs });
-      if (!isCurrent(seq)) return;
       setStatus(next);
       setIdleTimeout(String(next.idleTimeoutSecs ?? secs));
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('save idle timeout failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleDefaultProfileChange = async (value: string | number) => {
     const profileId = String(value);
     if (!profileId || status?.defaultProfileId === profileId) return;
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const next = await fingerprintBrowserAPI.setDefaultProfile(profileId);
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('messages.saveSuccess'), { duration: 1800 });
-      onStatusChangedRef.current?.();
+      onStatusChanged?.();
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('set default profile failed', err);
       notificationService.error(t('messages.saveFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleCreateProfile = async () => {
     const trimmedName = newName.trim();
     if (!trimmedName) return;
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const parsedSeed = newSeed.trim() ? Number.parseInt(newSeed.trim(), 10) : undefined;
       await fingerprintBrowserAPI.upsertProfile({
@@ -382,35 +300,30 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
         timezone: newTimezone.trim() || undefined,
         proxyServer: newProxy.trim() || undefined,
       });
-      if (!isCurrent(seq)) return;
       setNewName('');
       setNewSeed('');
       setNewTimezone('');
       setNewProxy('');
-      await refresh({ preserveError: true });
-      if (!mountedRef.current) return;
+      await refresh();
       notificationService.success(t('fingerprintBrowser.profileSaved'), { duration: 2000 });
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('upsert profile failed', err);
       notificationService.error(msg);
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleLaunchProfile = async (profileId: string, mode: LaunchMode) => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const instance = await fingerprintBrowserAPI.launchProfile({
         profileId,
         mode,
         headed: mode === 'login',
       });
-      if (!isCurrent(seq)) return;
-      await refresh({ preserveError: true });
-      if (!mountedRef.current) return;
+      await refresh();
       if (instance.cdpUrl) {
         notificationService.success(
           t('fingerprintBrowser.cdpLaunched', { url: instance.cdpUrl }),
@@ -420,46 +333,40 @@ export default function FingerprintBrowserSection({ onStatusChanged }: Fingerpri
         notificationService.success(t('fingerprintBrowser.loginWindowLaunched'), { duration: 2500 });
       }
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('launch profile failed', err);
       notificationService.error(msg);
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleStopProfile = async (profileId: string) => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       await fingerprintBrowserAPI.stopProfile(profileId);
-      if (!isCurrent(seq)) return;
-      await refresh({ preserveError: true });
-      if (!mountedRef.current) return;
+      await refresh();
       notificationService.success(t('fingerprintBrowser.profileStopped'), { duration: 1800 });
     } catch (err) {
-      if (!isCurrent(seq)) return;
       log.error('stop profile failed', err);
       notificationService.error(t('messages.updateFailed'));
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 
   const handleDeleteProfile = async (profileId: string) => {
-    const seq = beginMutation();
+    setBusy(true);
     try {
       const next = await fingerprintBrowserAPI.deleteProfile(profileId, true);
-      if (!isCurrent(seq)) return;
       setStatus(next);
       notificationService.success(t('fingerprintBrowser.profileDeleted'), { duration: 1800 });
     } catch (err) {
-      if (!isCurrent(seq)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('delete profile failed', err);
       notificationService.error(msg);
     } finally {
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
     }
   };
 

@@ -1,0 +1,45 @@
+import { settingsCopy } from '../../pages/shared/settingsCopy';
+
+/** Temporary tri-locale copy for Settings v2 Tools & Extensions (MCP / ACP / Hub). */
+export function toolsCopy(language: string | undefined) {
+  const s = (en: string, cn: string, tw: string) => settingsCopy(language, en, cn, tw);
+  return {
+    hubHint: s('Web search, automation workflows and plugins & extensions', '网页搜索、自动化与插件市场扩展', '網頁搜尋、自動化與外掛市集擴充功能'),
+    mcpSummary: (running: number, total: number) => s(`${running}/${total} running`, `运行中 ${running}/${total}`, `執行中 ${running}/${total}`),
+    acpSummary: s('Local CLI, Antigravity account pool, SSH and JSON', '本机 CLI 客户端、Antigravity 账号池、SSH 与 JSON', '本機 CLI 用戶端、Antigravity 帳號池、SSH 與 JSON'),
+    searchServers: s('Search MCP servers…', '搜索 MCP 服务…', '搜尋 MCP 服務…'),
+    all: s('All', '全部', '全部'),
+    running: s('Running', '运行中', '執行中'),
+    attention: s('Needs attention', '需关注', '需關注'),
+    stopped: s('Stopped', '已停用', '已停用'),
+    advancedJson: s('Advanced JSON', '高级 JSON', '進階 JSON'),
+    addServer: s('Add server', '添加服务', '新增服務'),
+    refresh: s('Refresh', '刷新', '重新整理'),
+    start: s('Start', '启动', '啟動'),
+    stop: s('Stop', '停止', '停止'),
+    restart: s('Restart', '重启', '重新啟動'),
+    edit: s('Edit', '编辑', '編輯'),
+    delete: s('Delete', '删除', '刪除'),
+    oauthSignIn: s('Authorize OAuth', 'OAuth 授权', 'OAuth 授權'),
+    emptyServers: s('No MCP servers match the current filter.', '当前筛选下无匹配 MCP 服务。', '目前篩選下無符合的 MCP 服務。'),
+    loadFailed: s('Could not load MCP servers', '无法读取 MCP 服务列表', '無法讀取 MCP 服務清單'),
+    retry: s('Retry', '重试', '重試'),
+    loading: s('Loading MCP servers…', '正在读取 MCP 服务…', '正在讀取 MCP 服務…'),
+    connection: s('Connection', '连接信息', '連線資訊'),
+    capabilities: s('Resources & prompts', '资源与提示词', '資源與提示詞'),
+    transport: s('Transport', '传输方式', '傳輸方式'),
+    target: s('Command / URL', '命令 / 地址', '指令 / 位址'),
+    auth: s('Auth', '认证状态', '驗證狀態'),
+    resourcesCount: (n: number) => s(`${n} resource(s)`, `${n} 项资源`, `${n} 項資源`),
+    promptsCount: (n: number) => s(`${n} prompt(s)`, `${n} 项提示词`, `${n} 項提示詞`),
+    deleteTitle: (name: string) => s(`Delete "${name}"?`, `删除「${name}」？`, `刪除「${name}」？`),
+    deleteMsg: s('Removes this MCP server from configuration.', '将从配置中移除此 MCP 服务。', '將從設定中移除此 MCP 服務。'),
+    actionFailed: s('Operation failed', '操作失败', '操作失敗'),
+    actionDone: s('Done', '已完成', '已完成'),
+    oauthOpened: s('OAuth flow started in browser.', '已在浏览器发起 OAuth 授权。', '已在瀏覽器啟動 OAuth 授權。'),
+    desktopOnly: s('MCP runtime management requires a desktop or connected peer host.', 'MCP 运行态管理需要桌面端或已连接伴侣主机。', 'MCP 執行管理需要桌面端或已連線夥伴主機。'),
+    save: s('Save', '保存', '儲存'),
+    cancel: s('Cancel', '取消', '取消'),
+    serversCount: (total: number) => s(`${total} server(s)`, `${total} 个服务`, `${total} 個服務`),
+  };
+}

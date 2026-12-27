@@ -17,6 +17,7 @@ import {
   DaemonRpcError,
   FlintDaemonClient,
   MAX_DAEMON_LINE_BYTES,
+  resolveBundledNodeBin,
 } from './daemonClient.ts';
 
 const MOCK_DAEMON_SCRIPT = `
@@ -43,10 +44,6 @@ rl.on('line', (line) => {
   } else if (req.method === 'slipwing_browser_connect' && !req.params?.waitForApproval) {
     setTimeout(() => process.stdout.write(JSON.stringify({
       jsonrpc: '2.0', id: req.id, result: 'approved',
-    }) + '\\n'), 80);
-  } else if (req.method === 'fingerprint_browser_install' && !req.params?.waitForever) {
-    setTimeout(() => process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0', id: req.id, result: { installed: true, engine: 'camoufox' },
     }) + '\\n'), 80);
   } else if (req.method === 'fail') {
     process.stdout.write(JSON.stringify({
@@ -256,34 +253,6 @@ test('the Chrome RPC timer gives the 125s daemon deadline time to return, but is
     await Promise.resolve();
     assert.equal(pending, true);
     t.mock.timers.tick(5_000);
-    await rejected;
-  } finally {
-    t.mock.timers.reset();
-    await client.stopAndWait();
-  }
-});
-
-test('fingerprint_browser_install outlives the ordinary IPC timeout and enforces a 30m bound', async t => {
-  const client = new FlintDaemonClient({
-    binaryPath: process.execPath,
-    args: ['-e', MOCK_DAEMON_SCRIPT],
-    requestTimeoutMs: 20,
-    onHostEvent: () => {},
-  });
-  client.start();
-  try {
-    assert.deepEqual(await client.invoke('fingerprint_browser_install'), { installed: true, engine: 'camoufox' });
-    await assert.rejects(client.invoke('hang'), /timed out after 20ms/);
-
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    let pending = true;
-    const install = client.invoke('fingerprint_browser_install', { waitForever: true })
-      .finally(() => { pending = false; });
-    const rejected = assert.rejects(install, /timed out after 1800000ms/);
-    t.mock.timers.tick(120_000);
-    await Promise.resolve();
-    assert.equal(pending, true);
-    t.mock.timers.tick(30 * 60_000 - 120_000);
     await rejected;
   } finally {
     t.mock.timers.reset();
@@ -1016,4 +985,87 @@ test('augmentMacosGuiPath and buildDaemonSpawnEnv enrich minimal launchd PATH on
     baseEnv: { PATH: 'C:\\Windows\\System32' },
   });
   assert.equal(winEnv.PATH, 'C:\\Windows\\System32');
+});
+
+test('resolveBundledNodeBin and buildDaemonSpawnEnv locate bundled Node across packaged layouts and preserve overrides', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-bundled-node-'));
+  try {
+    const winResources = path.join(root, 'win-app', 'resources');
+    const winNodeDir = path.join(winResources, 'node');
+    fs.mkdirSync(winNodeDir, { recursive: true });
+    const winNode = path.join(winNodeDir, 'node.exe');
+    fs.writeFileSync(winNode, 'stub');
+    const winDaemon = path.join(winResources, 'bin', 'flint-daemon.exe');
+
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'win32', resourcesPath: winResources, binaryPath: winDaemon }),
+      winNode,
+    );
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'win32', binaryPath: winDaemon }),
+      winNode,
+    );
+    const spawnedWin = buildDaemonSpawnEnv({
+      platform: 'win32',
+      resourcesPath: winResources,
+      binaryPath: winDaemon,
+      baseEnv: {},
+    });
+    assert.equal(spawnedWin.FLINT_NODE_BIN, winNode);
+
+    const overridden = buildDaemonSpawnEnv({
+      platform: 'win32',
+      resourcesPath: winResources,
+      binaryPath: winDaemon,
+      baseEnv: { FLINT_NODE_BIN: 'D:\\custom\\node.exe' },
+    });
+    assert.equal(overridden.FLINT_NODE_BIN, 'D:\\custom\\node.exe');
+
+    const macResources = path.join(root, 'Flint.app', 'Contents', 'Resources');
+    const macNodeDir = path.join(macResources, 'node');
+    fs.mkdirSync(macNodeDir, { recursive: true });
+    const macNode = path.join(macNodeDir, 'node');
+    fs.writeFileSync(macNode, 'stub');
+    const macDaemon = path.join(macResources, 'bin', 'flint-daemon');
+
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'darwin', resourcesPath: macResources, binaryPath: macDaemon }),
+      macNode,
+    );
+    const spawnedMac = buildDaemonSpawnEnv({
+      platform: 'darwin',
+      resourcesPath: macResources,
+      binaryPath: macDaemon,
+      baseEnv: {},
+    });
+    assert.equal(spawnedMac.FLINT_NODE_BIN, macNode);
+
+    // Non-standard / external sibling daemon must NOT probe parent `../node`
+    const externalParentNodeDir = path.join(root, 'node');
+    fs.mkdirSync(externalParentNodeDir, { recursive: true });
+    fs.writeFileSync(path.join(externalParentNodeDir, 'node.exe'), 'untrusted');
+    fs.writeFileSync(path.join(externalParentNodeDir, 'node'), 'untrusted');
+    const externalDaemonDir = path.join(root, 'external-daemon');
+    fs.mkdirSync(externalDaemonDir, { recursive: true });
+    const externalDaemon = path.join(externalDaemonDir, 'flint-daemon.exe');
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'win32', resourcesPath: '', binaryPath: externalDaemon }),
+      undefined,
+    );
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'darwin', resourcesPath: '', binaryPath: externalDaemon }),
+      undefined,
+    );
+    // Own-directory resources/node still resolves for non-standard layouts
+    const externalOwnNodeDir = path.join(externalDaemonDir, 'resources', 'node');
+    fs.mkdirSync(externalOwnNodeDir, { recursive: true });
+    const externalOwnNode = path.join(externalOwnNodeDir, 'node.exe');
+    fs.writeFileSync(externalOwnNode, 'own');
+    assert.equal(
+      resolveBundledNodeBin({ platform: 'win32', resourcesPath: '', binaryPath: externalDaemon }),
+      externalOwnNode,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

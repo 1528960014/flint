@@ -24,11 +24,10 @@ import {
   Switch,
   type ComboboxOption,
 } from '@openbitfun/ui';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
-import { RemoteDevicesSection } from '../application/RemoteDevicesSettingsPage';
 import BrowserLinkSettingsSection from './BrowserLinkSettingsSection';
 import ExternalControlSection from './ExternalControlSection';
 import FingerprintBrowserSection from './FingerprintBrowserSection';
@@ -40,40 +39,21 @@ function isPeerUnsupportedControlError(error: unknown): boolean {
   return /is local-only and cannot run on peer|is not supported on CLI peer host/i.test(message);
 }
 
-/** 解包 Slipwing 返回的 JSON 错误文本，并对已失效的 Wisp 路由给出可读提示。 */
-export function formatBrowserConnectError(
-  error: unknown,
-  fallback: string,
-  wispRefusedHint?: string,
-): string {
-  const raw = (error instanceof Error ? error.message : String(error ?? '')).trim();
-  if (!raw) return fallback;
-
-  let extracted = raw;
-  const jsonStart = raw.indexOf('{');
-  if (jsonStart !== -1) {
-    try {
-      const parsed: unknown = JSON.parse(raw.slice(jsonStart));
-      if (parsed && typeof parsed === 'object') {
-        const record = parsed as Record<string, unknown>;
-        const candidate = typeof record.error === 'string'
-          ? record.error.trim()
-          : typeof record.message === 'string'
-            ? record.message.trim()
-            : '';
-        if (candidate) {
-          extracted = candidate;
-        }
-      }
-    } catch {
-      // 非 JSON 报错保持原文展示
-    }
+function formatSlipwingError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown; cause?: unknown };
+    const message = typeof parsed.message === 'string' ? parsed.message.trim() : '';
+    const cause = typeof parsed.cause === 'string' ? parsed.cause.trim() : '';
+    if (message && cause) return `${message}: ${cause}`;
+    if (message) return message;
+    if (cause) return cause;
+  } catch {
+    // Plain-text error from host/IPC.
   }
-
-  if (wispRefusedHint && /wisp engine refused the connection/i.test(extracted)) {
-    return `${wispRefusedHint} (${extracted})`;
-  }
-  return extracted;
+  return trimmed;
 }
 
 type SlipwingBrowserConnectionStatus = {
@@ -85,6 +65,7 @@ type SlipwingBrowserConnectionStatus = {
   disconnectNote?: string;
   session: string | null;
   cdpUrl: string | null;
+  bidiUrl?: string | null;
   tabs: number | null;
   chromeInstalled: boolean;
   chromeRunning: boolean;
@@ -104,6 +85,7 @@ type SlipwingStatusPayload = {
   nodeAvailable: boolean;
   nodeSupported: boolean;
   nodeVersion: string | null;
+  nodeSource?: 'bundled' | 'system' | null;
   running: boolean;
   status: string;
   toolCount: number;
@@ -129,7 +111,7 @@ type ComputerUseStatusPayload = {
   slipwing?: SlipwingStatusPayload | null;
 };
 
-const DeviceControlSettingsPage: React.FC = () => {
+function DeviceControlSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
   const { t } = useTranslation('settings/runtime');
   const isDesktop = isDesktopRuntime();
 
@@ -242,7 +224,7 @@ const DeviceControlSettingsPage: React.FC = () => {
       log.error('slipwing_set_default_mode failed', error);
       // Applying the runtime preference can fail after the config was saved.
       // Preserve the host's diagnostic and leave the control available to retry.
-      notificationService.error(error instanceof Error ? error.message : String(error || t('messages.saveFailed')));
+      notificationService.error(formatSlipwingError(error, t('messages.saveFailed')));
     } finally {
       setSlipwingBusy(false);
     }
@@ -282,21 +264,16 @@ const DeviceControlSettingsPage: React.FC = () => {
     try {
       const nextSlipwing = await api.invoke<SlipwingStatusPayload>(
         'slipwing_browser_connect',
-        { request: { setAsDefault: false } },
+        { request: { browser: edgeTarget ? 'edge' : 'chrome', setAsDefault: false } },
         { timeout: BROWSER_CONNECT_TIMEOUT_MS, retries: 0 },
       );
       setSlipwingStatus(nextSlipwing);
       notificationService.success(t(edgeTarget ? 'computerUse.slipwing.browserConnectSuccessEdge' : 'computerUse.slipwing.browserConnectSuccess'), { duration: 2500 });
     } catch (error) {
-      const fallback = t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed');
-      const message = formatBrowserConnectError(
-        error,
-        fallback,
-        t('computerUse.slipwing.browserConnectWispRefused'),
-      );
-      log.warn('slipwing_browser_connect failed', { message, error });
-      setBrowserConnectError(message);
-      notificationService.error(message);
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      log.error('slipwing_browser_connect failed', error);
+      setBrowserConnectError(message || t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
+      notificationService.error(t(edgeTarget ? 'computerUse.slipwing.browserConnectFailedEdge' : 'computerUse.slipwing.browserConnectFailed'));
       await refreshComputerUseStatus();
     } finally {
       setBrowserConnectPending(false);
@@ -364,8 +341,11 @@ const DeviceControlSettingsPage: React.FC = () => {
         notificationService.success(t('messages.saveSuccess'), { duration: 2000 });
       }
     } catch (error) {
+      const message = formatSlipwingError(error, t('messages.saveFailed'));
       log.error('slipwing_set_default_browser failed', error);
-      notificationService.error(t('messages.saveFailed'));
+      setBrowserConnectError(message);
+      notificationService.error(message);
+      await refreshComputerUseStatus();
     } finally {
       setBrowserConnectBusy(false);
     }
@@ -411,45 +391,68 @@ const DeviceControlSettingsPage: React.FC = () => {
         ? t('computerUse.slipwing.browserStatusStale')
         : t('computerUse.slipwing.browserStatusDisconnected');
 
+  const browserBlockerMessage: { type: 'warning'; text: string } | null = !computerUseEnabled
+    ? { type: 'warning', text: t('computerUse.slipwing.browserBlockerDesktopControlOff') }
+    : !slipwingStatus?.bundled
+      ? { type: 'warning', text: t('computerUse.slipwing.browserBlockerMissingBundle') }
+      : !slipwingStatus?.nodeSupported
+        ? {
+            type: 'warning',
+            text: slipwingStatus?.nodeVersion
+              ? t('computerUse.slipwing.browserBlockerNodeTooOld', { node: slipwingStatus.nodeVersion })
+              : t('computerUse.slipwing.browserBlockerNodeMissing'),
+          }
+        : null;
+
   const browserStatusDesc = !computerUseEnabled
     ? t('computerUse.slipwing.browserRequiresDesktopControl')
     : browserConnectPending
       ? t(edgeTarget ? 'computerUse.slipwing.browserConnectWaitingEdge' : 'computerUse.slipwing.browserConnectWaiting')
       : browserConnected
-        ? browserConnection?.connectedBrowser === 'edge'
+        ? browserConnection?.connectedBrowser === 'wisp'
           ? browserConnection?.tabs != null
-            ? t('computerUse.slipwing.browserConnectedEdgeDesc', { tabs: browserConnection.tabs })
-            : t('computerUse.slipwing.browserConnectedEdgeSimpleDesc')
-          : browserConnection?.cdpUrl
-            ? t('computerUse.slipwing.browserConnectedCdpDesc', { url: browserConnection.cdpUrl })
-            : browserConnection?.tabs != null
-              ? t('computerUse.slipwing.browserConnectedDesc', { tabs: browserConnection.tabs })
-              : t('computerUse.slipwing.browserConnectedSimpleDesc')
+            ? t('computerUse.slipwing.browserConnectedWispDesc', { tabs: browserConnection.tabs })
+            : t('computerUse.slipwing.browserConnectedWispSimpleDesc')
+          : browserConnection?.connectedBrowser === 'edge'
+            ? slipwingStatus?.defaultBrowser === 'chrome'
+              ? t('computerUse.slipwing.browserConnectedEdgeMismatchDesc')
+              : browserConnection?.tabs != null
+                ? t('computerUse.slipwing.browserConnectedEdgeDesc', { tabs: browserConnection.tabs })
+                : t('computerUse.slipwing.browserConnectedEdgeSimpleDesc')
+            : browserConnection?.connectedBrowser === 'chrome' && edgeTarget
+              ? t('computerUse.slipwing.browserConnectedChromeMismatchDesc')
+              : browserConnection?.cdpUrl
+                ? t('computerUse.slipwing.browserConnectedCdpDesc', { url: browserConnection.cdpUrl })
+                : browserConnection?.tabs != null
+                  ? t('computerUse.slipwing.browserConnectedDesc', { tabs: browserConnection.tabs })
+                  : t('computerUse.slipwing.browserConnectedSimpleDesc')
         : browserConnection?.status === 'stale'
-          ? t(edgeTarget ? 'computerUse.slipwing.browserEdgeStaleDesc' : 'computerUse.slipwing.browserStaleDesc')
+          ? browserConnection?.connectedBrowser === 'wisp'
+            ? t('computerUse.slipwing.browserWispStaleDesc')
+            : t(edgeTarget ? 'computerUse.slipwing.browserEdgeStaleDesc' : 'computerUse.slipwing.browserStaleDesc')
           : browserConnection && edgeTarget && browserConnection.edgeInstalled === false
             ? t('computerUse.slipwing.browserEdgeNotInstalledDesc')
             : browserConnection && edgeTarget && browserConnection.edgeRunning === false
               ? t('computerUse.slipwing.browserEdgeNotRunningDesc')
-              : browserConnection && !edgeTarget && !browserConnection.chromeInstalled
-                ? t('computerUse.slipwing.browserChromeNotInstalledDesc')
-                : browserConnection && !edgeTarget && !browserConnection.chromeRunning
-                  ? t('computerUse.slipwing.browserChromeNotRunningDesc')
-                  : edgeTarget
-                    ? browserConnection?.edgeRemoteDebuggingReady
-                      ? t('computerUse.slipwing.browserEdgeReadyToConnectDesc')
-                      : t('computerUse.slipwing.browserEdgeNeedRemoteDebuggingDesc')
-                    : browserConnection?.remoteDebuggingReady
-                      ? t('computerUse.slipwing.browserReadyToConnectDesc')
-                      : t('computerUse.slipwing.browserNeedRemoteDebuggingDesc');
+              : browserConnection && !edgeTarget && !browserConnection.chromeInstalled && browserConnection.edgeInstalled === true
+                ? t('computerUse.slipwing.browserOnlyEdgeDetectedDesc')
+                : browserConnection && !edgeTarget && !browserConnection.chromeInstalled
+                  ? t('computerUse.slipwing.browserChromeNotInstalledDesc')
+                  : browserConnection && !edgeTarget && !browserConnection.chromeRunning
+                    ? t('computerUse.slipwing.browserChromeNotRunningDesc')
+                    : edgeTarget
+                      ? browserConnection?.edgeRemoteDebuggingReady
+                        ? t('computerUse.slipwing.browserEdgeReadyToConnectDesc')
+                        : t('computerUse.slipwing.browserEdgeNeedRemoteDebuggingDesc')
+                      : browserConnection?.remoteDebuggingReady
+                        ? t('computerUse.slipwing.browserReadyToConnectDesc')
+                        : t('computerUse.slipwing.browserNeedRemoteDebuggingDesc');
 
-  const browserControlsDisabled = !computerUseEnabled
+  const browserControlsDisabled = Boolean(browserBlockerMessage)
     || computerUseBusy
     || slipwingBusy
     || browserConnectBusy
-    || computerUseStatusLoading
-    || !slipwingStatus?.bundled
-    || !slipwingStatus?.nodeSupported;
+    || computerUseStatusLoading;
 
   const slipwingModeOptions: ComboboxOption[] = [
     { value: 'background', label: t('computerUse.slipwing.modes.background') },
@@ -490,11 +493,16 @@ const DeviceControlSettingsPage: React.FC = () => {
             : t('computerUse.slipwing.statusMissingNodeNotFound'))
         : slipwingStatus.error
           ? slipwingStatus.error
-          : t('computerUse.slipwing.statusSummary', {
-              version: slipwingStatus.bundleVersion || '0.4.0',
-              tools: slipwingStatus.toolCount,
-              node: slipwingStatus.nodeVersion || '22+',
-            });
+          : t(
+              slipwingStatus.nodeSource === 'bundled'
+                ? 'computerUse.slipwing.statusSummaryBundled'
+                : 'computerUse.slipwing.statusSummary',
+              {
+                version: slipwingStatus.bundleVersion || '0.4.0',
+                tools: slipwingStatus.toolCount,
+                node: slipwingStatus.nodeVersion || '22+',
+              },
+            );
 
   const computerUsePlatformMessage = platform === 'windows' && computerUseEnabled && isSlipwingActive
     ? t('computerUse.platformNotes.windowsSlipwing')
@@ -530,12 +538,9 @@ const DeviceControlSettingsPage: React.FC = () => {
       .catch(error => log.warn('getSystemInfo failed', error));
   }, [isDesktop, peerModeActive, renderedPeerDeviceId, refreshComputerUseStatus]);
 
-  const desktopControlAnchor = useSettingsSectionAnchor('desktop-control');
   return (
-    <SettingsPage pageId="tools.desktop-control" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="browser-desktop-control">
-      <div id={desktopControlAnchor}>
-        <BrowserLinkSettingsSection />
-      </div>
+    <SettingsPage pageId="tools.desktop-control" embedded={embedded} className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="browser-desktop-control">
+      <BrowserLinkSettingsSection />
       {isDesktop && !peerModeActive && (
         <FingerprintBrowserSection onStatusChanged={() => void refreshComputerUseStatus()} />
       )}
@@ -551,21 +556,48 @@ const DeviceControlSettingsPage: React.FC = () => {
             />
           }
         >
+          <ConfigMessage message={browserBlockerMessage} />
           <ConfigMessage
             message={
               browserConnectPending
-                ? { type: 'info', text: t('computerUse.slipwing.browserConnectWaiting') }
+                ? { type: 'info', text: t(edgeTarget ? 'computerUse.slipwing.browserConnectWaitingEdge' : 'computerUse.slipwing.browserConnectWaiting') }
                 : browserConnectError
                   ? { type: 'error', text: browserConnectError }
                   : null
             }
           />
           <ConfigPageRow
+            label={t('computerUse.slipwing.defaultBrowser')}
+            description={t('computerUse.slipwing.defaultBrowserDesc')}
+            align="center"
+          >
+            <div
+              className="openbitfun-runtime-settings__row-control"
+              data-openbitfun-component="runtime-settings"
+              data-openbitfun-part="control"
+              title={browserBlockerMessage?.text}
+            >
+              <Select
+                aria-label={t('computerUse.slipwing.defaultBrowser')}
+                value={slipwingStatus?.defaultBrowser || 'clean'}
+                options={slipwingBrowserOptions}
+                size="sm"
+                disabled={browserControlsDisabled}
+                onValueChange={(value) => void handleSlipwingDefaultBrowserChange(value)}
+              />
+            </div>
+          </ConfigPageRow>
+          <ConfigPageRow
             label={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleEdge' : 'computerUse.slipwing.browserConnectToggle')}
             description={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleDescEdge' : 'computerUse.slipwing.browserConnectToggleDesc')}
             align="center"
           >
-            <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
+            <div
+              className="openbitfun-runtime-settings__row-control"
+              data-openbitfun-component="runtime-settings"
+              data-openbitfun-part="control"
+              title={browserBlockerMessage?.text}
+            >
               <Switch
                 aria-label={t(edgeTarget ? 'computerUse.slipwing.browserConnectToggleEdge' : 'computerUse.slipwing.browserConnectToggle')}
                 checked={browserConnected || browserConnectPending}
@@ -612,21 +644,6 @@ const DeviceControlSettingsPage: React.FC = () => {
                   {t(edgeTarget ? 'computerUse.slipwing.browserCopyEdgeDebugUrl' : 'computerUse.slipwing.browserCopyDebugUrl')}
                 </Button>
               )}
-            </div>
-          </ConfigPageRow>
-          <ConfigPageRow
-            label={t('computerUse.slipwing.defaultBrowser')}
-            description={t('computerUse.slipwing.defaultBrowserDesc')}
-            align="center"
-          >
-            <div className="openbitfun-runtime-settings__row-control" data-openbitfun-component="runtime-settings" data-openbitfun-part="control">
-              <Select
-                value={slipwingStatus?.defaultBrowser || 'clean'}
-                options={slipwingBrowserOptions}
-                size="sm"
-                disabled={browserControlsDisabled}
-                onValueChange={(value) => void handleSlipwingDefaultBrowserChange(value)}
-              />
             </div>
           </ConfigPageRow>
         </ConfigPageSection>
@@ -764,14 +781,13 @@ const DeviceControlSettingsPage: React.FC = () => {
           )}
         </ConfigPageSection>
       )}
-      <RemoteDevicesSection />
       {isDesktop && !peerModeActive && (
-        <Disclosure summary={t('externalControl.disclosureSummary')}>
+        <Disclosure summary="高级：本地对外控制 HTTP API 与令牌签发">
           <ExternalControlSection />
         </Disclosure>
       )}
     </SettingsPage>
   );
-};
+}
 
 export default DeviceControlSettingsPage;

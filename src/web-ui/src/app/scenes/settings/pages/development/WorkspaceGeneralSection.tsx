@@ -58,7 +58,6 @@ const WorkspaceGeneralSection: React.FC = () => {
     setSaving(true);
     try {
       await configManager.setConfig(`workspace.${field}`, value);
-      notification.success(t('workspaceGeneral.saved', { defaultValue: '已保存工作区文件规则' }));
     } catch (error) {
       log.error('Failed to save workspace field', { field, error });
       notification.error(t('workspaceGeneral.saveFailed', { defaultValue: '保存工作区设置失败' }));
@@ -70,8 +69,8 @@ const WorkspaceGeneralSection: React.FC = () => {
   return (
     <Disclosure summary={t('workspaceGeneral.disclosureTitle', { defaultValue: '高级：工作区文件编码、换行符与默认忽略规则' })}>
       <ConfigPageSection
-        bodySurface={false}
         title={t('workspaceGeneral.title', { defaultValue: '文件读写与忽略规则' })}
+        description={t('workspaceGeneral.description', { defaultValue: '控制工作区默认文本编码、换行符与扫描忽略目录' })}
       >
         <ConfigPageRow label={t('workspaceGeneral.encoding', { defaultValue: '默认文件编码' })} align="center">
           <Select

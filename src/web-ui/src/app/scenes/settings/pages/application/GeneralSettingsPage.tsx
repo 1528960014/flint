@@ -7,14 +7,12 @@ import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { isDesktopRuntime, isMacOSDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import { Button, Select, Switch } from '@openbitfun/ui';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
 import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import AppUpdateSettingsSection from './AppUpdateSettingsSection';
 import { LanguageSettingsSection } from './LanguageSettingsSection';
-import { NetworkProxySection } from './NetworkProxySettingsPage';
 const log = createLogger('GeneralSettingsPage');
 
 function LaunchAtLoginSetting() {
@@ -416,7 +414,7 @@ function NotificationSettings() {
     </>
   );
 }
-function GeneralSettingsPage({ sectionId, navigationRequestId }: Partial<SettingsPageProps>) {
+const GeneralSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings/application');
   const { t: tSettings } = useTranslation('settings');
   const updatesAnchor = useSettingsSectionAnchor('updates');
@@ -439,7 +437,6 @@ function GeneralSettingsPage({ sectionId, navigationRequestId }: Partial<Setting
           <AppUpdateSettingsSection />
         </div>
       )}
-      <NetworkProxySection sectionId={sectionId} navigationRequestId={navigationRequestId} />
       <ConfigPageSection title={tSettings('about.title')}>
         <ConfigPageRow
           label={tSettings('about.title')}

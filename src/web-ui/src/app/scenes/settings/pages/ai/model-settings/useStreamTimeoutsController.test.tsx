@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { configAPI } from '@/infrastructure/api/service-api/ConfigAPI';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
@@ -55,6 +56,7 @@ describe('stream timeout drafts', () => {
     activateSurface('local');
     root = createRoot(document.createElement('div'));
     stored = { [idle]: 120, [ttft]: 90 };
+    vi.spyOn(api, 'invoke').mockRejectedValue(new Error('Method not found: patch_config'));
     vi.spyOn(configAPI, 'getConfigs').mockImplementation(async () => ({ ...stored }));
     vi.spyOn(configManager, 'hasCachedConfig').mockReturnValue(false);
     vi.spyOn(configManager, 'getConfig').mockImplementation(async <T,>(path?: string) => stored[path!] as T);

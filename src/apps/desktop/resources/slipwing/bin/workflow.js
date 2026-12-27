@@ -15,7 +15,7 @@ const { choosePage } = require('../lib/page-choice');
 const { typePage } = require('../lib/page-input');
 const { wheelPage, pointerPage, physicalPointer } = require('../lib/page-pointer');
 const { recordStep, readSteps } = require('../lib/flow-record');
-const { connect, disconnect, webPerform, withRoute, chromeFlags } = require('../lib/web-page');
+const { connectTarget, connect, disconnect, webPerform, withRoute, chromeFlags } = require('../lib/web-page');
 const { closeAll: closeAllWisp } = require('../lib/wisp-bidi');
 const { runScript, api } = require('../lib/script-run');
 const { foregroundInterruption } = require('../lib/script-call');
@@ -380,7 +380,7 @@ async function replay({ file, window, speed = '1' }) {
 
 /** The runner options a detached job carries to its own process. */
 function runnerValues(values) {
-  return Object.fromEntries(['session', 'chrome', 'space', 'timeout-ms', 'allow-input', 'allow-final', 'pace', 'pointer', 'screen'].filter(k => values[k] !== undefined).map(k => [k, values[k]]));
+  return Object.fromEntries(['session', 'chrome', 'browser', 'space', 'timeout-ms', 'allow-input', 'allow-final', 'pace', 'pointer', 'screen'].filter(k => values[k] !== undefined).map(k => [k, values[k]]));
 }
 
 /** A job may wait hours for a fix, the hands or the user's word before a final step, so its own clock is long. */
@@ -393,18 +393,31 @@ async function jobRun(dir) {
 }
 
 /** The runner both `run` and `routine run` use: same helpers, same refusals, same reply. */
-function scriptRunner({ session, chrome, space: own, 'timeout-ms': wait = '120000', 'allow-input': allowInput = false, 'allow-final': allowFinal = false, pace, pointer, screen = false }) {
+function scriptRunner({ session, chrome, browser, space: own, 'timeout-ms': wait = '120000', 'allow-input': allowInput = false, 'allow-final': allowFinal = false, pace, pointer, screen = false }) {
   const timeout = Number(wait);
   if (!(timeout > 0)) throw invalid('--timeout-ms takes a positive number.');
-  if ([session, chrome, own].filter(Boolean).length > 1) throw invalid('Choose one of --session NAME, --space and --chrome.');
+  const rawBrowser = browser !== undefined ? String(browser).trim().toLowerCase() : undefined;
+  if (rawBrowser === '') throw invalid('--browser requires clean, chrome, or edge.');
+  if (chrome && rawBrowser && rawBrowser !== 'chrome') {
+    throw invalid(`Conflicting browser flags: --chrome cannot be combined with --browser ${rawBrowser}.`);
+  }
+  const explicitClean = rawBrowser === 'clean';
+  const targetBrowser = explicitClean ? undefined : (rawBrowser ? connectTarget(rawBrowser) : (chrome ? 'chrome' : undefined));
+  const userBrowser = Boolean(targetBrowser);
+  if ([session, userBrowser, own, explicitClean].filter(Boolean).length > 1) {
+    throw invalid('Choose one of --session NAME, --space, --browser clean, and --chrome/--browser chrome|edge.');
+  }
+  if (screen && targetBrowser === 'edge') {
+    throw invalid('Edge is not supported in watch/record screen modes (which only drive Chrome). Re-run with --mode background or --mode direct, or switch to Chrome.');
+  }
   process.env.AGENT_DESKTOP_POINTER_HOLDER ??= String(process.pid);
   if (pointer) process.env.AGENT_DESKTOP_POINTER ??= pointer;
-  const flags = own ? spaceFlags() : chrome ? chromeFlags() : ['--session', session ?? BACKGROUND_SESSION];
+  const flags = own ? spaceFlags() : userBrowser ? chromeFlags(targetBrowser) : ['--session', session ?? BACKGROUND_SESSION];
   return (source, extra) => runScript(source, {
     browser: optionalBrowserBinary(), native: nativeBinary(), timeout, flow: perform, allowInput, allowFinal, startPace: pace, screen,
     screenNote: screenNote({ screen, space: own, session }),
-    flags, lease: pageLease(flags, { own: !own && !chrome && !session }), liveTab: Boolean(chrome),
-    env: chrome ? { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' } : process.env, ...extra,
+    flags, lease: pageLease(flags, { own: !own && !userBrowser && !session }), liveTab: userBrowser,
+    env: userBrowser ? { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' } : process.env, ...extra,
   });
 }
 
@@ -420,7 +433,7 @@ async function script(values) {
   if (detach && save) throw invalid('--save runs in the foreground; leave out --detach.');
   const args = routines.readArgs(values, path => readText(path, '--args-file'));
   const source = (file ? readText(file, '--file') : readFileSync(0, 'utf8')).replace(/^\uFEFF/, '');
-  const settings = prefs.resolveSettings({ request: { mode: values.mode } });
+  const settings = prefs.resolveSettings({ request: { mode: values.mode, browser: values.browser ?? (values.chrome ? 'chrome' : undefined) } });
   const options = prefs.runnerOptions(settings, values);
   if (detach) return welcomed({ ...await host.detach({ source, args, values: runnerValues(options) }, { workflowPath: __filename }), ...prefs.settingsNote(settings) });
   const run = scriptRunner(options);
@@ -452,7 +465,7 @@ async function routine([action, name, ...rest], values) {
   if (action !== 'run') throw invalid(usage);
   routines.requireRoutine(name);
   const args = routines.readArgs(values, path => readText(path, '--args-file'));
-  const settings = prefs.resolveSettings({ routine: name, request: { mode: values.mode } });
+  const settings = prefs.resolveSettings({ routine: name, request: { mode: values.mode, browser: values.browser ?? (values.chrome ? 'chrome' : undefined) } });
   const options = prefs.runnerOptions(settings, values);
   if (values.detach) return welcomed({ ...await host.detach({ routine: name, args, values: runnerValues(options) }, { workflowPath: __filename }), ...prefs.settingsNote(settings) });
   try {

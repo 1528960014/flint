@@ -38,7 +38,6 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { settingsCopy } from '../shared/settingsCopy';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 const log = createLogger('PermissionsSettingsPage');
 
@@ -92,8 +91,7 @@ function normalizeSelectValue(value: string | number | (string | number)[]): str
   return String(Array.isArray(value) ? (value[0] ?? '') : value);
 }
 
-export const PermissionsSection: React.FC = () => {
-  const permissionsAnchor = useSettingsSectionAnchor('permissions');
+const PermissionsSettingsPage: React.FC = () => {
   const { t, i18n } = useTranslation('settings/runtime');
   const language = i18n?.language;
   const copy = useMemo(() => ({
@@ -140,14 +138,8 @@ export const PermissionsSection: React.FC = () => {
     ? toolPermissionConfig.approval.chat_model_id.trim() || DEFAULT_APPROVAL_MODEL_ID
     : DEFAULT_APPROVAL_MODEL_ID;
 
-  const [configuredModels, setConfiguredModels] = useState<AIModelConfig[]>(() => {
-    const raw = seed.get<unknown>('ai.models', null);
-    return Array.isArray(raw) ? (raw as AIModelConfig[]) : [];
-  });
-  const [defaultModels, setDefaultModels] = useState<DefaultModelsConfig>(() => {
-    const raw = seed.get<unknown>('ai.default_models', null);
-    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as DefaultModelsConfig) : {};
-  });
+  const [configuredModels, setConfiguredModels] = useState<AIModelConfig[]>(() => seed.get<AIModelConfig[] | null>('ai.models', null) ?? []);
+  const [defaultModels, setDefaultModels] = useState<DefaultModelsConfig>(() => seed.get<DefaultModelsConfig | null>('ai.default_models', null) ?? {});
   const initialDecisionModelName = seed.get<{ model_name?: string } | null>('ai.decision_model', null)?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME;
   const initialDecisionModelEndpoint = seed.get<{ endpoint?: string } | null>('ai.decision_model', null)?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone';
   const [decisionModelName, setDecisionModelName] = useState(initialDecisionModelName);
@@ -170,7 +162,7 @@ export const PermissionsSection: React.FC = () => {
   const [isGlobalPermissionRulesDialogOpen, setIsGlobalPermissionRulesDialogOpen] = useState(false);
 
   const selectableApprovalModels = useMemo(
-    () => (Array.isArray(configuredModels) ? configuredModels : []).filter(model => model.enabled && typeof model.id === 'string' && model.id.trim().length > 0),
+    () => configuredModels.filter(model => model.enabled && typeof model.id === 'string' && model.id.trim().length > 0),
     [configuredModels],
   );
   const approvalModelOptions = useMemo<ModelSelectOption[]>(() => {
@@ -454,8 +446,8 @@ export const PermissionsSection: React.FC = () => {
       ]);
       if (requestId !== pageRequestRef.current || !scope.isCurrent()) return;
       setPermissions(readPermissionSnapshot(permissionConfig));
-      setConfiguredModels(Array.isArray(models) ? models : []);
-      setDefaultModels(loadedDefaultModels && typeof loadedDefaultModels === 'object' && !Array.isArray(loadedDefaultModels) ? loadedDefaultModels : {});
+      setConfiguredModels(models ?? []);
+      setDefaultModels(loadedDefaultModels ?? {});
       const nextName = decisionModel?.model_name?.trim() || DEFAULT_DECISION_MODEL_NAME;
       const nextEndpoint = decisionModel?.endpoint?.trim() || 'https://api.typesafe.ai/v1/systemone';
       committedDecisionModelNameRef.current = nextName;
@@ -499,7 +491,7 @@ export const PermissionsSection: React.FC = () => {
   }, [credentialRetry, surfaceScope]);
 
   return (
-    <div id={permissionsAnchor} className="openbitfun-runtime-settings__permissions-section" data-openbitfun-view="permissions">
+    <SettingsPage pageId="ai.permissions" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="permissions">
       {loadError ? (
         <ConfigRetryState message={t('loading.failed')} retryLabel={t('loading.retry')} onRetry={() => void loadPageData()} />
       ) : isLoading ? (
@@ -789,14 +781,8 @@ export const PermissionsSection: React.FC = () => {
         />
 
       </>}
-    </div>
+    </SettingsPage>
   );
 };
-
-const PermissionsSettingsPage: React.FC = () => (
-  <SettingsPage pageId="ai.execution" className="openbitfun-runtime-settings" data-openbitfun-component="runtime-settings" data-openbitfun-part="root" data-openbitfun-view="permissions">
-    <PermissionsSection />
-  </SettingsPage>
-);
 
 export default PermissionsSettingsPage;

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Combobox, ConfirmDialog, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogHeaderActions, DialogHeading, DialogTitle, FieldRow, Input } from '@openbitfun/ui';
 import { ConfigPageRow, ConfigPageSection } from '../common';
+import { aiApi } from '@/infrastructure/api';
 import { mediaAPI, type ImageServiceTestOutcome } from '@/infrastructure/api/service-api/MediaApi';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
+import { settingsCopy } from '@/app/scenes/settings/pages/shared/settingsCopy';
 import { useSettingsDraft } from '../../settingsDraftRegistry';
 import type { AuthConfig, ImageDialect, ImageServiceConfig } from '../../types';
 import { findImageDialectPreset, IMAGE_DIALECT_PRESETS, withImageServiceAuth } from './imageDialects';
@@ -29,12 +31,24 @@ interface Props {
   onClose: () => void; onSubmit: (service: ImageServiceConfig) => Promise<boolean>;
 }
 
+const IMAGE_MODEL_RE = /image|imagen|flux|dall-e|wanx|kolors|qwen-image|banana|gemini|sdxl|ideogram/i;
+
+function rankImageModels(ids: string[]): string[] {
+  const unique = Array.from(new Set(ids.map(id => id.trim()).filter(Boolean)));
+  return unique.sort((a, b) => Number(IMAGE_MODEL_RE.test(b)) - Number(IMAGE_MODEL_RE.test(a)));
+}
+
 export default function ImageGenerationEditor({ open, initial, credentials, services, onClose, onSubmit }: Props) {
-  const { t, formatNumber } = useI18n('settings/media');
+  const { t, i18n, formatNumber } = useI18n('settings/media');
+  const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
   const [draft, setDraft] = useState(() => createDraft(initial));
   const [source, setSource] = useState(initial ? 'saved' : 'manual');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchState, setFetchState] = useState<'idle' | 'ok' | 'empty' | 'error'>('idle');
+  const [fetchError, setFetchError] = useState('');
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [testConfirmOpen, setTestConfirmOpen] = useState(false);
   const [outcome, setOutcome] = useState<ImageServiceTestOutcome>();
   const version = useRef(0);
@@ -43,6 +57,7 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
 
   useEffect(() => {
     version.current += 1; setOutcome(undefined); setTesting(false); setSaving(false); setTestConfirmOpen(false);
+    setFetchingModels(false); setFetchState('idle'); setFetchError(''); setRemoteModels([]);
     if (open) {
       const value = createDraft(initial);
       setDraft(value); original.current = JSON.stringify(value); setSource(initial ? 'saved' : 'manual');
@@ -119,6 +134,37 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
     } finally { if (scope.isCurrent() && ticket === version.current) setTesting(false); }
   };
 
+  const fetchRemoteModels = async () => {
+    if (saving || testing || fetchingModels || subscription || draft.dialect === 'chatgpt_codex') return;
+    const baseUrl = draft.base_url.trim();
+    if (!isUrl(baseUrl)) {
+      setFetchState('error');
+      setFetchError(t('wizard.validation.baseUrlInvalid'));
+      return;
+    }
+    const scope = getActiveSurfaceScope();
+    const provider = /gemini|imagen/i.test(String(draft.dialect)) || /generativelanguage\.googleapis\.com/i.test(baseUrl)
+      ? 'gemini'
+      : 'openai';
+    setFetchingModels(true);
+    setFetchState('idle');
+    setFetchError('');
+    try {
+      const list = await aiApi.listModelsByConfig({ base_url: baseUrl, api_key: draft.api_key.trim(), provider });
+      if (!scope.isCurrent()) return;
+      const ranked = rankImageModels(list.map(item => item.id));
+      setRemoteModels(ranked);
+      setFetchState(ranked.length > 0 ? 'ok' : 'empty');
+    } catch (cause) {
+      if (!scope.isCurrent()) return;
+      setRemoteModels([]);
+      setFetchState('error');
+      setFetchError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (scope.isCurrent()) setFetchingModels(false);
+    }
+  };
+
   const hasTestImage = Boolean(outcome?.success && outcome.image_base64 && outcome.mime);
   const testResult = outcome && <div className="openbitfun-image-settings__test-result" role={hasTestImage ? 'status' : 'alert'} data-status={hasTestImage ? 'success' : 'failure'}>
     <p>{hasTestImage ? t('wizard.test.success', { time: formatNumber(outcome.elapsed_ms) })
@@ -144,8 +190,33 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
                 disabled={saving || testing} onValueChange={value => chooseDialect(String(value) as ImageDialect)} />
             </ConfigPageRow>
             <ConfigPageRow label={t('wizard.fields.modelName.label')} required align="center">
-              <Input size="sm" value={draft.model_name} disabled={saving || testing} onValueChange={value => patch({ model_name: value })} />
+              <div className="openbitfun-image-settings__fetch-row">
+                <Input size="sm" value={draft.model_name} disabled={saving || testing} onValueChange={value => patch({ model_name: value })} />
+                {draft.dialect !== 'chatgpt_codex' && (
+                  <Button size="sm" variant="outline" loading={fetchingModels}
+                    disabled={saving || testing || fetchingModels || !isUrl(draft.base_url)}
+                    onClick={() => void fetchRemoteModels()}>
+                    {fetchingModels ? s('Fetching…', '获取中…', '取得中…') : s('Fetch models', '获取模型', '取得模型')}
+                  </Button>
+                )}
+              </div>
             </ConfigPageRow>
+            {(fetchState === 'ok' || fetchState === 'empty' || fetchState === 'error') && (
+              <FieldRow>
+                {fetchState === 'error' && <p className="openbitfun-image-settings__hint" role="alert">{s(`Failed to fetch models: ${fetchError}`, `获取模型列表失败：${fetchError}`, `取得模型清單失敗：${fetchError}`)}</p>}
+                {fetchState === 'empty' && <p className="openbitfun-image-settings__hint" role="status">{s('Endpoint returned no models.', '该端点未返回可用模型。', '該端點未傳回可用模型。')}</p>}
+                {fetchState === 'ok' && (
+                  <div className="openbitfun-image-settings__model-chips" data-testid="image-remote-models">
+                    {remoteModels.map(id => (
+                      <Button key={id} size="sm" variant={draft.model_name.trim() === id ? 'primary' : 'outline'}
+                        aria-pressed={draft.model_name.trim() === id} onClick={() => patch({ model_name: id })}>
+                        {id}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </FieldRow>
+            )}
             <ConfigPageRow label={t('wizard.fields.baseUrl.label')} required align="center">
               <Input size="sm" value={draft.request_url ?? draft.base_url} disabled={saving || testing}
                 onValueChange={value => patch(draft.request_url !== undefined ? { request_url: value } : { base_url: value })} />

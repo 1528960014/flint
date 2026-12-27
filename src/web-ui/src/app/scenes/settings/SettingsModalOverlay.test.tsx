@@ -58,6 +58,7 @@ import {
   useSceneStore,
 } from '@/app/stores/sceneStore';
 import { useNavSceneStore } from '@/app/stores/navSceneStore';
+import { useSettingsStore } from './settingsStore';
 
 describe('SettingsModalOverlay Kettu floating modal', () => {
   let container: HTMLDivElement;
@@ -66,6 +67,7 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
   beforeEach(() => {
     resetSettingsDraftRegistryForTests();
     resetSceneStoreForTest();
+    useSettingsStore.setState(useSettingsStore.getInitialState());
     useNavSceneStore.getState().closeNavScene();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -78,6 +80,7 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     document.querySelectorAll('[data-test-nested-overlay="true"]').forEach(el => el.remove());
     resetSettingsDraftRegistryForTests();
     resetSceneStoreForTest();
+    useSettingsStore.setState(useSettingsStore.getInitialState());
   });
 
   it('renders nothing when closed and renders modal card with nav, content, and close button when open', async () => {
@@ -145,12 +148,19 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     const onClose = vi.fn();
     await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
 
-    // 1. Search field Escape does not dismiss the modal.
+    // 1. Non-empty search field Escape does not dismiss the modal; empty search field lets Escape proceed.
     const searchInput = container.querySelector<HTMLInputElement>('[data-testid="settings-search-input"]')!;
+    searchInput.value = 'proxy';
     await act(async () => {
       searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(onClose).not.toHaveBeenCalled();
+    searchInput.value = '';
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
 
     // 2. IME composing Escape does not dismiss the modal.
     const composingEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -253,5 +263,53 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
       await discardAndContinueSettingsNavigation();
     });
     expect(useSceneStore.getState().activeTabId).toBe('git');
+  });
+
+  it('pops an active sub-page on Escape before closing the modal, respecting IME and inner overlays', async () => {
+    const onClose = vi.fn();
+    useSettingsStore.getState().openDestination({ pageId: 'application.remote' }, 'instant', { subPage: 'ssh', rowId: 'conn.ssh' });
+    await act(async () => root.render(<SettingsModalOverlay isOpen onClose={onClose} />));
+
+    // IME composing Escape must not pop the sub-page or close the modal.
+    const composingEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    Object.defineProperty(composingEvent, 'isComposing', { value: true });
+    await act(async () => { window.dispatchEvent(composingEvent); });
+    expect(useSettingsStore.getState().location?.subPage).toBe('ssh');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Inner overlay consumes Escape first, leaving the sub-page intact.
+    const innerDismiss = vi.fn();
+    function InnerOverlay(): React.ReactElement {
+      const innerRef = useRef<HTMLDivElement>(null);
+      useDismissibleLayer({ enabled: true, layerRef: innerRef, dismissOnEscape: true, onDismiss: innerDismiss });
+      return <div ref={innerRef} data-test-nested-overlay="true" />;
+    }
+    const dialog = container.querySelector<HTMLDivElement>('[data-testid="settings-modal-dialog"]')!;
+    const innerContainer = document.createElement('div');
+    dialog.appendChild(innerContainer);
+    const innerRoot = createRoot(innerContainer);
+    await act(async () => innerRoot.render(<InnerOverlay />));
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(innerDismiss).toHaveBeenCalledTimes(1);
+    expect(useSettingsStore.getState().location?.subPage).toBe('ssh');
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => innerRoot.unmount());
+    innerContainer.remove();
+
+    // First unconsumed Escape pops back to connectivity overview and requests focus restore.
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState().activePageId).toBe('application.network');
+    expect(useSettingsStore.getState().location).toMatchObject({ restore: true, rowId: 'conn.ssh' });
+
+    // Second Escape closes the modal.
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

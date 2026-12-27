@@ -183,4 +183,39 @@ test('electron-builder.yml wires nsis/installer.nsh and the NSIS guard stays in 
   for (const skip of APP_OWNED_SKIP_DIRS) {
     assert.ok(nsh.includes(`"${skip}"`), `NSIS guard must skip app-owned dir ${skip}`);
   }
+
+  // 安全进程检查钩子必须携带尾反斜杠 `\`，避免 `StartsWith('$INSTDIR')` 误停兄弟目录进程。
+  const checkHookStart = nsh.indexOf('!macro customCheckAppRunning');
+  assert.ok(checkHookStart >= 0, 'NSIS guard must define !macro customCheckAppRunning');
+  const checkHook = nsh.slice(checkHookStart, nsh.indexOf('!macro customRemoveFiles'));
+  assert.ok(checkHook.includes('FLINT_GUARD_INSTDIR'), 'safe process check must pass trailing-backslash root via env');
+  assert.ok(checkHook.includes('StrCpy $flintSafeRoot "$flintSafeRoot\\"'));
+  assert.ok(checkHook.includes('OrdinalIgnoreCase'));
+
+  // 普通卸载收口为安全最小改动：不接入递归 un.atomicRMDir，仅探测 $INSTDIR\resources\node\node.exe（含 /SD IDOK）。
+  const customRemoveStart = nsh.indexOf('!macro customRemoveFiles');
+  assert.ok(customRemoveStart >= 0, 'NSIS guard must define !macro customRemoveFiles');
+  const removeSection = nsh.slice(customRemoveStart);
+  const splitIdx = removeSection.indexOf('${else}');
+  assert.ok(splitIdx > 0, 'customRemoveFiles must separate normal uninstall from upgrade branch');
+  const normalUninstallBranch = removeSection.slice(0, splitIdx);
+  const upgradeBranch = removeSection.slice(splitIdx);
+
+  assert.equal(normalUninstallBranch.includes('Call un.atomicRMDir'), false, 'normal uninstall must not call recursive un.atomicRMDir');
+  assert.ok(normalUninstallBranch.includes('$INSTDIR\\resources\\node\\node.exe'));
+  assert.ok(normalUninstallBranch.includes('/SD IDOK'));
+  assert.ok(normalUninstallBranch.includes('bundled_node_locked'));
+  assert.equal(/taskkill\s+.*node\.exe/i.test(nsh), false, 'NSIS guard must never kill system node.exe');
+
+  // 升级分支保留分阶段移动与回滚，保存 RMDir 错误态，并用 FindFirst/FindNext 跳过 `.`/`..` 判断真实残留。
+  assert.ok(upgradeBranch.includes('Call un.atomicRMDir'));
+  assert.ok(upgradeBranch.includes('Call un.restoreFiles'));
+  assert.ok(upgradeBranch.includes('ClearErrors'));
+  assert.ok(upgradeBranch.includes('FindFirst $R4 $R5 "$INSTDIR\\*.*"'));
+  assert.ok(upgradeBranch.includes('${If} $R5 != "."'));
+  assert.ok(upgradeBranch.includes('${AndIf} $R5 != ".."'));
+  assert.ok(upgradeBranch.includes('remove_failed_residual_attempting_restore'));
+  assert.equal(upgradeBranch.includes('${If} ${FileExists} "$INSTDIR\\*.*"'), false, 'upgrade branch must not treat empty root dir as residual');
+  assert.ok(upgradeBranch.includes('files_removed'));
+  assert.ok(upgradeBranch.includes('Abort'));
 });

@@ -388,6 +388,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
           label={t('updates.currentVersionLabel')}
           description={loading ? t('updates.loading') : versionSummary}
           align="center"
+          balanced
         >
           <div className="flint-app-update__actions">
             <Button

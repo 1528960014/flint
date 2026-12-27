@@ -11,9 +11,29 @@ import { imageModelLabel } from './imageModels';
 
 type Props = { settings: ImageGenerationSettings };
 
-export function ImageGenerationAcquisitionRow({ settings }: Props) {
+export function ImageGenerationAcquisitionRow({ settings, hideHeader = false }: Props & { hideHeader?: boolean }) {
   const { t } = useI18n('settings/media');
   const { t: tModels } = useI18n('settings/models');
+  const content = settings.loadError ? <ConfigRetryState message={t('loadFailed')} retryLabel={t('retry')} onRetry={() => void settings.load()} />
+    : settings.media.image_services.length > 0 ? <ul className="openbitfun-model-settings__import-summary" aria-label={t('acquisition.label')}>
+      {settings.media.image_services.map(service => <li key={service.id} className="openbitfun-model-settings__import-item">
+        <Capsule size="sm" action={<Tooltip content={t('actions.delete')}>
+          <IconButton className="openbitfun-model-settings__source-pill-delete" size="xs" shape="circle" variant="quiet" tone="danger" icon={<Icon name="delete" size="xs" />}
+            aria-label={t('acquisition.remove', { name: service.name || service.model_name })} disabled={settings.saving || Boolean(settings.testingId)}
+            onClick={event => void settings.remove(service, event.currentTarget)} />
+        </Tooltip>}>
+          <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
+            onClick={() => settings.openEdit(service)} disabled={settings.saving || Boolean(settings.testingId)}>{imageModelLabel(service)}</Button>
+        </Capsule>
+      </li>)}
+    </ul> : <span className="openbitfun-model-settings__pool-caption" role="status">
+      {settings.loading ? tModels('messages.loading') : t('acquisition.empty')}
+    </span>;
+
+  if (hideHeader) {
+    return <ConfigPageRow wide label={t('acquisition.label')}>{content}</ConfigPageRow>;
+  }
+
   return <ConfigPageRow multiline className="openbitfun-model-settings__acquisition-row"
     label={<div className="openbitfun-model-settings__import-row">
       <div className="openbitfun-model-settings__import-heading"><span>{t('acquisition.label')}</span>
@@ -21,21 +41,7 @@ export function ImageGenerationAcquisitionRow({ settings }: Props) {
       <Button size="sm" leadingIcon={<Icon name="plus" size="sm" />} onClick={settings.openCreate}
         disabled={settings.loading || settings.loadError || settings.saving || Boolean(settings.testingId)} data-testid="image-service-add">{t('acquisition.add')}</Button>
     </div>}>
-    {settings.loadError ? <ConfigRetryState message={t('loadFailed')} retryLabel={t('retry')} onRetry={() => void settings.load()} />
-      : settings.media.image_services.length > 0 ? <ul className="openbitfun-model-settings__import-summary" aria-label={t('acquisition.label')}>
-        {settings.media.image_services.map(service => <li key={service.id} className="openbitfun-model-settings__import-item">
-          <Capsule size="sm" action={<Tooltip content={t('actions.delete')}>
-            <IconButton className="openbitfun-model-settings__source-pill-delete" size="xs" shape="circle" variant="quiet" tone="danger" icon={<Icon name="delete" size="xs" />}
-              aria-label={t('acquisition.remove', { name: service.name || service.model_name })} disabled={settings.saving || Boolean(settings.testingId)}
-              onClick={event => void settings.remove(service, event.currentTarget)} />
-          </Tooltip>}>
-            <Button size="sm" variant="outline" className="openbitfun-model-settings__source-pill"
-              onClick={() => settings.openEdit(service)} disabled={settings.saving || Boolean(settings.testingId)}>{imageModelLabel(service)}</Button>
-          </Capsule>
-        </li>)}
-      </ul> : <span className="openbitfun-model-settings__pool-caption" role="status">
-        {settings.loading ? tModels('messages.loading') : t('acquisition.empty')}
-      </span>}
+    {content}
   </ConfigPageRow>;
 }
 

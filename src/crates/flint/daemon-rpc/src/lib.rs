@@ -26,6 +26,7 @@ mod chief_delivery;
 pub mod collab_bridge;
 pub mod collab_worktree;
 pub mod config;
+pub mod config_v2;
 pub mod extensions;
 pub mod filesystem;
 pub mod fingerprint_browser_runtime;

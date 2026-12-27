@@ -9,8 +9,6 @@ export const settingsNavAppearanceDescriptor: AppearanceSurfaceDescriptor = {
     { id: 'searchEmpty', visualRole: 'content' },
     { id: 'searchResults', visualRole: 'content' },
     { id: 'searchResult', propertyProfile: 'control', visualRole: 'control' },
-    { id: 'category', visualRole: 'content' },
-    { id: 'categoryHeader', visualRole: 'toolbar' },
     { id: 'items', visualRole: 'content' },
     { id: 'item', propertyProfile: 'control', visualRole: 'control' },
     { id: 'highlight', propertyProfile: 'paint', visualRole: 'decoration' },

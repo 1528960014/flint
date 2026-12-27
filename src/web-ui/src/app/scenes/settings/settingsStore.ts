@@ -1,3 +1,4 @@
+import { compose, type Location } from './catalog/pagesComposer';
 import { requestSettingsNavigation } from '@/infrastructure/config/settingsDraftRegistry';
 import type { InteractionMotion } from '@/shared/utils/motionPreference';
 import { create } from 'zustand';
@@ -10,6 +11,7 @@ import type {
 } from './settingsTypes';
 
 interface SettingsState {
+  location?: Location;
   activePageId: SettingsPageId;
   activeViewId: SettingsViewId | null;
   activeSectionId: SettingsSectionId | null;
@@ -17,15 +19,11 @@ interface SettingsState {
   pageTransitionTarget: SettingsPageId | null;
   pageTransitionMotion: InteractionMotion;
   pageTransitionSequence: number;
-  openDestination: (destination: SettingsDestinationInput, motion?: InteractionMotion) => void;
+  openDestination: (destination: SettingsDestinationInput, motion?: InteractionMotion, location?: Location) => void;
   openPage: (pageId: SettingsPageId, motion?: InteractionMotion) => void;
   setActiveView: (viewId: SettingsViewId) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
-  /** 从搜索结果跳转目标页后的定位高亮词（保留上下文并自动展开命中折叠区）。 */
-  locateQuery: string;
-  setLocateQuery: (query: string) => void;
-  clearSearchAndLocate: () => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
@@ -37,23 +35,30 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   pageTransitionMotion: 'instant',
   pageTransitionSequence: 0,
   searchQuery: '',
-  locateQuery: '',
 
-  openDestination: (destination, motion = 'instant') => {
+  openDestination: (destination, motion = 'instant', location) => {
     const resolvedDestination = resolveSettingsDestination(destination);
     const nextViewId = resolvedDestination.viewId ?? null;
     const current = get();
+    const before = compose({ pageId: current.activePageId, sectionId: current.activeSectionId ?? undefined }, current.location);
+    const after = compose(resolvedDestination, location);
+    const leavingEditor = current.activePageId !== resolvedDestination.pageId
+      || before.page !== after.page
+      || before.subPage !== after.subPage;
     requestSettingsNavigation(
       {
         pageId: current.activePageId,
         viewId: current.activeViewId ?? undefined,
+        subPage: before.subPage,
       },
-      {
+      leavingEditor ? null : {
         kind: 'settings',
         pageId: resolvedDestination.pageId,
         viewId: nextViewId ?? undefined,
+        subPage: after.subPage,
       },
       () => set((state) => ({
+        location, searchQuery: '',
         activePageId: resolvedDestination.pageId,
         activeViewId: nextViewId,
         activeSectionId: resolvedDestination.sectionId ?? null,
@@ -61,7 +66,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         pageTransitionTarget: resolvedDestination.pageId,
         pageTransitionMotion: motion,
         pageTransitionSequence: state.pageTransitionSequence + 1,
-        locateQuery: '',
       })),
     );
   },
@@ -81,16 +85,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         viewId,
       },
       () => set((state) => ({
+        location: undefined,
         activeViewId: viewId,
         activeSectionId: null,
         navigationRequestId: state.navigationRequestId + 1,
       })),
     );
   },
-  setSearchQuery: (query) => set((state) => ({
-    searchQuery: query,
-    locateQuery: query.trim() ? '' : state.locateQuery,
-  })),
-  setLocateQuery: (query) => set({ locateQuery: query }),
-  clearSearchAndLocate: () => set({ searchQuery: '', locateQuery: '' }),
+  setSearchQuery: (query) => set({ searchQuery: query }),
 }));

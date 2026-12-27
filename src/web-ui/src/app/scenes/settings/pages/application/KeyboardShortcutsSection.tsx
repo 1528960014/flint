@@ -309,7 +309,12 @@ function shortcutDisplayName(
   return reg.id.replace(/[._]/g, ' ');
 }
 
-const KeyboardShortcutsSection: React.FC = () => {
+export interface KeyboardShortcutsSectionProps {
+  /** Hide the inner section heading when a v2 sub-page header already renders it. */
+  hideTitle?: boolean;
+}
+
+const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hideTitle = false }) => {
   const { t } = useI18n('settings');
   const { t: tComponents } = useI18n('components');
 
@@ -627,9 +632,8 @@ const KeyboardShortcutsSection: React.FC = () => {
     discard: discardPendingChanges,
   });
 
-  return (
-    <div ref={sectionRef} id={sectionAnchor} data-openbitfun-component="keyboard-shortcuts" data-openbitfun-part="root">
-      <ConfigPageSection title={t('keyboard.title')} bodySurface={false}>
+  const body = (
+    <>
         {/* Search + actions bar */}
         <div className="kb-shortcuts__toolbar" data-openbitfun-component="keyboard-shortcuts" data-openbitfun-part="toolbar">
           <SearchField
@@ -898,7 +902,14 @@ const KeyboardShortcutsSection: React.FC = () => {
             </div>
           )}
         </FieldGroup>
-      </ConfigPageSection>
+    </>
+  );
+
+  return (
+    <div ref={sectionRef} id={sectionAnchor} data-openbitfun-component="keyboard-shortcuts" data-openbitfun-part="root">
+      {hideTitle
+        ? <div className="openbitfun-config-page-section">{body}</div>
+        : <ConfigPageSection title={t('keyboard.title')} bodySurface={false}>{body}</ConfigPageSection>}
     </div>
   );
 };

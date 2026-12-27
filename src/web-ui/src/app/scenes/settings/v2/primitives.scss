@@ -1,0 +1,224 @@
+@mixin sv-tokens {
+  --flint-sv-line: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  --flint-sv-muted: var(--openbitfun-color-content-secondary);
+  --flint-sv-accent: var(--flint-accent, var(--openbitfun-color-accent-default));
+  --flint-sv-warm: var(--flint-status-warning, var(--openbitfun-color-status-warning-content, var(--flint-sv-accent)));
+  --flint-sv-ease: var(--flint-ease-out);
+}
+.openbitfun-settings-scene, .openbitfun-settings-nav, .sv-token-scope {
+  @include sv-tokens;
+}
+.sv-sheet {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 24px clamp(16px, 4%, 40px) 42px;
+  container-type: inline-size;
+  color: var(--openbitfun-color-content-primary);
+}
+.sv-head, .sv-caption, .sv-row, .sv-back {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  font-size: var(--openbitfun-type-body-sm-font-size);
+}
+.sv-head {
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+  h1 {
+    font-size: var(--openbitfun-type-flow-page-title-font-size);
+    font-weight: var(--openbitfun-type-flow-page-title-font-weight);
+    margin: 0;
+  }
+  p { margin: 4px 0 0; color: var(--flint-sv-muted); }
+}
+@media (min-width: 761px) {
+  .openbitfun-settings-modal__body .openbitfun-settings-scene [data-settings-v2-page] > .sv-head,
+  .openbitfun-settings-modal__body .openbitfun-settings-scene [data-settings-v2-hub] > .sv-head {
+    padding-inline-end: 66px;
+  }
+}
+.sv-group { margin-bottom: 22px; }
+.sv-caption {
+  margin: 0 4px 8px;
+  h2 {
+    margin: 0;
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+  }
+  span { color: var(--flint-sv-muted); font-variant-numeric: tabular-nums; }
+}
+.sv-card {
+  position: relative;
+  isolation: isolate;
+  border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  border-radius: 12px;
+  background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
+  box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+}
+.sv-glide {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 3px auto;
+  height: 1px;
+  opacity: 0;
+  transform-origin: top;
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
+  transition: transform 180ms var(--flint-sv-ease), opacity 120ms var(--flint-sv-ease);
+}
+.sv-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 16px;
+  text-align: start;
+  position: relative;
+  &[data-width='choice'] .sv-control { width: clamp(140px, 30%, 180px); }
+  &[data-width='input'] .sv-control { width: clamp(200px, 38%, 240px); }
+  &[data-width='block'] { flex-direction: column; align-items: stretch; }
+}
+.sv-row + .sv-row::before {
+  content: '';
+  position: absolute;
+  inset: 0 16px auto;
+  border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+}
+.sv-info { min-width: 0; flex: 1; font-weight: var(--openbitfun-type-label-sm-font-weight); }
+.sv-desc, .sv-note {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  font-weight: var(--openbitfun-type-body-xs-font-weight);
+  color: var(--flint-sv-muted);
+  overflow-wrap: anywhere;
+}
+.sv-note { margin: 6px 4px 0; }
+.sv-control { min-width: 0; max-width: 100%; text-align: end; }
+.sv-saved, .sv-error {
+  display: block;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.sv-saved { color: var(--flint-sv-muted); animation: sv-confirm 2s var(--flint-sv-ease) both; }
+.sv-error { color: var(--flint-status-danger, var(--openbitfun-color-content-danger)); }
+.sv-drill, .sv-back, .sv-help, .sv-error button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-family: inherit;
+  &:focus-visible { outline: 2px solid var(--flint-sv-accent); outline-offset: -2px; }
+}
+.sv-help { vertical-align: middle; padding: 0 4px; color: var(--flint-sv-muted); }
+.sv-error button { text-decoration: underline; }
+.sv-drill {
+  border-radius: 10px;
+  .sv-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  mark { color: inherit; background: color-mix(in srgb, var(--flint-sv-warm) 28%, transparent); }
+}
+.sv-icon, .sv-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
+}
+.sv-icon { flex: none; width: 32px; height: 32px; border-radius: 9px; }
+.sv-pill { border-radius: 999px; padding: 3px 8px; font-size: var(--openbitfun-type-meta-font-size); }
+.sv-sub {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  animation: sv-push 180ms var(--flint-sv-ease) backwards;
+  > .openbitfun-config-page-layout { flex: 1; min-height: 0; }
+}
+.sv-back { align-self: flex-start; gap: 3px; margin: 16px 24px 0; padding: 4px; color: var(--flint-sv-muted); }
+.sv-back:hover { color: var(--flint-sv-accent); }
+/* Flat host for legacy ConfigPageSection / SettingsPage blocks inside .sv-sheet without card-in-card nesting. */
+.sv-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+  margin-bottom: 22px;
+  container: config-panel / inline-size;
+  --config-page-section-gap: 22px;
+  .openbitfun-config-page-layout {
+    height: auto;
+    overflow: visible;
+    background: transparent;
+    scrollbar-gutter: auto;
+    --config-page-content-bottom-padding: 0;
+    --config-page-section-gap: 22px;
+  }
+  .openbitfun-config-page-layout__scroll-end-spacer { display: none; }
+  .openbitfun-config-page-header { display: none; }
+  .openbitfun-config-page-content__inner {
+    padding: 0;
+    max-width: none;
+    margin: 0;
+  }
+  .openbitfun-config-page-section { gap: 8px; }
+  .openbitfun-config-page-section__title {
+    font-size: var(--openbitfun-type-heading-card-font-size);
+    font-weight: var(--openbitfun-type-heading-card-font-weight);
+  }
+  .openbitfun-config-page-section__header { margin-inline: 4px; }
+  .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
+    border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    border-radius: 12px;
+    background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
+    box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+    overflow: hidden;
+  }
+  .openbitfun-config-page-row { padding: 12px 16px; }
+  .openbitfun-config-page-row + .openbitfun-config-page-row {
+    border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  }
+  .openbitfun-terminal-config__content,
+  .openbitfun-logging-config__content {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+}
+.sv-embedded-page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+  container: config-panel / inline-size;
+  --config-page-section-gap: 22px;
+}
+[data-sv-flash] {
+  position: relative;
+  &::after {
+    content: '';
+    border-radius: 10px;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flint-sv-accent) 42%, transparent);
+    background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
+    animation: sv-flash 1000ms var(--flint-sv-ease) both;
+  }
+}
+@keyframes sv-push { from { opacity: 0; transform: translate3d(10px, 0, 0); } }
+@keyframes sv-confirm { 0%, 100% { opacity: 0; } 10%, 86% { opacity: 1; } }
+@keyframes sv-flash { 0%, 100% { opacity: 0; } 15%, 64% { opacity: 1; } }
+@container (max-width: 430px) {
+  .sv-row[data-width='input'], .sv-row[data-width='choice'] {
+    flex-direction: column;
+    align-items: flex-start;
+    .sv-control { width: 100%; text-align: start; }
+  }
+}
+@media (min-width: 761px) {
+  .openbitfun-settings-modal__surface .openbitfun-settings-modal__sidebar { flex-basis: 228px; min-width: 228px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sv-glide { transition: none; }
+  .sv-sub, .sv-saved, [data-sv-flash]::after { animation: none; }
+}

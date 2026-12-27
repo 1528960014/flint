@@ -8,6 +8,7 @@
  */
 
 import '@/app/scenes/settings/pages/data/ArchivedSessionsSettingsPage.scss';
+import { flowChatManager } from '@/flow_chat/services/FlowChatManager';
 import { sessionAPI } from '@/infrastructure/api/service-api/SessionAPI';
 import {
   ConfigMessage,
@@ -29,8 +30,8 @@ import { captureConfirmationAnchor, Button, Empty, Icon, OverflowText } from '@o
 import { Inbox, RotateCcw } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 
+import type { SettingsPageProps } from '../../settingsTypes';
 const log = createLogger('ArchivedSessionsSettingsPage');
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -157,10 +158,9 @@ const ArchivedRow: React.FC<ArchivedRowProps> = ({
 
 // ── Main component ─────────────────────────────────────────────────────────
 
-const ArchivedSessionsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+function ArchivedSessionsSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
   const { t } = useTranslation('common');
   const { t: tSettings } = useTranslation('settings');
-  const archivedAnchor = useSettingsSectionAnchor('archived');
   const { openedWorkspacesList } = useWorkspaceContext();
 
   const [loading, setLoading] = useState(true);
@@ -318,7 +318,6 @@ const ArchivedSessionsView: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       }));
       try {
         // Refresh the workspace sessions so the restored session appears in the sidebar immediately.
-        const { flowChatManager } = await import('@/flow_chat/services/FlowChatManager');
         await flowChatManager.refreshWorkspaceSessions({
           id: entry.workspaceId,
         });
@@ -486,7 +485,6 @@ const ArchivedSessionsView: React.FC<{ embedded?: boolean }> = ({ embedded = fal
 
   const section = (
     <ConfigPageSection
-      id={embedded ? archivedAnchor : undefined}
       title={t('nav.sessions.archivedSessions')}
       extra={headerExtra}
     >
@@ -557,12 +555,12 @@ const ArchivedSessionsView: React.FC<{ embedded?: boolean }> = ({ embedded = fal
               })}
             </>
           ) : null}
-        </ConfigPageSection>
+    </ConfigPageSection>
   );
 
   if (embedded) {
     return (
-      <div data-openbitfun-component="archived-sessions-config" data-openbitfun-part="root" className="archived-sessions-config">
+      <div data-openbitfun-component="archived-sessions-config" data-openbitfun-part="root" className="archived-sessions-config sv-embedded-page">
         {section}
       </div>
     );
@@ -574,13 +572,11 @@ const ArchivedSessionsView: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         title={t('nav.sessions.archivedSessions')}
         subtitle={tSettings('navigation.pages.archivedSessions.description', { defaultValue: '' }) || undefined}
       />
-      <ConfigPageContent>{section}</ConfigPageContent>
+      <ConfigPageContent>
+        {section}
+      </ConfigPageContent>
     </ConfigPageLayout>
   );
 };
-
-export const ArchivedSessionsSection: React.FC = () => <ArchivedSessionsView embedded />;
-
-const ArchivedSessionsSettingsPage: React.FC = () => <ArchivedSessionsView />;
 
 export default ArchivedSessionsSettingsPage;

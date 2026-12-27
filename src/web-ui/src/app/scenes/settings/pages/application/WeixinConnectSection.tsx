@@ -473,16 +473,16 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
             >
               {t('remoteDevices.actions.refresh')}
             </Button>
-            {!isLinked || status?.requires_login ? (
+            {isLinked && status?.requires_login ? (
               <Button
                 size="sm"
                 variant="primary"
                 leadingIcon={<QrCode size={14} />}
                 onClick={() => void startQrLogin()}
               >
-                {t('remoteDevices.weixin.scanConnect')}
+                {t('remoteDevices.weixin.rescan')}
               </Button>
-            ) : (
+            ) : isLinked ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -493,7 +493,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
               >
                 {t('remoteDevices.weixin.disconnect')}
               </Button>
-            )}
+            ) : null}
           </div>
         )}
       >

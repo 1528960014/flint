@@ -12,7 +12,7 @@ import { imageServiceFromSubscriptionModel } from './imageModels';
 import type { ImageServiceTestOutcome } from '@/infrastructure/api/service-api/MediaApi';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ get: vi.fn(), getModels: vi.fn(), update: vi.fn(), success: vi.fn(), error: vi.fn(), test: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), getModels: vi.fn(), update: vi.fn(), success: vi.fn(), error: vi.fn(), test: vi.fn(), listModelsByConfig: vi.fn() }));
 vi.mock('../../services/ConfigManager', () => ({ configManager: {
   hasCachedConfig: () => false, getCachedConfig: () => undefined,
   getConfig: mocks.get, getOptionalConfig: mocks.getModels, updateConfig: mocks.update, watch: () => () => {},
@@ -20,6 +20,7 @@ vi.mock('../../services/ConfigManager', () => ({ configManager: {
 vi.mock('@/shared/notification-system', () => ({ useNotification: () => ({ success: mocks.success, error: mocks.error }), notificationService: { success: mocks.success, error: mocks.error } }));
 vi.mock('../ModelSelectPresentation', () => ({ useModelSelectPresentation: () => ({ buildModelOption: (model: AIModelConfig) => ({ label: model.model_name, value: model.id }) }) }));
 vi.mock('react-i18next', async original => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/infrastructure/api', () => ({ aiApi: { listModelsByConfig: mocks.listModelsByConfig } }));
 vi.mock('@/infrastructure/api/service-api/MediaApi', () => ({ mediaAPI: { testImageGenerationService: mocks.test } }));
 vi.mock('@/infrastructure/i18n', () => ({ useI18n: () => ({ t: (key: string) => key, formatNumber: String }) }));
 
@@ -71,7 +72,7 @@ describe('image models in model settings', () => {
     mocks.get.mockReset().mockImplementation(async () => media);
     mocks.getModels.mockReset().mockResolvedValue([subscription]);
     mocks.update.mockReset().mockImplementation(async (_path, update) => { media = update(media); return media; });
-    mocks.success.mockReset(); mocks.error.mockReset(); mocks.test.mockReset();
+    mocks.success.mockReset(); mocks.error.mockReset(); mocks.test.mockReset(); mocks.listModelsByConfig.mockReset();
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   });
   afterEach(() => { act(() => root.unmount()); host.remove(); activateSurface('local'); });
@@ -426,5 +427,27 @@ describe('image models in model settings', () => {
     await act(async () => { nextModels.resolve([]); });
     expect(settings.configuredModels).toEqual([]);
     expect(settings.credentials).toEqual([]);
+  });
+
+  it('fetches remote models in ImageGenerationEditor, ranks image models first, and fills model_name on click', async () => {
+    mocks.listModelsByConfig.mockResolvedValueOnce([
+      { id: 'gpt-4o-mini' },
+      { id: 'gpt-image-1' },
+      { id: 'flux-schnell' },
+    ]);
+    const editor = await openSavedEditor();
+    const fetchBtn = [...editor.querySelectorAll<HTMLButtonElement>('button')].find(el => /Fetch models|获取模型/.test(el.textContent ?? ''))!;
+    await click(fetchBtn);
+    expect(mocks.listModelsByConfig).toHaveBeenCalledWith({
+      base_url: 'https://images.example/v1',
+      api_key: 'saved-image-key',
+      provider: 'openai',
+    });
+    const chips = [...editor.querySelectorAll<HTMLButtonElement>('[data-testid="image-remote-models"] button')];
+    expect(chips.map(el => el.textContent)).toEqual(['gpt-image-1', 'flux-schnell', 'gpt-4o-mini']);
+    await click(chips[1]);
+    const field = [...editor.querySelectorAll<HTMLElement>('.openbitfun-config-page-row')]
+      .find(element => element.textContent?.includes('wizard.fields.modelName.label'))!.querySelector<HTMLInputElement>('input')!;
+    expect(field.value).toBe('flux-schnell');
   });
 });

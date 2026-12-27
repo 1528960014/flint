@@ -2,6 +2,26 @@ import { invokePrepared } from './invokePrepared';
 import { workspaceScopedRequest } from './legacyWorkspaceCompatibility';
  
 
+import {
+  describeConfigV2,
+  getConfigHealthV2,
+  patchConfigV2,
+  secretClearV2,
+  secretSetV2,
+  secretStatusV2,
+  type ConfigPatchRequest,
+} from './ConfigV2API';
+export type {
+  ConfigDescriptorV2,
+  ConfigHealthReportV2,
+  ConfigPatchErrorItem,
+  ConfigPatchOp,
+  ConfigPatchRequest,
+  ConfigPatchResponse,
+  SecretStateV2,
+  SecretStatusV2,
+  SecretStorageV2,
+} from './ConfigV2API';
 import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
@@ -206,6 +226,30 @@ export class ConfigAPI {
     } catch (error) {
       throw createTauriCommandError('set_config', error, { path, value: path === 'app.skill_market' ? '[redacted]' : value });
     }
+  }
+
+  async patchConfig(request: ConfigPatchRequest) {
+    return await patchConfigV2(request);
+  }
+
+  async describeConfig() {
+    return await describeConfigV2();
+  }
+
+  async getConfigHealth() {
+    return await getConfigHealthV2();
+  }
+
+  async secretStatus(key: string) {
+    return await secretStatusV2(key);
+  }
+
+  async secretSet(key: string, value: string) {
+    return await secretSetV2(key, value);
+  }
+
+  async secretClear(key: string) {
+    return await secretClearV2(key);
   }
 
   async getWebSearchCredentialStatus(provider: string): Promise<WebSearchCredentialStatus> {

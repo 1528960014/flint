@@ -39,7 +39,7 @@ describe('settings scroll restoration', () => {
     viewport().dispatchEvent(new Event('wheel', { bubbles: true }));
     viewport().scrollTop = 240;
     viewport().dispatchEvent(new Event('scroll'));
-    render('ai.execution');
+    render('tools.automation');
     expect(viewport().scrollTop).toBe(0);
     render('application.general', false, false);
     expect(viewport().scrollTop).toBe(0);
@@ -55,18 +55,18 @@ describe('settings scroll restoration', () => {
   });
 
   it('lets section links own scrolling and clears positions when the device activation changes', () => {
-    render('ai.execution');
+    render('tools.automation');
     viewport().dispatchEvent(new Event('pointerdown', { bubbles: true }));
     viewport().scrollTop = 240;
     viewport().dispatchEvent(new Event('scroll'));
     render('application.general');
-    render('ai.execution', true);
+    render('tools.automation', true);
     expect(viewport().scrollTop).toBe(0);
     viewport().scrollTop = 90;
     resize();
     expect(viewport().scrollTop).toBe(90);
     epoch += 1;
-    render('ai.execution');
+    render('tools.automation');
     expect(viewport().scrollTop).toBe(0);
   });
 });

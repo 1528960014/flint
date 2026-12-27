@@ -41,3 +41,51 @@
   object-fit: contain;
   border-radius: var(--openbitfun-radius-sm);
 }
+
+/* Explicit local rules so ImageGenerationSection never depends on legacy ModelSettingsPage.scss. */
+.openbitfun-model-settings__import-row,
+.openbitfun-model-settings__import-heading,
+.openbitfun-model-settings__import-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  min-width: 0;
+}
+
+.openbitfun-model-settings__import-row {
+  width: 100%;
+  justify-content: space-between;
+  > [data-openbitfun-component='button'] { flex-shrink: 0; }
+}
+
+.openbitfun-model-settings__import-heading,
+.openbitfun-model-settings__import-summary {
+  flex-wrap: wrap;
+}
+
+.openbitfun-model-settings__import-summary {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.openbitfun-model-settings__acquisition-row > .openbitfun-config-page-row__meta,
+.openbitfun-model-settings__mode-row > .openbitfun-config-page-row__meta {
+  max-width: none;
+}
+
+.openbitfun-image-settings__fetch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--openbitfun-space-2);
+  width: 100%;
+  > :first-child { flex: 1; min-width: 0; }
+  > button { flex-shrink: 0; }
+}
+
+.openbitfun-image-settings__model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

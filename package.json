@@ -1,7 +1,7 @@
 {
   "name": "OpenBitFun",
   "private": true,
-  "version": "1.3.3",
+  "version": "1.3.4",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -61,6 +61,7 @@
     "desktop:tauri-coupling-audit": "node scripts/audit-tauri-coupling.mjs",
     "theme:visual-contract": "node scripts/validate-theme-visual-contract.mjs",
     "appearance:contract-audit": "node --test scripts/appearance-dom-contracts.test.mjs && node scripts/audit-appearance-contracts.mjs",
+    "settings:v2:audit": "node scripts/audit-settings-v2.mjs",
     "flowchat:log:analyze": "node scripts/diagnostics/analyze-flowchat-log.mjs",
     "flowchat:log:analyze:test": "node --test scripts/diagnostics/analyze-flowchat-log.test.mjs",
     "product:identity:audit": "node scripts/product-identity-audit.mjs",

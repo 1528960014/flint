@@ -25,8 +25,6 @@ vi.mock(import('@/infrastructure/runtime'), async original => ({
   isDesktopRuntime: () => mocks.desktop,
 }));
 vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: String, formatDate: () => 'date' } }));
-vi.mock('./BackupImportSettingsPage', () => ({ BackupImportSection: () => null }));
-vi.mock('./ArchivedSessionsSettingsPage', () => ({ ArchivedSessionsSection: () => null }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
   initReactI18next: { type: '3rdParty', init: () => {} },

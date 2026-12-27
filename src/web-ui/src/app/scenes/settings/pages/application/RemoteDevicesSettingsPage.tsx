@@ -38,9 +38,8 @@ const log = createLogger('RemoteDevicesSettingsPage');
 
 type SimpleAuthKind = 'Agent' | 'PrivateKey' | 'Password';
 
-export const RemoteDevicesSection: React.FC = () => {
+const RemoteDevicesSettingsPage: React.FC = () => {
   const { t } = useTranslation('settings');
-  const remoteAnchor = useSettingsSectionAnchor('remote-devices');
   const weixinAnchor = useSettingsSectionAnchor('weixin');
   const notification = useNotification();
   const [connections, setConnections] = useState<SavedConnection[]>([]);
@@ -211,8 +210,8 @@ export const RemoteDevicesSection: React.FC = () => {
   }, [notification, t]);
 
   return (
-    <>
-      <ConfigPageSectionStack id={remoteAnchor}>
+    <SettingsPage pageId="application.remote">
+      <ConfigPageSectionStack>
         <ConfigPageSection
           title={t('remoteDevices.ssh.title', { defaultValue: 'SSH 远程主机' })}
           description={t('remoteDevices.ssh.description', { defaultValue: '统一查看、添加、测试与管理本机已保存的 SSH 连接（工作区与 ACP 远程视图共用）' })}
@@ -454,14 +453,8 @@ export const RemoteDevicesSection: React.FC = () => {
           </Button>
         </DialogFooter>
       </Dialog>
-    </>
+    </SettingsPage>
   );
 };
-
-const RemoteDevicesSettingsPage: React.FC = () => (
-  <SettingsPage pageId="tools.desktop-control">
-    <RemoteDevicesSection />
-  </SettingsPage>
-);
 
 export default RemoteDevicesSettingsPage;

@@ -367,18 +367,20 @@ describe('SettingsHotReload: real ConfigManager hot-reload, write-failure rollba
     expect(useSettingsStore.getState().activePageId).toBe('ai.models');
     expect(container.querySelector('[data-testid="settings-page-models"]')).not.toBeNull();
 
-    // Mark draft clean, verify Escape inside search input stays local, then unconsumed Escape dismisses modal and restores focus to opener.
+    // Mark draft clean, verify Escape inside a non-empty search input stays local, then empty search Escape dismisses modal and restores focus to opener.
     await act(async () => {
       updateSettingsDraft('hot-reload-draft', { dirty: false });
     });
     const searchInput = container.querySelector<HTMLInputElement>('[data-testid="settings-search-input"]')!;
+    searchInput.value = 'proxy';
     await act(async () => {
       searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(useSceneStore.getState().activeTabId).toBe('settings');
 
+    searchInput.value = '';
     await act(async () => {
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(useSceneStore.getState().activeTabId).toBe('git');
 

@@ -25,6 +25,8 @@ interface SettingsPageProps extends React.HTMLAttributes<HTMLDivElement> {
    */
   askAiPrompt?: string;
   askAiLabel?: string;
+  /** When embedded inside a v2 .sv-sheet host, skip the duplicate outer layout and header. */
+  embedded?: boolean;
   children: React.ReactNode;
 }
 
@@ -55,6 +57,7 @@ export function SettingsPage({
   headerExtra,
   askAiPrompt,
   askAiLabel,
+  embedded = false,
   children,
   ...props
 }: SettingsPageProps) {
@@ -86,6 +89,14 @@ export function SettingsPage({
       ) : null}
     </div>
   ) : undefined;
+
+  if (embedded) {
+    return (
+      <div className="sv-embedded-page" {...props}>
+        {children}
+      </div>
+    );
+  }
 
   return (
     <ConfigPageLayout {...props}>

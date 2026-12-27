@@ -14,18 +14,15 @@ import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
 import { SettingsPage } from '../shared/SettingsPage';
 import { VoiceInputSettingsSection } from './VoiceInputSettingsSection';
 
-export const MediaVoiceSection: React.FC = () => {
+const MediaVoiceSettingsPage: React.FC = () => {
   const { t: tMedia } = useTranslation('settings/media');
-  const voiceAnchor = useSettingsSectionAnchor('voice-input');
   const imageAnchor = useSettingsSectionAnchor('image-generation');
   const imageSettings = useImageGenerationSettings();
 
   return (
-    <>
+    <SettingsPage pageId="ai.media" hideSubtitle>
       <ConfigPageSectionStack>
-        <div id={voiceAnchor}>
-          <VoiceInputSettingsSection />
-        </div>
+        <VoiceInputSettingsSection />
 
         <ConfigPageSection id={imageAnchor} title={tMedia('title')} description={tMedia('subtitle')}>
           <ImageGenerationAcquisitionRow settings={imageSettings} />
@@ -34,14 +31,8 @@ export const MediaVoiceSection: React.FC = () => {
       </ConfigPageSectionStack>
 
       <ImageGenerationDialogs settings={imageSettings} />
-    </>
+    </SettingsPage>
   );
 };
-
-const MediaVoiceSettingsPage: React.FC = () => (
-  <SettingsPage pageId="ai.session" hideSubtitle>
-    <MediaVoiceSection />
-  </SettingsPage>
-);
 
 export default MediaVoiceSettingsPage;

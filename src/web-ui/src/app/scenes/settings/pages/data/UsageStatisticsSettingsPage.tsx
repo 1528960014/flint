@@ -38,8 +38,7 @@ import {
   Tooltip,
 } from '@openbitfun/ui';
 import { BarChart3 } from 'lucide-react';
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 type DistributionKind = 'model' | 'group' | 'endpoint';
 
@@ -382,12 +381,12 @@ function UsageDetails({ stats, timeZone }: { stats: UsageStatistics; timeZone: s
   );
 }
 
+import type { SettingsPageProps } from '../../settingsTypes';
 const usageSnapshot = createSettingsReadCache<UsageStatistics>();
 
-const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+function UsageStatisticsSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
   const { t, resolvedTimeZone: timeZone, formatNumber } = useI18n('settings/usage');
   const { t: tSettings } = useI18n('settings');
-  const usageAnchor = useSettingsSectionAnchor('usage');
   const [timeRange, setTimeRange] = useState<UsageTimeRange>('thisMonth');
   const [initialStats] = useState(() => usageSnapshot.peek(JSON.stringify(['thisMonth', timeZone])) ?? null);
   const [stats, setStats] = useState<UsageStatistics | null>(initialStats);
@@ -457,7 +456,7 @@ const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   );
 
   const stack = (
-    <ConfigPageSectionStack id={embedded ? usageAnchor : undefined}>
+    <ConfigPageSectionStack>
       {(hasLoadedRef.current || loading) && <UsageActivityHeatmap refreshKey={activityRefreshKey} />}
 
       <ConfigPageSection
@@ -466,7 +465,7 @@ const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         data-openbitfun-component="usage-statistics-config"
         data-openbitfun-part="overview"
       >
-            <ConfigPageRow label={t('timeRange.label')} align="center">
+            <ConfigPageRow label={t('timeRange.label')} align="center" data-setting-row="usage.range">
               <Select
                 size="sm"
                 value={timeRange}
@@ -522,11 +521,7 @@ const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = fals
 
   if (embedded) {
     return (
-      <div
-        className="openbitfun-usage-stats"
-        data-openbitfun-component="usage-statistics-config"
-        data-openbitfun-part="root"
-      >
+      <div className="openbitfun-usage-stats sv-embedded-page" data-openbitfun-component="usage-statistics-config" data-openbitfun-part="root">
         {stack}
       </div>
     );
@@ -543,13 +538,11 @@ const UsageStatisticsView: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         subtitle={tSettings('navigation.pages.usage.description', { defaultValue: '' }) || undefined}
         extra={refreshButton}
       />
-      <ConfigPageContent>{stack}</ConfigPageContent>
+      <ConfigPageContent>
+        {stack}
+      </ConfigPageContent>
     </ConfigPageLayout>
   );
 };
-
-export const UsageStatisticsSection: React.FC = () => <UsageStatisticsView embedded />;
-
-const UsageStatisticsSettingsPage: React.FC = () => <UsageStatisticsView />;
 
 export default UsageStatisticsSettingsPage;

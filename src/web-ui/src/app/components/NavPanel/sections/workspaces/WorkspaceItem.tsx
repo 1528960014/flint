@@ -99,6 +99,11 @@ const PortForwardDialog = lazyWithRecovery(() =>
 const AssistantSessionHistory = lazyWithRecovery(() => import('./AssistantSessionHistory'));
 const WorkspaceSessionBatchModal = lazyWithRecovery(() => import('./WorkspaceSessionBatchModal'));
 const ScheduledJobsModal = lazyWithRecovery(() => import('@/app/components/scheduled-jobs/ScheduledJobsModal'));
+const WorkspaceSettingsDialog = lazyWithRecovery(() =>
+  import('@/app/scenes/settings/v2/workspace/WorkspaceSettingsDialog').then((module) => ({
+    default: module.WorkspaceSettingsDialog,
+  }))
+);
 
 function useDelayedPendingIndicator(pending: boolean): boolean {
   const [visible, setVisible] = useState(false);
@@ -218,6 +223,7 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
   const [scheduledJobsModalOpen, setScheduledJobsModalOpen] = useState(false);
   const [sessionBatchModalOpen, setSessionBatchModalOpen] = useState(false);
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
 
   useEffect(() => {
     if (collapseAllRequestId > 0) {
@@ -922,6 +928,22 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
     setMenuOpen(false);
     useSceneStore.getState().openScene(projectResourceSceneId({ surfaceId: getActiveSurfaceId(), workspaceId: workspace.id }));
   }, [workspace.id]);
+
+  const handleOpenWorkspaceSettings = useCallback(async () => {
+    setMenuOpen(false);
+    if (!isActive) {
+      try {
+        await setActiveWorkspace(workspace.id);
+      } catch (error) {
+        notificationService.error(
+          error instanceof Error ? error.message : t('nav.workspaces.openFailed', { defaultValue: 'Failed to activate workspace' }),
+          { duration: 4000 },
+        );
+        return;
+      }
+    }
+    setWorkspaceSettingsOpen(true);
+  }, [isActive, setActiveWorkspace, t, workspace.id]);
 
   const handleCreateTerminal = useCallback(() => {
     setMenuOpen(false);
@@ -1673,6 +1695,13 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
                 <MenuItem leading={<Icon name="clock" size="sm" />} onClick={handleOpenScheduledJobs}>
                   {t('nav.scheduledJobs.open')}
                 </MenuItem>
+                <MenuItem
+                  leading={<Icon glyph={Settings2} size="sm" />}
+                  onClick={() => { void handleOpenWorkspaceSettings(); }}
+                  data-testid="nav-workspace-menu-settings"
+                >
+                  {t('nav.workspaces.actions.workspaceSettings', { defaultValue: 'Workspace settings' })}
+                </MenuItem>
                 {portForwardConnectionId ? (
                   <MenuItem
                     leading={<Icon glyph={Network} size="sm" />}
@@ -1820,6 +1849,14 @@ const WorkspaceItem: React.FC<WorkspaceItemProps> = ({
           />
         </Suspense>
       </RetainedMountBoundary>
+      {workspaceSettingsOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceSettingsDialog
+            open={workspaceSettingsOpen}
+            onClose={() => setWorkspaceSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

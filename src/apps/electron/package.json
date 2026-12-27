@@ -1,6 +1,6 @@
 {
   "name": "@flint/electron-shell",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "author": "OpenBitFun Team",
   "private": true,
   "type": "module",
@@ -24,11 +24,11 @@
     "verify:daemon": "node verify-daemon.mjs",
     "stage:daemon": "node stage-daemon.mjs",
     "pack:dir": "npm run build && npm run prepare:daemon && electron-builder --config electron-builder.yml --dir",
-    "dist:win": "npm run build && npm run prepare:daemon && electron-builder --config electron-builder.yml --win nsis portable",
-    "dist:mac": "npm run build && npm run prepare:daemon && electron-builder --config electron-builder.yml --mac dmg zip",
-    "dist:mac:arm64": "npm run build && node build-daemon.mjs --stage --target aarch64-apple-darwin --profile flint-release && electron-builder --config electron-builder.yml --mac dmg zip --arm64",
-    "dist:mac:x64": "npm run build && node build-daemon.mjs --stage --target x86_64-apple-darwin --profile flint-release && electron-builder --config electron-builder.yml --mac dmg zip --x64",
-    "dist:mac:dir": "npm run build && npm run prepare:daemon && electron-builder --config electron-builder.yml --mac dir",
+    "dist:win": "npm run build && npm run prepare:daemon && npm run prepare:node:win:x64 && electron-builder --config electron-builder.yml --win nsis portable --x64",
+    "dist:mac": "npm run build && node build-daemon.mjs --stage --target aarch64-apple-darwin --profile flint-release && npm run prepare:node:mac:arm64 && electron-builder --config electron-builder.yml --mac dmg zip --arm64",
+    "dist:mac:arm64": "npm run build && node build-daemon.mjs --stage --target aarch64-apple-darwin --profile flint-release && npm run prepare:node:mac:arm64 && electron-builder --config electron-builder.yml --mac dmg zip --arm64",
+    "dist:mac:x64": "node -e \"console.warn('[dist:mac:x64] WARNING: macOS x64 does NOT bundle Node.js 22+; users must install system Node.js 22+ manually.')\" && npm run build && node build-daemon.mjs --stage --target x86_64-apple-darwin --profile flint-release && electron-builder --config electron-builder.yml --mac dmg zip --x64",
+    "dist:mac:dir": "npm run build && node build-daemon.mjs --stage --target aarch64-apple-darwin --profile flint-release && npm run prepare:node:mac:arm64 && electron-builder --config electron-builder.yml --mac --dir --arm64",
     "dist:linux": "npm run build && npm run prepare:daemon && electron-builder --config electron-builder.yml --linux AppImage",
     "package:dir": "npm run pack:dir",
     "package:win": "npm run dist:win",
@@ -36,7 +36,10 @@
     "package:mac:arm64": "npm run dist:mac:arm64",
     "package:mac:x64": "npm run dist:mac:x64",
     "package:mac:dir": "npm run dist:mac:dir",
-    "package:linux": "npm run dist:linux"
+    "package:linux": "npm run dist:linux",
+    "prepare:node": "node ../../../scripts/prepare-node-runtime.mjs",
+    "prepare:node:win:x64": "node ../../../scripts/prepare-node-runtime.mjs --target win32-x64",
+    "prepare:node:mac:arm64": "node ../../../scripts/prepare-node-runtime.mjs --target aarch64-apple-darwin"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

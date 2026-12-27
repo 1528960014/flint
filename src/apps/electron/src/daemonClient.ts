@@ -17,13 +17,6 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 50;
 // Only the interactive Chrome approval command gets this longer deadline. Leave
 // room for the daemon to report a CLI timeout over stdio before the UI expires.
 const SLIPWING_CONNECT_RPC_TIMEOUT_MS = 130_000;
-// Downloading and extracting large managed browser kernels (e.g. ~1.3 GiB
-// Camoufox/Camoucat archives) routinely exceeds the ordinary 120s IPC deadline.
-// Progress streams via host events while remaining bounded by this ceiling.
-const FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS = 30 * 60_000;
-// External npm CLI upgrades run with a 180s managed timeout in Rust; give the
-// stdio bridge a matching 200s budget so the daemon always reports its own error first.
-const ACP_CLI_UPDATE_RPC_TIMEOUT_MS = 200_000;
 const RESTART_STABLE_MS = 30_000;
 const LAGGED_EVENT = 'flint://event-stream-lagged';
 
@@ -308,6 +301,47 @@ export function resolveBundledDshProfileDir(
 }
 
 /**
+ * 定位随包内置的独立 Node.js 22+ 单可执行文件，覆盖 Electron 安装版/便携版/macOS `.app`
+ * （`<resources>/node/node(.exe)`）以及 Tauri / 同级目录布局。
+ */
+export function resolveBundledNodeBin(
+  options: ResolveBundledResourceOptions = {},
+): string | undefined {
+  const platform = options.platform ?? process.platform;
+  const resourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
+  const binaryName = platform === 'win32' ? 'node.exe' : 'node';
+  const candidates: string[] = [];
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'node', binaryName));
+    candidates.push(path.join(resourcesPath, 'resources', 'node', binaryName));
+  }
+  if (options.binaryPath) {
+    const binDir = path.dirname(options.binaryPath);
+    const parentDir = path.dirname(binDir);
+    const isStandardElectronBinLayout =
+      path.basename(binDir).toLowerCase() === 'bin' &&
+      path.basename(parentDir).toLowerCase() === 'resources';
+    if (isStandardElectronBinLayout) {
+      candidates.push(path.join(parentDir, 'node', binaryName));
+      candidates.push(path.join(parentDir, 'resources', 'node', binaryName));
+    }
+    candidates.push(path.join(binDir, 'node', binaryName));
+    candidates.push(path.join(binDir, 'resources', 'node', binaryName));
+  }
+
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = path.resolve(candidate);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    if (isExistingFile(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
  * macOS GUI apps launched from Finder/Dock inherit a minimal launchd PATH
  * (`/usr/bin:/bin:/usr/sbin:/sbin`), missing Homebrew, Node, Cargo, and user
  * CLI shims. Append standard macOS tool directories (preserving existing order
@@ -381,6 +415,13 @@ export function buildDaemonSpawnEnv(
     const dshProfileDir = resolveBundledDshProfileDir(options);
     if (dshProfileDir) {
       merged.OPENBITFUN_DSH_PROFILE_DIR = dshProfileDir;
+    }
+  }
+
+  if (!merged.FLINT_NODE_BIN?.trim() && !merged.FLINT_BUNDLED_NODE_PATH?.trim()) {
+    const bundledNode = resolveBundledNodeBin(options);
+    if (bundledNode) {
+      merged.FLINT_NODE_BIN = bundledNode;
     }
   }
 
@@ -721,13 +762,7 @@ export class FlintDaemonClient {
 
   async invoke<T = unknown>(
     command: string, params?: Record<string, unknown>,
-    timeoutMs = command === 'slipwing_browser_connect'
-      ? SLIPWING_CONNECT_RPC_TIMEOUT_MS
-      : command === 'fingerprint_browser_install'
-        ? FINGERPRINT_BROWSER_INSTALL_RPC_TIMEOUT_MS
-        : command === 'update_acp_client'
-          ? ACP_CLI_UPDATE_RPC_TIMEOUT_MS
-          : this.timeoutMs,
+    timeoutMs = command === 'slipwing_browser_connect' ? SLIPWING_CONNECT_RPC_TIMEOUT_MS : this.timeoutMs,
   ): Promise<T> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fffffff) {
       throw new RangeError('Invalid daemon request timeout (expected 0–2147483647 ms)');

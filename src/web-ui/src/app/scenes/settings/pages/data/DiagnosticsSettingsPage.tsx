@@ -12,12 +12,12 @@ import { peerHostRefusalMessage } from '@/infrastructure/peer-device/peerHostRef
 import { createLogger } from '@/shared/utils/logger';
 import { Alert, Button, ConfirmDialog, Disclosure, IconButton, Input, Select, Switch, Tooltip } from '@openbitfun/ui';
 import { Archive, FolderOpen } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+import type { SettingsPageProps } from '../../settingsTypes';
+import { useSettingsStore } from '../../settingsStore';
 import { SettingsPage } from '../shared/SettingsPage';
 import { loggingLevelSavedMessageKey } from './loggingLevelMessage';
-import { UsageStatisticsSection } from './UsageStatisticsSettingsPage';
 const loggingRuntime = createSettingsReadCache<RuntimeLoggingInfo>();
 
 const log = createLogger('DiagnosticsSettingsPage');
@@ -49,6 +49,11 @@ function LoggingSection() {
   const [openingFolder, setOpeningFolder] = useState(false);
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const [exportConfirmOpen, setExportConfirmOpen] = useState(false);
+  const targetRowId = useSettingsStore(s => s.location?.rowId);
+  const [advancedOpen, setAdvancedOpen] = useState(() => targetRowId === 'diagnostics.trace');
+  useEffect(() => {
+    if (targetRowId === 'diagnostics.trace') setAdvancedOpen(true);
+  }, [targetRowId]);
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const levelOptions = useMemo(
@@ -230,6 +235,7 @@ function LoggingSection() {
             label={t('logging.sections.level')}
             description={t('logging.level.description')}
             align="center"
+            data-setting-row="diagnostics.level"
           >
             <Select
               value={configLevel}
@@ -300,12 +306,17 @@ function LoggingSection() {
             </Button>
           </ConfigPageRow>
         </ConfigPageSection>
-        <Disclosure summary={tSettings('diagnosticsExtra.advancedTracingTitle', { defaultValue: '高级追踪（模型报文与 FlowChat 诊断）' })}>
-          <ConfigPageSection bodySurface={false} title={tSettings('diagnosticsExtra.devSwitchesTitle', { defaultValue: '开发期诊断开关' })}>
+        <Disclosure
+          open={advancedOpen}
+          onOpenChange={setAdvancedOpen}
+          summary={tSettings('diagnosticsExtra.advancedTracingTitle', { defaultValue: '高级追踪（模型报文与 FlowChat 诊断）' })}
+        >
+          <ConfigPageSection title={tSettings('diagnosticsExtra.devSwitchesTitle', { defaultValue: '开发期诊断开关' })}>
             <ConfigPageRow
               label={tSettings('diagnosticsExtra.modelExchangeLabel', { defaultValue: '模型请求 / 响应报文追踪' })}
               description={tSettings('diagnosticsExtra.modelExchangeDesc', { defaultValue: '记录模型接口请求与响应报文，便于排查接口与工具调用问题' })}
               align="center"
+              data-setting-row="diagnostics.trace"
             >
               <Select
                 size="sm"
@@ -373,15 +384,8 @@ function LoggingSection() {
     </div>
   );
 }
-const DiagnosticsSettingsPage: React.FC = () => {
-  const diagnosticsAnchor = useSettingsSectionAnchor('diagnostics');
-  return (
-    <SettingsPage pageId="data.diagnostics" data-openbitfun-component="application-settings" data-openbitfun-part="root">
-      <UsageStatisticsSection />
-      <div id={diagnosticsAnchor}>
-        <LoggingSection />
-      </div>
-    </SettingsPage>
-  );
-};
+function DiagnosticsSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
+
+  return <SettingsPage pageId="data.diagnostics" embedded={embedded} data-openbitfun-component="application-settings" data-openbitfun-part="root"><LoggingSection /></SettingsPage>;
+}
 export default DiagnosticsSettingsPage;

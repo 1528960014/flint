@@ -116,6 +116,11 @@ external/
 # Downloaded Flashgrep release assets (metadata stays tracked).
 /resources/flashgrep/flashgrep-*
 /resources/flashgrep/*.download-*
+# Downloaded bundled Node.js 22 LTS runtime assets (VERSION.json stays tracked).
+/resources/node/win32-x64/
+/resources/node/darwin-arm64/
+/resources/node/*.download-*
+/resources/node/.staging-*
 
 # Local HarmonyOS PC scaffold build output and signing material under
 # src/apps/ohos. Written per-directory for the same reason as the Gradle block

@@ -76,7 +76,7 @@
         "description": "連線 MCP 服務、設定網頁搜尋引擎、可選模組與 Skill 市集"
       },
       "acp": {
-        "label": "外部智慧體",
+        "label": "ACP",
         "description": "接入本機或 SSH 外部智慧體，並管理 Antigravity 帳號池"
       },
       "modules": {

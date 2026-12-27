@@ -336,6 +336,19 @@ const ModelSettingsPage: React.FC = () => {
     SelectedModelDraft,
     'key' | 'reasoning' | 'reasoningProjectionCatalog' | 'reasoningProjectionSnapshot'
   > | null>(null);
+  const resetEditorPanels = useCallback(() => {
+    setModelPickerOpen(false);
+    manualModelInputActiveRef.current = false;
+    setIsAddingCustomModel(false);
+    setManualModelInput('');
+    setManagingSubscriptionProvider(null);
+    returnSubscriptionFocusRef.current = false;
+    setModelPanelDraftKey(null);
+    modelPanelInitialRef.current = null;
+    returnModelFocusKeyRef.current = null;
+    setReasoningPanelDraftKey(null);
+    reasoningPanelInitialRef.current = null;
+  }, []);
   useEffect(() => {
     const draftKey = returnModelFocusKeyRef.current;
     if (isEditing && !modelPanelDraftKey && !reasoningPanelDraftKey && draftKey) {
@@ -695,20 +708,6 @@ const ModelSettingsPage: React.FC = () => {
     onSurfaceReset: handleDiscoverySurfaceReset,
     t,
   });
-
-  const resetEditorPanels = useCallback(() => {
-    setModelPickerOpen(false);
-    manualModelInputActiveRef.current = false;
-    setIsAddingCustomModel(false);
-    setManualModelInput('');
-    setManagingSubscriptionProvider(null);
-    returnSubscriptionFocusRef.current = false;
-    setModelPanelDraftKey(null);
-    modelPanelInitialRef.current = null;
-    returnModelFocusKeyRef.current = null;
-    setReasoningPanelDraftKey(null);
-    reasoningPanelInitialRef.current = null;
-  }, [setModelPickerOpen]);
 
   useEffect(() => {
     let disposed = false;
@@ -3869,7 +3868,6 @@ const ModelSettingsPage: React.FC = () => {
             <div className="openbitfun-model-settings__advanced-sections">
               <ConfigPageSection
                 id={streamTimeoutAnchor}
-                bodySurface={false}
                 title={t('streamIdleTimeout.title')}
                 description={isZh
                   ? '上方显示已保存设置在新会话中的等待上限。首次响应同时受空闲超时限制。'
@@ -3927,7 +3925,6 @@ const ModelSettingsPage: React.FC = () => {
               </ConfigPageSection>
 
               <ConfigPageSection
-                bodySurface={false}
                 title={tDefault('sections.proxy')}
               >
                 <ConfigPageRow
@@ -3939,7 +3936,7 @@ const ModelSettingsPage: React.FC = () => {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => useSettingsStore.getState().openDestination({ pageId: 'application.general', sectionId: 'proxy' })}
+                    onClick={() => useSettingsStore.getState().openPage('application.network')}
                   >
                     {t('openNetworkProxyPage', { defaultValue: '前往网络与代理' })}
                   </Button>
@@ -4018,7 +4015,7 @@ const ModelSettingsPage: React.FC = () => {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => useSettingsStore.getState().openDestination({ pageId: 'ai.session', sectionId: 'voice-input' })}
+                onClick={() => useSettingsStore.getState().openPage('ai.media')}
               >
                 {t('openMediaVoicePage', { defaultValue: '前往语音与媒体' })}
               </Button>

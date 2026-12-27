@@ -71,22 +71,24 @@ function formatAcpJsonText(raw: string): string {
   return raw || JSON.stringify({ acpClients: {} }, null, 2);
 }
 
-const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
+const ExternalAgentsSettingsPage: React.FC<SettingsPageProps & { embedded?: boolean }> = ({
   viewId,
   navigationRequestId,
+  embedded = false,
 }) => {
   const { t } = useI18n('settings/acp-agents');
   const { t: tSettings } = useI18n('settings');
   const { success: notifySuccess } = useNotification();
   const setActiveView = useSettingsStore((state) => state.setActiveView);
 
-  const [lastNonJsonView, setLastNonJsonView] = useState<'local' | 'ssh'>(
-    viewId === 'ssh' ? 'ssh' : 'local',
+  const [lastNonJsonView, setLastNonJsonView] = useState<'local' | 'accounts' | 'ssh'>(
+    viewId === 'ssh' ? 'ssh' : viewId === 'accounts' ? 'accounts' : 'local',
   );
   // Only the committed route opens/closes the dialog. A requested view change
   // can still be cancelled by the settings draft guard.
   const jsonModalOpen = viewId === 'json';
-  const configView = jsonModalOpen ? lastNonJsonView : viewId === 'ssh' ? 'ssh' : 'local';
+  const effectiveView = jsonModalOpen ? lastNonJsonView : viewId === 'ssh' ? 'ssh' : viewId === 'accounts' ? 'accounts' : 'local';
+  const configView: 'local' | 'ssh' = effectiveView === 'ssh' ? 'ssh' : 'local';
   const [surface] = useState(getActiveSurfaceScope);
   const [jsonInitialValue, setJsonInitialValue] = useState('');
   const [jsonLoading, setJsonLoading] = useState(true);
@@ -115,12 +117,12 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
 
   useLayoutEffect(() => {
     if (!jsonModalOpen) {
-      setLastNonJsonView(configView);
+      setLastNonJsonView(effectiveView);
       return;
     }
     void loadAcpJson();
     return () => { loadSeqRef.current += 1; };
-  }, [configView, jsonModalOpen, loadAcpJson]);
+  }, [effectiveView, jsonModalOpen, loadAcpJson]);
 
   const handleSaveAcpJson = useCallback(
     async (nextJson: string): Promise<boolean> => {
@@ -149,12 +151,13 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps> = ({
         navigationRequestId={navigationRequestId}
         onViewChange={setActiveView}
         settingsDraftEnabled
+        presentation={embedded ? 'embedded' : 'page'}
         viewId={configView}
         localTopSlot={(
           <Disclosure
-            key={viewId === 'accounts' ? 'accounts-open' : 'accounts'}
+            key={effectiveView === 'accounts' ? 'accounts-open' : 'accounts'}
             summary={tSettings('acpExtra.antigravityAccountsTitle', { defaultValue: 'Antigravity 账号池（Google OAuth）' })}
-            defaultOpen={viewId === 'accounts'}
+            defaultOpen={effectiveView === 'accounts'}
           >
             <AntigravityAccountsSection />
           </Disclosure>

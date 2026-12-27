@@ -14,17 +14,22 @@ const notifySuccessMock = vi.hoisted(() => vi.fn());
 // Exercise the real guarded store and the scene's single nested ConfirmDialog.
 vi.mock('@/app/scenes/settings/settingsRegistry', () => ({
   DEFAULT_SETTINGS_PAGE_ID: 'tools.external-agents',
+  SETTINGS_PAGE_MANIFESTS: [],
   getSettingsPageManifest: () => ({ component: ExternalAgentsSettingsPage }),
   isSettingsPageId: (id: string) => id === 'tools.external-agents',
   isSettingsPageReady: () => true,
   preloadSettingsPage: vi.fn(),
+  preloadAllSettingsSearchNamespaces: vi.fn(async () => undefined),
 }));
 vi.mock('@/app/scenes/settings/pages/shared/SettingsPage', () => ({ SettingsPage: () => null }));
 vi.mock('@/infrastructure/config/components/common', () => ({
   ConfigLoadingState: () => null,
   ConfigRetryState: () => null,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
+  return { ...actual, useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }) };
+});
 
 vi.mock('@/infrastructure/api/service-api/ACPClientAPI', () => ({
   ACPClientAPI: acpApiMock,

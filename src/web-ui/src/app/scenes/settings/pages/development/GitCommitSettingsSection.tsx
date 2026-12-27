@@ -43,7 +43,6 @@ export default function GitCommitSettingsSection() {
     try {
       await aiExperienceConfigService.saveSettings({ enable_git_commit_coauthor: enabled });
       setCommitCoauthorEnabled(enabled);
-      notification.success(t('messages.saved'));
     } catch (error) {
       log.error('Failed to save Git commit settings', error);
       notification.error(t('messages.saveFailed'));

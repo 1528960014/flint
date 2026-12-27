@@ -19,7 +19,7 @@ import { OverflowText,
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/infrastructure/i18n';
 import { peerHostRefusalMessage } from '@/infrastructure/peer-device/peerHostRefusal';
-import { CircleAlert, Copy, EyeOff, FileJson, Save, Server } from 'lucide-react';
+import { CircleAlert, EyeOff, FileJson, Save, Server } from 'lucide-react';
 import {
   ConfigPageContent,
   ConfigPageHeader,
@@ -38,7 +38,6 @@ import {
   type AcpClientPermissionMode,
   type AcpClientRequirementProbe,
   type AcpClientSubagentConfig,
-  type AcpClientUpdateStatus,
   type AcpRequirementProbeItem,
   type AcpSessionModelOption,
 } from '../../api/service-api/ACPClientAPI';
@@ -151,7 +150,7 @@ export interface AcpAgentsConfigHandle {
 interface AcpAgentsConfigProps {
   /** When embedded in an ecosystem, expose only that product’s clients. */
   clientIds?: readonly string[];
-  presentation?: 'page' | 'dialog';
+  presentation?: 'page' | 'dialog' | 'embedded';
   onClose?: () => void;
   viewId?: AcpConfigView;
   navigationRequestId?: number;
@@ -482,12 +481,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   localTopSlot,
 }, ref) {
   const { t } = useI18n(['settings/acp-agents', 'settings']);
-  const {
-    error: notifyError,
-    info: notifyInfo,
-    success: notifySuccess,
-    warning: notifyWarning,
-  } = useNotification();
+  const { error: notifyError, info: notifyInfo, success: notifySuccess } = useNotification();
   const jsonEditorRef = useRef<HTMLTextAreaElement>(null);
 
   const [config, setConfig] = useState<AcpClientConfigFile>({ acpClients: {} });
@@ -514,19 +508,14 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   const [registryFilter, setRegistryFilter] = useState<RegistryFilter>('all');
   const [installingClientIds, setInstallingClientIds] = useState<Set<string>>(() => new Set());
   const [installingRemoteClientIds, setInstallingRemoteClientIds] = useState<Set<string>>(() => new Set());
-  const [clientUpdatesById, setClientUpdatesById] = useState<Record<string, AcpClientUpdateStatus>>({});
-  const [updatingClientIds, setUpdatingClientIds] = useState<Set<string>>(() => new Set());
   const [hiddenRemoteConnectionIds, setHiddenRemoteConnectionIds] = useState(loadHiddenRemoteConnectionIds);
   const [showHiddenRemoteConnections, setShowHiddenRemoteConnections] = useState(false);
   const [installConfirmation, setInstallConfirmation] = useState<InstallConfirmation | null>(null);
   const requirementProbeRequestIdRef = useRef(0);
-  const clientUpdateRequestIdRef = useRef(0);
-  const mountedRef = useRef(true);
   const savingConfigRef = useRef(false);
   const lastNavigationRequestIdRef = useRef(navigationRequestId);
   const activeViewRef = useRef(activeView);
   const localRequirementProbeStartedRef = useRef(false);
-  const localUpdateCheckStartedRef = useRef(false);
   const loadedRemoteProbeIdsRef = useRef<Set<string>>(new Set());
   const [remoteProbeRefreshNonce, setRemoteProbeRefreshNonce] = useState(0);
   const [clientModelsById, setClientModelsById] = useState<Record<string, AcpSessionModelOption[]>>({});
@@ -596,21 +585,14 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
 
   useImperativeHandle(ref, () => ({
     requestClose: () => {
-      if (
-        savingConfigRef.current
-        || installingClientIds.size > 0
-        || installingRemoteClientIds.size > 0
-        || updatingClientIds.size > 0
-      ) {
-        return;
-      }
+      if (savingConfigRef.current || installingClientIds.size > 0 || installingRemoteClientIds.size > 0) return;
       if (dirty || jsonDirty) {
         setConfirmClose(true);
       } else {
         onClose?.();
       }
     },
-  }), [dirty, installingClientIds, installingRemoteClientIds, jsonDirty, onClose, updatingClientIds]);
+  }), [dirty, installingClientIds, installingRemoteClientIds, jsonDirty, onClose]);
 
   const clientsById = useMemo(() => new Map(clients.map(client => [client.id, client])), [clients]);
   const remoteConnectionRows = useMemo(() => {
@@ -762,187 +744,6 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
     }
   }, [notifyError, t]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clientUpdateRequestIdRef.current += 1;
-    };
-  }, []);
-
-  const refreshClientUpdates = useCallback(async (
-    options: { force?: boolean } = {}
-  ) => {
-    if (typeof ACPClientAPI.checkClientUpdates !== 'function') {
-      return;
-    }
-    const requestId = ++clientUpdateRequestIdRef.current;
-    localUpdateCheckStartedRef.current = true;
-    try {
-      const updates = await ACPClientAPI.checkClientUpdates({ force: options.force });
-      if (!mountedRef.current || clientUpdateRequestIdRef.current !== requestId || !Array.isArray(updates)) {
-        return;
-      }
-      const nextById: Record<string, AcpClientUpdateStatus> = {};
-      for (const item of updates) {
-        if (item && typeof item.id === 'string') {
-          nextById[item.id] = item;
-        }
-      }
-      setClientUpdatesById(nextById);
-    } catch (error) {
-      // Offline / network errors degrade silently so the settings page stays usable.
-      log.warn('Failed to check ACP CLI updates', error);
-    }
-  }, []);
-
-  const handleUpdateClient = useCallback(async (clientId: string, displayName: string) => {
-    if (typeof ACPClientAPI.updateClient !== 'function') {
-      return;
-    }
-    // Invalidate any in-flight stale check so it cannot overwrite the upgraded state.
-    clientUpdateRequestIdRef.current += 1;
-    setUpdatingClientIds(prev => new Set(prev).add(clientId));
-    try {
-      const updated = await ACPClientAPI.updateClient(clientId);
-      if (!mountedRef.current) return;
-      clientUpdateRequestIdRef.current += 1;
-      setClientUpdatesById(prev => ({
-        ...prev,
-        [clientId]: updated,
-      }));
-      await refreshRequirementProbes({ force: true, notifyOnError: false });
-      if (!mountedRef.current) return;
-      const versionLabel = updated.installedVersion || updated.latestVersion || '';
-      if (updated.verification === 'confirmed_latest') {
-        notifySuccess(
-          versionLabel
-            ? t('updates.successWithVersion', { name: displayName, version: versionLabel })
-            : t('updates.success', { name: displayName }),
-        );
-        return;
-      }
-      if (updated.verification === 'advanced_unverified_registry') {
-        notifyWarning(
-          t('updates.advancedUnverifiedRegistry', {
-            name: displayName,
-            version: versionLabel || '?',
-          }),
-          { title: t('updates.warningTitle') },
-        );
-        return;
-      }
-      if (
-        updated.verification === undefined
-        && !updated.updateAvailable
-        && !updated.error
-        && Boolean(updated.installedVersion)
-      ) {
-        notifySuccess(
-          versionLabel
-            ? t('updates.successWithVersion', { name: displayName, version: versionLabel })
-            : t('updates.success', { name: displayName }),
-        );
-        return;
-      }
-      notifyError(
-        updated.error || t('updates.failedTitle'),
-        { title: t('updates.failedTitle') },
-      );
-    } catch (error) {
-      if (!mountedRef.current) return;
-      const message = error instanceof Error ? error.message : String(error);
-      log.error('Failed to update ACP CLI', { clientId, error });
-      if (/active session|update_in_progress/i.test(message)) {
-        notifyInfo(t('updates.busySessions', { name: displayName }), {
-          title: t('updates.failedTitle'),
-        });
-      } else {
-        notifyError(message, {
-          title: t('updates.failedTitle'),
-        });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setUpdatingClientIds(prev => {
-          const next = new Set(prev);
-          next.delete(clientId);
-          return next;
-        });
-      }
-    }
-  }, [notifyError, notifyInfo, notifySuccess, notifyWarning, refreshRequirementProbes, t]);
-
-  const handleCopyUpdateCommand = useCallback(async (command: string) => {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(command);
-        notifySuccess(t('updates.commandCopied'));
-        return;
-      }
-      notifyInfo(command, { title: t('updates.manualCommandTitle') });
-    } catch (error) {
-      log.warn('Failed to copy ACP CLI update command', error);
-      notifyInfo(command, { title: t('updates.manualCommandTitle') });
-    }
-  }, [notifyInfo, notifySuccess, t]);
-
-  const renderUpdateNotice = useCallback((
-    clientId: string,
-    displayName: string,
-    requirementProbe?: AcpClientRequirementProbe,
-  ) => {
-    const updateStatus = clientUpdatesById[clientId];
-    if (!updateStatus?.updateAvailable || requirementProbe?.tool.installed === false) {
-      return null;
-    }
-    const version = updateStatus.latestVersion || '';
-    const isUpdating = updatingClientIds.has(clientId);
-    return (
-      <div
-        className="openbitfun-acp-agents__update-row"
-        data-openbitfun-component="acp-agents-config"
-        data-openbitfun-part="updateNotice"
-      >
-        <StatusPill
-          tone="info"
-          data-openbitfun-state="update-available"
-          title={updateStatus.installedVersion && version
-            ? `${updateStatus.installedVersion} → ${version}`
-            : undefined}
-        >
-          {t('updates.available', { version })}
-        </StatusPill>
-        {updateStatus.canAutoUpdate ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            loading={isUpdating}
-            disabled={isUpdating}
-            onClick={() => { void handleUpdateClient(clientId, displayName); }}
-          >
-            {t('updates.action')}
-          </Button>
-        ) : updateStatus.updateCommand ? (
-          <span className="openbitfun-acp-agents__update-command-wrap">
-            <code className="openbitfun-acp-agents__update-command">
-              {updateStatus.updateCommand}
-            </code>
-            <Tooltip content={t('updates.copyCommand')}>
-              <IconButton
-                size="sm"
-                aria-label={t('updates.copyCommand')}
-                onClick={() => { void handleCopyUpdateCommand(updateStatus.updateCommand!); }}
-                icon={<Copy size={12} />}
-              />
-            </Tooltip>
-          </span>
-        ) : null}
-      </div>
-    );
-  }, [clientUpdatesById, handleCopyUpdateCommand, handleUpdateClient, t, updatingClientIds]);
-
   const refreshRemoteRequirementProbes = useCallback(async (
     connectionId: string,
     options: { force?: boolean; notifyOnError?: boolean } = {}
@@ -1021,7 +822,6 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
       setJsonDirty(false);
       if (refreshRequirements && activeViewRef.current === 'local') {
         void refreshRequirementProbes({ notifyOnError: false });
-        void refreshClientUpdates();
       }
     } catch (error) {
       log.error('Failed to load ACP agent config', error);
@@ -1038,7 +838,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
         setLoading(false);
       }
     }
-  }, [notifyError, refreshClientUpdates, refreshRequirementProbes, t]);
+  }, [notifyError, refreshRequirementProbes, t]);
 
   const hideRemoteConnection = useCallback((connection: SavedConnection) => {
     const connectionName = connection.name || connection.id;
@@ -1079,14 +879,9 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   }, [dirty, jsonDirty, settingsDraftEnabled]);
 
   useEffect(() => {
-    if (loading || activeView !== 'local') return;
-    if (!localRequirementProbeStartedRef.current) {
-      void refreshRequirementProbes({ notifyOnError: false });
-    }
-    if (!localUpdateCheckStartedRef.current) {
-      void refreshClientUpdates();
-    }
-  }, [activeView, loading, refreshClientUpdates, refreshRequirementProbes]);
+    if (loading || activeView !== 'local' || localRequirementProbeStartedRef.current) return;
+    void refreshRequirementProbes({ notifyOnError: false });
+  }, [activeView, loading, refreshRequirementProbes]);
 
   useEffect(() => {
     const handleAcpClientsChanged = () => {
@@ -1587,9 +1382,10 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
 
   // The dialog host owns its title, gutters and scrolling. Keep the page shell
   // only for settings so the same manager never nests two scrolling surfaces.
-  const Layout = presentation === 'dialog' ? 'div' : ConfigPageLayout;
-  const Content = presentation === 'dialog' ? 'div' : ConfigPageContent;
-  const layoutClassName = `openbitfun-acp-agents${presentation === 'dialog' ? ' openbitfun-acp-agents--dialog' : ''}`;
+  const isStandalone = presentation === 'dialog' || presentation === 'embedded';
+  const Layout = isStandalone ? 'div' : ConfigPageLayout;
+  const Content = isStandalone ? 'div' : ConfigPageContent;
+  const layoutClassName = `openbitfun-acp-agents${presentation === 'dialog' ? ' openbitfun-acp-agents--dialog' : presentation === 'embedded' ? ' openbitfun-acp-agents--embedded' : ''}`;
   const contentClassName = presentation === 'dialog' ? 'openbitfun-acp-agents__dialog-content' : undefined;
   const documentationAction = (
     <Button
@@ -1655,7 +1451,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
             value={activeView}
           />
           <ToolbarGroup className="openbitfun-acp-agents__toolbar-actions">
-            {presentation === 'dialog' ? documentationAction : null}
+            {isStandalone ? documentationAction : null}
             {dirty && activeView !== 'json' ? (
               <Button
                 variant="primary"
@@ -1759,10 +1555,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
             actions={(
               <ConfigRefreshButton
                 tooltip={t('actions.refresh')}
-                onClick={() => {
-                  void refreshRequirementProbes({ force: true });
-                  void refreshClientUpdates({ force: true });
-                }}
+                onClick={() => { void refreshRequirementProbes({ force: true }); }}
                 loading={probingRequirements}
               />
             )}
@@ -1877,7 +1670,6 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
                         <p className="openbitfun-acp-agents__registry-description">
                           {formatStandaloneUiText(getPresetDescription(preset.id))}
                         </p>
-                        {renderUpdateNotice(preset.id, preset.name, requirementProbe)}
                       </div>
                     </div>
                     <div
@@ -2041,7 +1833,6 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
                         <p className="openbitfun-acp-agents__registry-description openbitfun-acp-agents__registry-command">
                           {[clientConfig.command, ...clientConfig.args].join(' ')}
                         </p>
-                        {renderUpdateNotice(clientId, displayName, requirementProbe)}
                       </div>
                     </div>
                     <div

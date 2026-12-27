@@ -1,0 +1,183 @@
+/* Settings v2 Browser & Desktop Control styles — strictly design tokens, zero raw colors. */
+.sv-row[data-width='choice']:is(
+  [data-setting-row='browser.defaultBrowser'],
+  [data-setting-row='browser.mode'],
+  [data-setting-row='browser.fpEngine'],
+  [data-setting-row='browser.fpDefault']
+) .sv-control {
+  width: clamp(210px, 38%, 270px);
+}
+
+.sv-bc-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sv-bc-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sv-bc-actions__btns {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-bc-notice {
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: 1.45;
+  border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  background: var(--openbitfun-color-surface-subtle);
+  color: var(--openbitfun-color-content-secondary);
+
+  &:first-child { margin-top: 12px; }
+  &--warn {
+    border-color: color-mix(in srgb, var(--flint-sv-warm) 42%, transparent);
+    color: var(--openbitfun-color-content-primary);
+  }
+  &--err {
+    border-color: color-mix(in srgb, var(--flint-status-danger, var(--openbitfun-color-content-danger)) 42%, transparent);
+    color: var(--flint-status-danger, var(--openbitfun-color-content-danger));
+  }
+}
+
+.sv-bc-progress {
+  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sv-bc-progress__track {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+  overflow: hidden;
+}
+
+.sv-bc-progress__fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--flint-sv-accent);
+  transform-origin: left center;
+  transition: transform 180ms var(--flint-sv-ease);
+}
+
+.sv-bc-progress__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--openbitfun-type-meta-font-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--flint-sv-muted);
+}
+
+.sv-bc-profile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.sv-bc-profile + .sv-bc-profile::before {
+  content: '';
+  position: absolute;
+  inset: 0 16px auto;
+  border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+}
+
+.sv-bc-profile__meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.sv-bc-profile__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--openbitfun-type-body-sm-font-size);
+  font-weight: var(--openbitfun-type-label-sm-font-weight);
+  color: var(--openbitfun-color-content-primary);
+}
+
+.sv-bc-profile__desc {
+  margin-top: 3px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  color: var(--flint-sv-muted);
+  overflow-wrap: anywhere;
+}
+
+.sv-bc-profile__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.sv-bc-new-profile {
+  position: relative;
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0 16px auto;
+    border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  }
+}
+
+.sv-bc-path-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  > :first-child { flex: 1; min-width: 0; }
+}
+
+.sv-bc-empty {
+  padding: 18px 16px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  color: var(--flint-sv-muted);
+}
+
+@container (max-width: 560px) {
+  .sv-bc-profile { flex-direction: column; align-items: flex-start; }
+  .sv-bc-new-profile { grid-template-columns: 1fr; }
+  .sv-row:is([data-setting-row='browser.fpKernel'], [data-setting-row='browser.engineStatus']) {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .sv-bc-actions, .sv-bc-actions__btns, .sv-bc-inline { justify-content: flex-start; }
+  .sv-row[data-width='choice']:is(
+    [data-setting-row='browser.defaultBrowser'],
+    [data-setting-row='browser.mode'],
+    [data-setting-row='browser.fpEngine'],
+    [data-setting-row='browser.fpDefault']
+  ) .sv-control { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sv-bc-progress__fill { transition: none; }
+}

@@ -7,10 +7,11 @@ import { createLogger } from '@/shared/utils/logger';
 import { getTerminalService } from '@/tools/terminal/services';
 import type { ShellInfo } from '@/tools/terminal/types/session';
 import { Combobox, Disclosure, Input, NumberInput, Select, Switch, type ComboboxOption } from '@openbitfun/ui';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSettingsSectionAnchor } from '../shared/useSettingsSectionAnchor';
+import type { SettingsPageProps } from '../../settingsTypes';
 import { SettingsPage } from '../shared/SettingsPage';
+import { settingsCopy } from '../shared/settingsCopy';
 
 const shellInventory = createSettingsReadCache<ShellInfo[]>();
 const log = createLogger('TerminalSettingsPage');
@@ -29,8 +30,9 @@ type TerminalShellOption = ComboboxOption & {
   shell?: ShellInfo;
 };
 
-export function TerminalSection() {
-  const { t } = useTranslation('settings/application');
+function TerminalSection() {
+  const { t, i18n } = useTranslation('settings/application');
+  const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
   const seed = useConfigSeed(['terminal']);
   const seeded = seed.get<RawTerminalConfig | null>('terminal', null);
   const [cachedRuntime] = useState(() => shellInventory.peek());
@@ -49,11 +51,6 @@ export function TerminalSection() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
-  // 冷启动异步加载完成后再激活锚点定位，避免 loading 态找不到目标 DOM
-  const terminalAnchor = useSettingsSectionAnchor(
-    'terminal',
-    !loading && !(loadFailed && !hasLoaded.current),
-  );
 
   const showMessage = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     setMessage({ type, text });
@@ -80,7 +77,7 @@ export function TerminalSection() {
         setScrollback(terminalConfig?.scrollback ?? 10000);
       }
 
-      setAvailableShells(Array.isArray(shells) ? shells.filter((s) => s.available) : []);
+      setAvailableShells(shells.filter((s) => s.available));
       hasLoaded.current = true;
     } catch (error) {
       log.error('Failed to load terminal config data', error);
@@ -146,7 +143,7 @@ export function TerminalSection() {
   }
 
   return (
-    <div id={terminalAnchor} className="openbitfun-terminal-config" data-openbitfun-component="application-settings" data-openbitfun-part="terminal">
+    <div className="openbitfun-terminal-config" data-openbitfun-component="application-settings" data-openbitfun-part="terminal">
       <div className="openbitfun-terminal-config__content">
         <ConfigMessage message={message} />
 
@@ -176,11 +173,7 @@ export function TerminalSection() {
             )}
           </ConfigPageRow>
 
-          <ConfigPageRow
-            label={t('terminal.appearance.fontFamilyLabel')}
-            description={t('terminal.appearance.fontFamilyDescription')}
-            align="center"
-          >
+          <ConfigPageRow label={s('Terminal font', '终端字体', '終端機字型')} description={s('Leave blank to use system monospace font', '留空则跟随系统等宽字体', '留空則跟隨系統等寬字型')} align="center">
             <Input
               size="sm"
               value={fontFamily}
@@ -191,7 +184,7 @@ export function TerminalSection() {
             />
           </ConfigPageRow>
 
-          <ConfigPageRow label={t('terminal.appearance.fontSizeLabel')} align="center">
+          <ConfigPageRow label={s('Terminal font size', '终端字号', '終端機字型大小')} align="center">
             <NumberInput
               size="sm"
               variant="compact"
@@ -209,15 +202,15 @@ export function TerminalSection() {
             />
           </ConfigPageRow>
 
-          <ConfigPageRow label={t('terminal.appearance.cursorStyleLabel')} align="center">
+          <ConfigPageRow label={s('Cursor style', '光标样式', '游標樣式')} align="center">
             <Select
               size="sm"
               value={cursorStyle}
               disabled={saving}
               options={[
-                { value: 'block', label: t('terminal.appearance.cursorStyleOptions.block') },
-                { value: 'bar', label: t('terminal.appearance.cursorStyleOptions.bar') },
-                { value: 'underline', label: t('terminal.appearance.cursorStyleOptions.underline') },
+                { value: 'block', label: s('Block', '方块 (Block)', '方塊 (Block)') },
+                { value: 'bar', label: s('Bar', '竖线 (Bar)', '直線 (Bar)') },
+                { value: 'underline', label: s('Underline', '下划线 (Underline)', '底線 (Underline)') },
               ]}
               onValueChange={(val) => {
                 const next = String(Array.isArray(val) ? val[0] : val) as 'block' | 'underline' | 'bar';
@@ -227,7 +220,7 @@ export function TerminalSection() {
             />
           </ConfigPageRow>
 
-          <ConfigPageRow label={t('terminal.appearance.cursorBlinkLabel')} align="center">
+          <ConfigPageRow label={s('Cursor blink', '光标闪烁', '游標閃爍')} align="center">
             <Switch
               checked={cursorBlink}
               disabled={saving}
@@ -240,13 +233,9 @@ export function TerminalSection() {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        <Disclosure summary={t('terminal.buffer.disclosureSummary')}>
-          <ConfigPageSection bodySurface={false} title={t('terminal.buffer.sectionTitle')}>
-            <ConfigPageRow
-              label={t('terminal.buffer.scrollbackLabel')}
-              description={t('terminal.buffer.scrollbackDescription')}
-              align="center"
-            >
+        <Disclosure summary={s('Advanced buffer settings', '高级缓冲设置', '進階緩衝設定')}>
+          <ConfigPageSection title={s('Scrollback buffer', '历史回滚缓冲', '歷史捲動緩衝')}>
+            <ConfigPageRow label={s('Scrollback lines', '回滚行数（Scrollback）', '捲動行數（Scrollback）')} description={s('Maximum output history lines kept by the terminal', '终端保留的最大输出历史行数', '終端機保留的最大輸出歷史行數')} align="center">
               <NumberInput
                 size="sm"
                 variant="compact"
@@ -269,8 +258,8 @@ export function TerminalSection() {
   );
 }
 
-const TerminalSettingsPage: React.FC = () => {
-  return <SettingsPage pageId="development.workspace" data-openbitfun-component="application-settings" data-openbitfun-part="root"><TerminalSection /></SettingsPage>;
-};
+function TerminalSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
+  return <SettingsPage pageId="development.terminal" embedded={embedded} data-openbitfun-component="application-settings" data-openbitfun-part="root"><TerminalSection /></SettingsPage>;
+}
 
 export default TerminalSettingsPage;

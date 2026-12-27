@@ -293,7 +293,8 @@
       "saved": "窗口行为设置已保存"
     }
   },
-  "notifications": {    "title": "通知",
+  "notifications": {
+    "title": "通知",
     "hint": "选择需要提醒你的事件",
     "dialogCompletion": {
       "label": "任务完成通知",

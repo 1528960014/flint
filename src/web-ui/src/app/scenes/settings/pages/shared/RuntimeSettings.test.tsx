@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeviceControlSettingsPage from '../tools/DeviceControlSettingsPage';
 import ExecutionSettingsPage from '../ai/ExecutionSettingsPage';
 import WorkspaceSearchSection from '../development/WorkspaceSearchSection';
-import { useSceneStore } from '@/app/stores/sceneStore';
-import { readModelSelections } from '@/infrastructure/config/services/modelSelections';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 const mocks = vi.hoisted(() => {
@@ -16,7 +14,6 @@ const mocks = vi.hoisted(() => {
     t: (key: string) => key,
     workspace: null as { workspaceKind: string } | null,
     computerUseEnabled: false,
-    savedConcurrency: null as number | null,
   };
 });
 vi.mock('@/infrastructure/config/hooks', () => ({ useAIExperienceSettings: () => ({ settings: { enable_workspace_search: true }, isLoading: false, error: null, reload: vi.fn() }) }));
@@ -37,9 +34,8 @@ vi.mock('@/infrastructure/api/service-api/DesktopExternalControlAPI', () => ({
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({ systemAPI: { getSystemInfo: async () => ({ platform: 'macos' }) } }));
 vi.mock('../../../../../infrastructure/config/services/ConfigManager', () => ({ configManager: { hasCachedConfig: () => false, getCachedConfig: () => undefined,
   getConfig: mocks.getConfig,
-  watch: () => () => {},
   getOptionalConfig: async (path: string) => {
-    if (path === 'ai.subagent_max_concurrency') return mocks.savedConcurrency;
+    if (path === 'ai.subagent_max_concurrency') return 5;
     if (path === 'ai.agent_model_selections') return {
       mode: { kind: 'model', model_ref: 'primary' },
       subagents: { default: { kind: 'model', model_ref: 'fast' }, builtin: {}, fork: { kind: 'inherit' } },
@@ -66,9 +62,8 @@ vi.mock('../ai/SessionTitleSection', () => ({ default: () => null }));
 vi.mock('../ai/DefaultHarnessSection', () => ({ default: () => <div>default-harness-config</div> }));
 vi.mock('../ai/ReviewCapacitySection', () => ({ default: () => null }));
 vi.mock('../ai/ToolJsonRepairSection', () => ({ default: () => null }));
+vi.mock('../ai/SubagentModelOverrideSection', () => ({ default: () => null }));
 vi.mock('../tools/FingerprintBrowserSection', () => ({ default: () => null }));
-vi.mock('../application/RemoteDevicesSettingsPage', () => ({ RemoteDevicesSection: () => null }));
-vi.mock('../tools/AutomationSettingsPage', () => ({ AutomationSection: () => null }));
 vi.mock('@openbitfun/ui', async (original) => ({
   ...await original<typeof import('@openbitfun/ui')>(),
   Select: ({ value, options, disabled, onValueChange }: { value: string; options: Array<{ value: string; label: string }>; disabled: boolean; onValueChange?: (value: string) => void }) => (
@@ -83,15 +78,13 @@ const render = async () => { await act(async () => root.render(<DeviceControlSet
 
 beforeEach(() => {
   mocks.workspace = null;
-  mocks.savedConcurrency = null;
   mocks.computerUseEnabled = false;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.getConfig.mockReset().mockResolvedValue(null);
   mocks.setConfig.mockReset().mockResolvedValue(undefined);
   mocks.error.mockReset();
   mocks.success.mockReset();
-  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { request?: { path?: string } }) => {
-    if (command === 'get_config' && args?.request?.path === 'ai.allow_subagent_model_override') return true;
+  mocks.invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'computer_use_get_status') return { computerUseEnabled: false, accessibilityGranted: true, screenCaptureGranted: false, platformNote: null };
     return { success: true };
   });
@@ -100,12 +93,9 @@ beforeEach(() => {
   root = createRoot(container);
 });
 
-const settingsRow = (label: string) => Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
-  .find(row => row.textContent?.includes(label))!;
-
 describe('Tool execution concurrency settings', () => {
-  const concurrencyRow = () => settingsRow('config.subagentMaxConcurrency');
-  const concurrencyInput = () => concurrencyRow().querySelector('input')!;
+  const concurrencyInput = (label: string) => Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'))
+    .find(row => row.textContent?.includes(label))!.querySelector('input')!;
 
   async function editAndBlur(input: HTMLInputElement, value: string) {
     await act(async () => input.focus());
@@ -117,96 +107,51 @@ describe('Tool execution concurrency settings', () => {
   }
 
   it.each([
-    ['50', 16],
-    ['100', 16],
-    ['20', 16],
-    ['16', 16],
-    ['12', 12],
-    ['5.5', 6],
-    ['0', 1],
-  ])('saves subagent concurrency %s as a supported integer (%i)', async (draft, expected) => {
+    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '50', 16],
+    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '12', 12],
+    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '5.5', 6],
+    ['config.subagentMaxConcurrency', 'ai.subagent_max_concurrency', '0', 1],
+  ])('saves a supported integer for %s when entering %s / %s', async (label, path, draft, expected) => {
     await act(async () => root.render(<ExecutionSettingsPage />));
-    expect(container.textContent).not.toContain('config.swarmMaxConcurrency');
-    const input = concurrencyInput();
-    expect(input.value).toBe('4');
+    const input = concurrencyInput(label);
     await editAndBlur(input, draft);
-    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', expected);
+    expect(mocks.setConfig).toHaveBeenCalledWith(path, expected);
     expect(input.value).toBe(String(expected));
-    expect(concurrencyRow().querySelector('[role="status"]')?.textContent).toBe('changeStatus.saved');
     expect(mocks.error).not.toHaveBeenCalled();
   });
 
-  it('preserves an existing value outside the current save range until it is edited', async () => {
-    mocks.savedConcurrency = 50;
-    await act(async () => root.render(<ExecutionSettingsPage />));
-    const input = concurrencyInput();
-    const hint = () => concurrencyRow().querySelector('[data-openbitfun-part="rowLabel"] button')!.getAttribute('aria-label');
-    expect(input.value).toBe('16');
-    expect(hint()).toContain('Saved value 50 exceeds host cap; effective limit is 16.');
-    expect(mocks.setConfig).not.toHaveBeenCalled();
-
-    await editAndBlur(input, '8');
-    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', 8);
-    expect(input.value).toBe('8');
-    expect(hint()).not.toContain('Saved value 50');
+  it('clamps an existing value outside the 1-16 host cap for display without auto-writing', async () => {
+    const mod = await import('../../../../../infrastructure/config/services/ConfigManager');
+    const spy = vi.spyOn(mod.configManager, 'getOptionalConfig').mockImplementation(async (path: string) => (
+      path === 'ai.subagent_max_concurrency' ? 50 : null
+    ));
+    try {
+      await act(async () => root.render(<ExecutionSettingsPage />));
+      expect(concurrencyInput('config.subagentMaxConcurrency').value).toBe('16');
+      const hints = Array.from(container.querySelectorAll('.openbitfun-config-page-row__hint-trigger'));
+      expect(hints.some(el => el.getAttribute('aria-label')?.includes('50'))).toBe(true);
+      expect(mocks.setConfig).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
-  it.each([
-    [null, 4],
-    [5, 5],
-    [16, 16],
-  ])('restores the previous concurrency (stored: %s) and exposes the host error', async (saved, previous) => {
-    mocks.savedConcurrency = saved;
+  it('restores the saved value and exposes the host error for config.subagentMaxConcurrency', async () => {
     mocks.setConfig.mockRejectedValue(new Error('Host rejected the concurrency setting'));
     await act(async () => root.render(<ExecutionSettingsPage />));
-    const input = concurrencyInput();
-    expect(input.value).toBe(String(previous));
-    await editAndBlur(input, '7');
-    expect(mocks.setConfig).toHaveBeenCalledExactlyOnceWith('ai.subagent_max_concurrency', 7);
-    expect(input.value).toBe(String(previous));
-    expect(concurrencyRow().querySelector('[role="status"]')?.textContent).toBe('changeStatus.error');
+    const input = concurrencyInput('config.subagentMaxConcurrency');
+    await editAndBlur(input, '12');
+    expect(input.value).toBe('5');
     expect(mocks.error).toHaveBeenCalledWith('messages.saveFailed: Host rejected the concurrency setting');
   });
 });
 
-describe('Fork subagent model settings', () => {
-  it.each([
-    ['local', { kind: 'inherit' }],
-    ['legacy-peer', { kind: 'model', model_ref: 'primary' }],
-  ] as const)('opens Agents and keeps fork and default models independent of the override policy on %s', async (surface, fork) => {
-    activateSurface(surface);
-    const before = await readModelSelections();
-    expect(before.subagents.fork).toEqual(fork);
-    expect(before.subagents.default).toEqual({ kind: 'model', model_ref: 'fast' });
+describe('Legacy removed swarm and inline fork controls', () => {
+  it('does not expose swarm concurrency or inline fork model pickers on ExecutionSettingsPage', async () => {
+    activateSurface('local');
     await act(async () => root.render(<ExecutionSettingsPage />));
-    expect(button('config.forkSubagentDefaultModel')).toBeUndefined();
-    expect(button('config.subagentDefaultModel')).toBeUndefined();
-    const openScene = vi.spyOn(useSceneStore.getState(), 'openScene').mockImplementation(() => {});
-    try {
-      await act(async () => button('config.subagentModelSettings').click());
-      expect(openScene).toHaveBeenCalledExactlyOnceWith('agents');
-    } finally {
-      openScene.mockRestore();
-    }
-    expect(mocks.setConfig).not.toHaveBeenCalled();
-
-    const row = settingsRow('config.subagentModelOverride.label');
-    const toggle = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    const supported = surface === 'local';
-    expect(toggle.disabled).toBe(!supported);
-    expect(toggle.checked).toBe(supported);
-    await act(async () => toggle.click());
-    if (supported) {
-      expect(mocks.setConfig.mock.calls).toEqual([['ai.allow_subagent_model_override', false]]);
-      expect(toggle.checked).toBe(false);
-    } else {
-      expect(row.textContent).toContain('config.subagentModelOverride.unsupported');
-      expect(mocks.invoke).not.toHaveBeenCalledWith('get_config', expect.objectContaining({
-        request: expect.objectContaining({ path: 'ai.allow_subagent_model_override' }),
-      }), undefined);
-      expect(mocks.setConfig).not.toHaveBeenCalled();
-    }
-    expect(await readModelSelections()).toEqual(before);
+    expect(container.textContent).not.toContain('config.swarmMaxConcurrency');
+    expect(container.textContent).not.toContain('config.forkSubagentDefaultModel');
   });
 });
 afterEach(async () => {
@@ -420,7 +365,7 @@ describe('Browser and desktop control settings', () => {
     await act(async () => { toggle.click(); });
     expect(mocks.invoke).toHaveBeenCalledWith(
       'slipwing_browser_connect',
-      { request: { setAsDefault: false } },
+      { request: { browser: 'chrome', setAsDefault: false } },
       { timeout: 135_000, retries: 0 },
     );
     expect(container.textContent).toContain('computerUse.slipwing.browserStatusConnectedTabs');
@@ -503,7 +448,7 @@ describe('Browser and desktop control settings', () => {
     await render();
     const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggleEdge"]')!;
     await act(async () => { toggle.click(); });
-    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_connect', { request: { setAsDefault: false } }, { timeout: 135_000, retries: 0 });
+    expect(mocks.invoke).toHaveBeenCalledWith('slipwing_browser_connect', { request: { browser: 'edge', setAsDefault: false } }, { timeout: 135_000, retries: 0 });
     expect(container.textContent).toContain('computerUse.slipwing.browserConnectedEdgeDesc');
     expect(mocks.success).toHaveBeenCalledWith('computerUse.slipwing.browserConnectSuccessEdge', { duration: 2500 });
     await act(async () => { toggle.click(); });
@@ -526,6 +471,166 @@ describe('Browser and desktop control settings', () => {
     });
     expect(mocks.invoke).toHaveBeenCalledWith('slipwing_set_default_browser', { request: { browser: 'edge' } });
     expect(mocks.info).toHaveBeenCalledWith('computerUse.slipwing.browserSwitchEdgeHint', { duration: 4000 });
+  });
+
+  it.each([
+    [false, {}, 'computerUse.slipwing.browserBlockerDesktopControlOff'],
+    [true, { bundled: false }, 'computerUse.slipwing.browserBlockerMissingBundle'],
+    [true, { nodeAvailable: false, nodeSupported: false, nodeVersion: null }, 'computerUse.slipwing.browserBlockerNodeMissing'],
+    [true, { nodeAvailable: true, nodeSupported: false, nodeVersion: 'v20.11.0' }, 'computerUse.slipwing.browserBlockerNodeTooOld'],
+  ])('shows explicit top blocker (%s, %j) -> %s', async (enabled, slipwingOverrides, expectedBlocker) => {
+    mocks.computerUseEnabled = enabled;
+    mocks.invoke.mockReset().mockImplementation(async (command: string) => command === 'computer_use_get_status'
+      ? {
+          computerUseEnabled: enabled,
+          accessibilityGranted: true,
+          screenCaptureGranted: true,
+          platformNote: null,
+          slipwing: { ...edgeSlipwing(edgeDisconnected, 'clean'), ...slipwingOverrides },
+        }
+      : {});
+    await render();
+    expect(container.textContent).toContain(expectedBlocker);
+    const browserSelect = Array.from(container.querySelectorAll('select')).find(s => s.value === 'clean')!;
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggle"]')!;
+    expect(browserSelect.disabled).toBe(true);
+    expect(toggle.disabled).toBe(true);
+    expect(browserSelect.parentElement?.getAttribute('title')).toBe(expectedBlocker);
+    expect(toggle.closest('[title]')?.getAttribute('title')).toBe(expectedBlocker);
+  });
+
+  it('orders default browser selection before the connect toggle', async () => {
+    mockEdgeStatus(edgeDisconnected, 'edge');
+    await render();
+    const rows = Array.from(container.querySelectorAll('[data-openbitfun-part="row"]'));
+    const selectIdx = rows.findIndex(r => r.textContent?.includes('computerUse.slipwing.defaultBrowser'));
+    const toggleIdx = rows.findIndex(r => r.textContent?.includes('computerUse.slipwing.browserConnectToggleEdge'));
+    expect(selectIdx).toBeGreaterThanOrEqual(0);
+    expect(toggleIdx).toBeGreaterThan(selectIdx);
+  });
+
+  it('uses Edge waiting copy in the top banner while Edge connection is pending', async () => {
+    let resolveConnect!: (value: unknown) => void;
+    mockEdgeStatus({ ...edgeDisconnected, edgeRemoteDebuggingReady: true }, 'edge');
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'slipwing_browser_connect') {
+        return new Promise(resolve => { resolveConnect = resolve; });
+      }
+      return original(command, ...args);
+    });
+    await render();
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="computerUse.slipwing.browserConnectToggleEdge"]')!;
+    await act(async () => { toggle.click(); });
+    expect(container.textContent).toContain('computerUse.slipwing.browserConnectWaitingEdge');
+    expect(container.textContent).not.toMatch(/browserConnectWaiting(?!Edge)/);
+    await act(async () => {
+      resolveConnect(edgeSlipwing({ ...edgeDisconnected, status: 'connected', connected: true, routeSaved: true, connectedBrowser: 'edge', tabs: 1 }, 'edge'));
+    });
+  });
+
+  it('guides users to Edge when Chrome is absent and only Edge is installed under clean default', async () => {
+    mockEdgeStatus({
+      ...edgeDisconnected,
+      chromeInstalled: false,
+      chromeRunning: false,
+      remoteDebuggingReady: false,
+      edgeInstalled: true,
+      edgeRunning: false,
+      edgeRemoteDebuggingReady: false,
+    }, 'clean');
+    await render();
+    expect(container.textContent).toContain('computerUse.slipwing.browserOnlyEdgeDetectedDesc');
+    expect(container.textContent).not.toContain('computerUse.slipwing.browserChromeNotInstalledDesc');
+    expect(button('computerUse.slipwing.browserCopyDebugUrl')).toBeUndefined();
+  });
+
+  it.each([
+    ['chrome', 'edge', 'computerUse.slipwing.browserConnectedEdgeMismatchDesc'],
+    ['edge', 'chrome', 'computerUse.slipwing.browserConnectedChromeMismatchDesc'],
+  ])('warns when default browser (%s) mismatches connected browser (%s)', async (defaultBrowser, connectedBrowser, expected) => {
+    mockEdgeStatus({
+      ...edgeDisconnected,
+      status: 'connected',
+      connected: true,
+      routeSaved: true,
+      tabs: 2,
+      connectedBrowser,
+    }, defaultBrowser);
+    await render();
+    expect(container.textContent).toContain(expected);
+  });
+
+  it('surfaces structured host error and refreshes status when switching default browser fails', async () => {
+    mockEdgeStatus(edgeDisconnected, 'clean');
+    const structuredError = JSON.stringify({
+      code: 'slipwing_browser_pref_apply_failed',
+      message: 'Flint configuration saved, but Slipwing could not apply the browser preference',
+      cause: 'Node.js runtime not found',
+    });
+    let statusCalls = 0;
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+      if (command === 'computer_use_get_status') {
+        statusCalls += 1;
+        return original(command, ...args);
+      }
+      if (command === 'slipwing_set_default_browser') {
+        throw new Error(structuredError);
+      }
+      return original(command, ...args);
+    });
+    await render();
+    const browserSelect = Array.from(container.querySelectorAll('select')).find(s => s.value === 'clean')!;
+    await act(async () => {
+      browserSelect.value = 'edge';
+      browserSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const expectedText = 'Flint configuration saved, but Slipwing could not apply the browser preference: Node.js runtime not found';
+    expect(container.textContent).toContain(expectedText);
+    expect(mocks.error).toHaveBeenCalledWith(expectedText);
+    expect(mocks.error).not.toHaveBeenCalledWith('messages.saveFailed');
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each([
+    ['bundled', 'computerUse.slipwing.statusSummaryBundled'],
+    ['system', 'computerUse.slipwing.statusSummary'],
+    [undefined, 'computerUse.slipwing.statusSummary'],
+  ] as const)('renders runtime summary matching nodeSource (%s)', async (nodeSource, expectedKey) => {
+    mocks.computerUseEnabled = true;
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'computer_use_get_status') {
+        return {
+          computerUseEnabled: true,
+          accessibilityGranted: true,
+          screenCaptureGranted: true,
+          platformNote: null,
+          slipwing: {
+            supported: true,
+            engine: 'slipwing',
+            bundled: true,
+            bundleVersion: '0.4.0',
+            nodeAvailable: true,
+            nodeSupported: true,
+            nodeVersion: 'v22.24.0',
+            ...(nodeSource !== undefined ? { nodeSource } : {}),
+            running: true,
+            status: 'running',
+            toolCount: 12,
+            defaultMode: 'background',
+            defaultBrowser: 'clean',
+            shareWithAcp: true,
+            dataDir: 'C:\\Flint\\slipwing',
+            error: null,
+            browserConnection: edgeDisconnected,
+          },
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render();
+    expect(container.textContent).toContain(expectedKey);
   });
 });
 

@@ -10853,6 +10853,11 @@ fn register_computer_use_fp_peer_commands(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let browser = req
+                    .get("browser")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let set_as_default = req
                     .get("setAsDefault")
                     .or_else(|| req.get("set_as_default"))
@@ -10860,7 +10865,7 @@ fn register_computer_use_fp_peer_commands(
                     .unwrap_or(false);
                 let status = store
                     .slipwing_runtime
-                    .connect_browser(cdp_url, set_as_default, &events)
+                    .connect_browser(cdp_url, browser, set_as_default, &events)
                     .await?;
                 to_json_value(status)
             }
@@ -11125,7 +11130,7 @@ fn register_computer_use_fp_peer_commands(
                                 std::time::Duration::from_secs(12),
                                 store
                                     .slipwing_runtime
-                                    .connect_browser(Some(ep), false, &events),
+                                    .connect_browser(Some(ep), None, false, &events),
                             )
                             .await
                             {

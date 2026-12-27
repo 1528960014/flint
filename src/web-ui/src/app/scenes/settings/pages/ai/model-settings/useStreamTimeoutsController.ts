@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { configAPI } from '@/infrastructure/api/service-api/ConfigAPI';
 import { useConfigSeed } from '@/infrastructure/config/hooks/useConfigSeed';
+import { isUnsupportedRpcError, patchConfigV2 } from '@/infrastructure/api/service-api/ConfigV2API';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
 import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
@@ -74,7 +75,6 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
   // Draft-registry callbacks may run before React commits the pending render.
   const current = useRef(form);
   const revision = useRef(0);
-  const nextRevision = useCallback(() => ++revision.current, []);
   const feedbackRef = useRef({ notification, t });
   feedbackRef.current = { notification, t };
   const publish = useCallback((next: TimeoutForm) => {
@@ -103,7 +103,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     if (!scope.isCurrent() || current.current.saving) return;
     // 已有有效基线且非强制回读时，外部刷新走静默模式，避免切回 loading/error 锁死用户草稿与操作栏
     const silent = background && current.current.saved !== null && !current.current.needsReadback;
-    const request = nextRevision();
+    const request = ++revision.current;
     if (!silent) publish({ ...current.current, status: 'loading' });
     try {
       const saved = await readTimeouts(current.current.needsReadback);
@@ -119,7 +119,7 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
       }
       publish({ ...current.current, status: 'error' });
     }
-  }, [nextRevision, publish, reconcile, scope]);
+  }, [publish, reconcile, scope]);
 
   useLayoutEffect(() => {
     if (current.current.epoch !== scope.epoch) publish(emptyForm(scope.epoch));
@@ -127,8 +127,8 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     const unsubscribe = configManager.onConfigChange(path => {
       if (!path || path === 'ai' || paths.includes(path)) void loadStreamTimeouts(true);
     });
-    return () => { nextRevision(); unsubscribe(); };
-  }, [loadStreamTimeouts, nextRevision, publish, scope]);
+    return () => { revision.current++; unsubscribe(); };
+  }, [loadStreamTimeouts, publish, scope]);
 
   const updateInput = (field: StreamTimeoutField, input: string) => {
     const state = current.current;
@@ -161,14 +161,31 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
       return true;
     }
 
-    const request = nextRevision();
+    const request = ++revision.current;
     publish({ ...state, saving: true, saveError: null });
-    // There is no atomic two-key patch. Never replace the whole ai subtree. Wait
-    // for both writes: a rejection may precede the other commit, or follow its own.
-    const results = await Promise.allSettled(changed.map(async field => {
-      scope.assertCurrent('write stream timeout');
-      await configManager.setConfig(STREAM_TIMEOUTS[field].path, changes[field]);
+    // Prefer atomic multi-key patch_config on Wave 3 hosts; on older hosts preserve
+    // the exact parallel per-key setConfig contract (including null writes and late commits).
+    scope.assertCurrent('write stream timeout');
+    const ops = changed.map(field => ({
+      path: STREAM_TIMEOUTS[field].path,
+      op: changes[field] === null ? ('unset' as const) : ('set' as const),
+      ...(changes[field] === null ? {} : { value: changes[field] }),
     }));
+    let results: PromiseSettledResult<void>[];
+    try {
+      await patchConfigV2({ ops });
+      configManager.clearCache?.();
+      results = [{ status: 'fulfilled', value: undefined }];
+    } catch (error) {
+      if (!isUnsupportedRpcError(error)) {
+        results = [{ status: 'rejected', reason: error }];
+      } else {
+        results = await Promise.allSettled(changed.map(async field => {
+          scope.assertCurrent('write stream timeout');
+          await configManager.setConfig(STREAM_TIMEOUTS[field].path, changes[field]);
+        }));
+      }
+    }
     if (!scope.isCurrent() || revision.current !== request) return false;
     try {
       const saved = await readTimeouts(true);

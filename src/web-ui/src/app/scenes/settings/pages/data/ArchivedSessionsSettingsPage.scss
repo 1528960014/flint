@@ -86,10 +86,11 @@
 
     &:hover {
       background: var(--openbitfun-color-action-neutral-surface-hover);
+    }
 
-      .archived-sessions-config__row-actions {
-        opacity: 1;
-      }
+    &:hover .archived-sessions-config__row-actions,
+    &:focus-within .archived-sessions-config__row-actions {
+      opacity: 1;
     }
   }
 
@@ -120,8 +121,19 @@
     align-items: center;
     gap: var(--openbitfun-space-1);
     flex-shrink: 0;
-    opacity: 0;
+    opacity: 1;
     transition: opacity var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &__row-actions {
+      opacity: 0.72;
+    }
+
+    &__row:hover &__row-actions,
+    &__row:focus-within &__row-actions {
+      opacity: 1;
+    }
   }
 
   &__header-actions {

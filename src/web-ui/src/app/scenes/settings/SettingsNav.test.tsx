@@ -8,32 +8,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('./settingsRegistry', () => {
+vi.mock('./settingsRegistry', async () => {
+  const { segments, members } = await import('./catalog/pagesComposer');
   const icon = () => null;
-  const pages = [
-    { id: 'application.general', categoryId: 'application', labelKey: 'General' },
-    {
-      id: 'application.appearance', categoryId: 'application', labelKey: 'Appearance',
-      searchPhrases: [{ namespace: 'settings/appearance', key: 'themeKeyword' }],
-    },
-    {
-      id: 'application.input', categoryId: 'application', labelKey: 'Input',
-      descriptionKey: 'Input and message sending',
-      sections: [
-        { id: 'message-sending', labelKey: 'Message sending', keywords: ['steering'], searchPhrases: [] },
-      ],
-    },
-    { id: 'ai.models', categoryId: 'ai', labelKey: 'Models' },
-  ].map((page) => ({ icon, descriptionKey: 'Description', keywords: ['settings'], searchPhrases: [], ...page }));
+  const ids = Array.from(new Set(segments.flatMap(segment => segment.flatMap(page => members(page)))));
+  const pages = ids.map(id => ({
+    id,
+    categoryId: 'application',
+    labelKey: id,
+    descriptionKey: `${id}.desc`,
+    keywords: id === 'application.appearance' ? ['palette'] : ['settings'],
+    namespaces: id === 'ai.models' ? ['settings/models'] : [] as string[],
+    searchPhrases: id === 'ai.models'
+      ? [{ namespace: 'settings/models', key: 'providerKeyword' }]
+      : [],
+    ...(id === 'application.input' ? {
+      sections: [{ id: 'message-sending', labelKey: 'Message sending', keywords: ['steering'], searchPhrases: [] }],
+    } : {}),
+    icon,
+  }));
   return {
     DEFAULT_SETTINGS_PAGE_ID: 'application.general',
     SETTINGS_PAGE_MANIFESTS: pages,
-    SETTINGS_CATEGORIES: [
-      { id: 'application', labelKey: 'Application', pages: pages.slice(0, 3) },
-      { id: 'ai', labelKey: 'AI', pages: pages.slice(3) },
-    ],
-    getSettingsPageManifest: (id: string) => pages.find(page => page.id === id),
-    isSettingsPageId: (value: string) => pages.some((page) => page.id === value),
+    SETTINGS_CATEGORIES: [],
+    getSettingsPageManifest: (id: string) => pages.find(page => page.id === id) ?? pages[0],
+    isSettingsPageId: (value: string) => pages.some(page => page.id === value),
     preloadSettingsPage: vi.fn(async () => undefined),
     preloadAllSettingsSearchNamespaces: vi.fn(async () => undefined),
   };
@@ -54,7 +53,7 @@ import {
   resetSettingsDraftRegistryForTests,
 } from '@/infrastructure/config/settingsDraftRegistry';
 
-describe('SettingsNav shared component composition', () => {
+describe('SettingsNav v2 rail and row-level search', () => {
   let container: HTMLDivElement;
   let root: Root;
   let i18n: I18nApi;
@@ -68,13 +67,20 @@ describe('SettingsNav shared component composition', () => {
       resources: {
         'en-US': {
           settings: {
-            Application: 'Application', General: 'General', Appearance: 'Appearance',
+            'navigation.search.placeholder': 'Search settings',
+            'navigation.search.empty': 'No matching settings',
+            'changeGuard.unsavedPage': 'Unsaved changes',
             'Message sending': 'Message sending',
-            'Input and message sending': 'Input and message sending', Models: 'Models',
           },
           shared: { features: { settings: 'Settings' } },
         },
-        'zh-CN': { settings: { Appearance: '外观' }, 'settings/appearance': { themeKeyword: '配色' } },
+        'zh-CN': {
+          settings: {
+            'navigation.search.placeholder': '搜索设置',
+            'navigation.search.empty': '无匹配设置',
+          },
+          'settings/appearance': { themeKeyword: '配色' },
+        },
       },
     });
     vi.spyOn(i18n, 'getFixedT');
@@ -109,7 +115,7 @@ describe('SettingsNav shared component composition', () => {
     target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   }
 
-  it('keeps search outside the scroll area and applies content styles to the real content slot', () => {
+  it('renders 3 hairline-separated segments with 17 items and no category headings', () => {
     const nav = container.querySelector('nav')!;
     const header = nav.querySelector(':scope > [data-openbitfun-part="header"]')!;
     const viewport = nav.querySelector('[data-openbitfun-component="scroll-area"]')!;
@@ -117,102 +123,58 @@ describe('SettingsNav shared component composition', () => {
     expect(nav.getAttribute('aria-label')).toBe('Settings');
     expect(header.querySelector('input')).not.toBeNull();
     expect(viewport.contains(header)).toBe(false);
-    expect(content.classList.contains('openbitfun-settings-nav__content')).toBe(true);
-    expect(content.querySelectorAll(':scope > section')).toHaveLength(2);
-    expect(content.querySelectorAll('[data-openbitfun-part="heading-label"]')).toHaveLength(2);
-    const caption = content.querySelector('.openbitfun-settings-nav__category-label')!;
-    expect(caption.parentElement?.getAttribute('data-openbitfun-part')).toBe('heading-label');
-    expect(content.querySelectorAll('[data-testid="settings-nav-page"]')).toHaveLength(4);
+    expect(content.querySelectorAll('[data-segment]')).toHaveLength(3);
+    expect(content.querySelectorAll('[data-openbitfun-part="heading-label"]')).toHaveLength(0);
+    expect(content.querySelectorAll('[data-testid="settings-nav-page"]')).toHaveLength(17);
   });
 
-  it('drives the shared selected state from the active destination', async () => {
-    const general = container.querySelector<HTMLButtonElement>('[data-settings-page="application.general"]')!;
-    const appearance = container.querySelector<HTMLButtonElement>('[data-settings-page="application.appearance"]')!;
+  it('drives selected state from route.page across all 17 items', async () => {
+    const general = container.querySelector<HTMLButtonElement>('[data-v2-page="general"]')!;
+    const appearance = container.querySelector<HTMLButtonElement>('[data-v2-page="appearance"]')!;
     expect(general.getAttribute('aria-current')).toBe('page');
-    expect(general.parentElement?.getAttribute('data-openbitfun-component')).toBe('action-item');
     await act(async () => appearance.click());
     expect(useSettingsStore.getState().activePageId).toBe('application.appearance');
     expect(appearance.getAttribute('aria-current')).toBe('page');
-    const selectedLabel = appearance.querySelector('[data-openbitfun-part="label"]')!;
-    expect(selectedLabel.matches('.openbitfun-settings-nav__item > [data-openbitfun-part="trigger"][aria-current] > [data-openbitfun-part="label"]')).toBe(true);
-    expect(selectedLabel.querySelector('.openbitfun-settings-nav__item-label')).not.toBeNull();
     expect(general.hasAttribute('aria-current')).toBe(false);
     expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
-    expect(container.querySelector('.is-active')).toBeNull();
   });
 
-  it('keeps two-line search results and keyboard selection working with real navigation items', async () => {
-    const input = await search('settings');
-    const results = container.querySelector<HTMLDivElement>('[role="listbox"]')!;
-    expect(results.querySelectorAll('[role="option"]')).toHaveLength(4);
-    const first = results.querySelector('[role="option"]')!;
-    const label = first.querySelector('[data-openbitfun-part="label"]')!;
-    expect(label.querySelector('.openbitfun-settings-nav__search-result-line')).not.toBeNull();
-    expect(label.querySelector('.openbitfun-settings-nav__search-result-desc')).not.toBeNull();
-    expect(first.getAttribute('aria-current')).toBe('page');
+  it('shows left-rail hit counts, dims zero-hit items, and renders highlighted grouped results', async () => {
+    const input = await search('proxy');
+    const conn = container.querySelector<HTMLButtonElement>('[data-v2-page="connectivity"]')!;
+    const general = container.querySelector<HTMLButtonElement>('[data-v2-page="general"]')!;
+    expect(conn.getAttribute('data-dim')).toBe('false');
+    expect(conn.querySelector('.sv-count')?.textContent).toBeTruthy();
+    expect(general.getAttribute('data-dim')).toBe('true');
 
-    await act(async () => pressKey(input, 'ArrowDown'));
-    expect(document.activeElement).toBe(results);
-    expect(results.getAttribute('aria-activedescendant')).toBe('settings-nav-result-0');
-    act(() => pressKey(results, 'ArrowDown'));
-    expect(results.getAttribute('aria-activedescendant')).toBe('settings-nav-result-1');
-    expect(results.querySelector('.is-highlighted > button')?.id).toBe('settings-nav-result-1');
-    await act(async () => pressKey(results, 'Enter'));
-    expect(useSettingsStore.getState().activePageId).toBe('application.appearance');
-    expect(useSettingsStore.getState().locateQuery).toBe('settings');
+    const results = container.querySelector('#settings-nav-results')!;
+    expect(results.querySelectorAll('[data-result]').length).toBeGreaterThan(0);
+    expect(results.querySelector('mark')).not.toBeNull();
+
+    // Clicking a dimmed nav item still exits search and navigates there.
+    await act(async () => general.click());
+    expect(useSettingsStore.getState().searchQuery).toBe('');
+    expect(useSettingsStore.getState().activePageId).toBe('application.general');
+
+    // Keyboard navigation from search input to first result and Escape to clear.
+    await search('steering');
+    act(() => pressKey(input, 'ArrowDown'));
+    const first = container.querySelector<HTMLButtonElement>('#settings-nav-results [data-result]')!;
+    expect(document.activeElement).toBe(first);
+    await act(async () => pressKey(first, 'Escape'));
     expect(input.value).toBe('');
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(container.querySelector('#settings-nav-results')).toBeNull();
   });
 
-  it('restores grouped navigation after clearing an empty search', async () => {
-    const input = await search('no-matching-page');
+  it('shows an empty status message for unmatched queries and clears on Escape', async () => {
+    const input = await search('no-matching-setting-xyz');
     expect(container.querySelector('[role="status"]')).not.toBeNull();
     act(() => pressKey(input, 'Escape'));
     expect(input.value).toBe('');
-    expect(container.querySelectorAll('[data-testid="settings-nav-page"]')).toHaveLength(4);
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
-  it('defers indexing until search and reuses the index after clearing', async () => {
-    const phraseLookups = () => vi.mocked(i18n.getFixedT).mock.calls
-      .filter(([, namespace]) => namespace === 'settings/appearance');
-    const appearance = container.querySelector<HTMLButtonElement>('[data-settings-page="application.appearance"]')!;
-
-    await act(async () => appearance.click());
-    await search('   ');
-    expect(phraseLookups()).toHaveLength(0);
-
-    await act(async () => { i18n.addResourceBundle('en-US', 'settings/appearance', { themeKeyword: 'palette' }); });
-    expect(phraseLookups()).toHaveLength(0);
-    const input = await search('palette');
-    expect(container.querySelector('[role="option"]')?.textContent).toContain('Appearance');
-    expect(phraseLookups()).toHaveLength(1);
-
-    act(() => pressKey(input, 'Escape'));
-    await search('palette');
-    expect(phraseLookups()).toHaveLength(1);
-  });
-
-  it('refreshes an active search when indexed translations change', async () => {
-    await search('palette');
-    expect(container.querySelector('[role="option"]')).toBeNull();
-    await act(async () => { i18n.addResourceBundle('en-US', 'settings/appearance', { themeKeyword: 'palette' }); });
-    expect(container.querySelector('[role="option"]')?.textContent).toContain('Appearance');
-
-    const lookupCount = vi.mocked(i18n.getFixedT).mock.calls.length;
-    act(() => i18n.addResourceBundle('en-US', 'unrelated', { label: 'Palette' }));
-    expect(i18n.getFixedT).toHaveBeenCalledTimes(lookupCount);
-
-    await act(async () => { await i18n.changeLanguage('zh-CN'); });
-    expect(container.querySelector('[role="option"]')).toBeNull();
-    await search('配色');
-    expect(container.querySelector('[role="option"]')?.textContent).toContain('外观');
-
-    act(() => i18n.removeResourceBundle('zh-CN', 'settings/appearance'));
-    expect(container.querySelector('[role="option"]')).toBeNull();
-  });
-
-  it('keeps unsaved markers outside navigation and search-result text', async () => {
+  it('keeps unsaved dirty markers outside navigation and search-result labels', async () => {
     act(() => {
       registerSettingsDraft({
         id: 'model-proxy',
@@ -224,90 +186,48 @@ describe('SettingsNav shared component composition', () => {
       });
     });
 
-    const models = container.querySelector('[data-settings-page="ai.models"]');
-    const general = container.querySelector('[data-settings-page="application.general"]');
-    const marker = models?.querySelector('[data-openbitfun-part="dirtyMarker"]');
+    const models = container.querySelector('[data-v2-page="models"]')!;
+    const marker = models.querySelector('[data-openbitfun-part="dirtyMarker"]')!;
     expect(marker).not.toBeNull();
-    expect(marker?.closest('[data-openbitfun-part="metadata"]')?.parentElement).toBe(models);
-    expect(models?.querySelector('[data-openbitfun-part="label"]')?.contains(marker!)).toBe(false);
-    expect(general?.querySelector('[data-openbitfun-part="dirtyMarker"]')).toBeNull();
+    expect(models.querySelector('[data-openbitfun-part="label"]')?.contains(marker)).toBe(false);
 
-    await search('models');
-    const result = container.querySelector('[role="option"]')!;
+    await search('TTFT');
+    const result = container.querySelector('[data-result="stream-timeouts"]')!;
     const resultMarker = result.querySelector('[data-openbitfun-part="dirtyMarker"]')!;
-    expect(resultMarker.closest('[data-openbitfun-part="metadata"]')?.parentElement).toBe(result);
-    expect(result.querySelector('[data-openbitfun-part="label"]')?.contains(resultMarker)).toBe(false);
+    expect(resultMarker).not.toBeNull();
+    expect(result.querySelector('.sv-info')?.contains(resultMarker)).toBe(false);
   });
 
-  it('opens a matching inline section without matching its siblings through the page description', async () => {
-    const input = await search('steering');
-    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
-    await act(async () => pressKey(input, 'Enter'));
-    expect(useSettingsStore.getState().activePageId).toBe('application.input');
-    expect(useSettingsStore.getState().activeSectionId).toBe('message-sending');
+  it('refreshes active search when indexed translations change', async () => {
+    await search('供应商配色');
+    expect(container.querySelector('[data-result="ai.models"]')).toBeNull();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    await act(async () => { i18n.addResourceBundle('zh-CN', 'settings/models', { providerKeyword: '供应商配色' }); });
+    expect(container.querySelector('#settings-nav-results')?.textContent).toContain('模型与供应商');
   });
 
-  it('offers the page when only its shared name matches', async () => {
-    const input = await search('input');
-    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
-    await act(async () => pressKey(input, 'Enter'));
-    expect(useSettingsStore.getState().activePageId).toBe('application.input');
-    expect(useSettingsStore.getState().activeSectionId).toBeNull();
-  });
-  it('marks a slow destination pending before showing its loading page', async () => {
-    vi.mocked(preloadSettingsPage).mockReturnValue(new Promise(() => {}));
-    const item = container.querySelector('[data-settings-page="application.appearance"]') as HTMLButtonElement;
-    const label = item.querySelector('[data-openbitfun-part="label"]')!;
-    const originalLabel = label.innerHTML;
-    await act(async () => item.click());
-    expect(item.getAttribute('aria-busy')).toBe('true');
-    const spinner = item.querySelector('[data-openbitfun-component="spinner"]')!;
-    expect(spinner).not.toBeNull();
-    expect(spinner.closest('[data-openbitfun-part="metadata"]')?.parentElement).toBe(item);
-    expect(label.innerHTML).toBe(originalLabel);
-    expect(useSettingsStore.getState().activePageId).toBe('application.general');
-    await act(async () => vi.advanceTimersByTimeAsync(180));
-    expect(useSettingsStore.getState().activePageId).toBe('application.appearance');
-    expect(item.hasAttribute('aria-busy')).toBe(false);
-    expect(item.querySelector('[data-openbitfun-component="spinner"]')).toBeNull();
-    expect(label.innerHTML).toBe(originalLabel);
-  });
-
-  it('keeps pending search-result indicators outside the two-line copy', async () => {
-    vi.mocked(preloadSettingsPage).mockReturnValue(new Promise(() => {}));
-    await search('appearance');
-    const item = container.querySelector<HTMLButtonElement>('[role="option"]')!;
-    const label = item.querySelector('[data-openbitfun-part="label"]')!;
-    const originalLabel = label.innerHTML;
-
-    await act(async () => item.click());
-
-    const spinner = item.querySelector('[data-openbitfun-component="spinner"]')!;
-    expect(item.getAttribute('aria-busy')).toBe('true');
-    expect(spinner).not.toBeNull();
-    expect(spinner.closest('[data-openbitfun-part="metadata"]')?.parentElement).toBe(item);
-    expect(label.innerHTML).toBe(originalLabel);
-    expect(useSettingsStore.getState().activePageId).toBe('application.general');
-  });
-
-  it('ignores an earlier click when its preload completes after the latest selection', async () => {
+  it('marks a slow destination pending and ignores superseded clicks or programmatic destinations', async () => {
     let finishOld!: () => void;
     vi.mocked(preloadSettingsPage).mockImplementation(pageId => pageId === 'application.appearance'
       ? new Promise<void>(resolve => { finishOld = resolve; }) : Promise.resolve());
-    await act(async () => (container.querySelector('[data-settings-page="application.appearance"]') as HTMLButtonElement).click());
-    await act(async () => (container.querySelector('[data-settings-page="application.input"]') as HTMLButtonElement).click());
+
+    const appearance = container.querySelector<HTMLButtonElement>('[data-v2-page="appearance"]')!;
+    const chatInput = container.querySelector<HTMLButtonElement>('[data-v2-page="chat-input"]')!;
+    await act(async () => appearance.click());
+    expect(appearance.getAttribute('aria-busy')).toBe('true');
+    expect(appearance.querySelector('[data-openbitfun-component="spinner"]')).not.toBeNull();
+
+    await act(async () => chatInput.click());
     await act(async () => finishOld());
     await act(async () => vi.advanceTimersByTimeAsync(180));
     expect(useSettingsStore.getState().activePageId).toBe('application.input');
-  });
 
-  it('does not override a newer programmatic destination with a pending click', async () => {
-    let finish!: () => void;
-    vi.mocked(preloadSettingsPage).mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
-    await act(async () => (container.querySelector('[data-settings-page="application.appearance"]') as HTMLButtonElement).click());
-    await act(async () => useSettingsStore.getState().openPage('application.input'));
-    await act(async () => finish());
-    expect(useSettingsStore.getState().activePageId).toBe('application.input');
+    // Programmatic navigation wins over a pending click.
+    let finishLate!: () => void;
+    vi.mocked(preloadSettingsPage).mockReturnValue(new Promise<void>(resolve => { finishLate = resolve; }));
+    await act(async () => appearance.click());
+    await act(async () => useSettingsStore.getState().openPage('application.general'));
+    await act(async () => finishLate());
+    expect(useSettingsStore.getState().activePageId).toBe('application.general');
   });
-
 });

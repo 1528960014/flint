@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 export interface SettingsDraftScope {
   pageId: string;
   viewId?: string;
+  subPage?: string;
 }
 
 export interface SettingsDraftRegistration extends SettingsDraftScope {
@@ -77,7 +78,8 @@ function isResourceActiveAt(
   destination: SettingsDraftScope,
 ): boolean {
   return resource.pageId === destination.pageId
-    && (resource.viewId === undefined || resource.viewId === destination.viewId);
+    && (resource.viewId === undefined || resource.viewId === destination.viewId)
+    && (resource.subPage === undefined || resource.subPage === destination.subPage);
 }
 
 function isResourceLeftBy(
@@ -86,6 +88,7 @@ function isResourceLeftBy(
 ): boolean {
   if (!target) return true;
   if (resource.pageId !== target.pageId) return true;
+  if (resource.subPage !== undefined && resource.subPage !== target.subPage) return true;
   return resource.viewId !== undefined && resource.viewId !== target.viewId;
 }
 

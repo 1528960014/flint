@@ -1,5 +1,6 @@
 {
   "externalControl": {
+    "disclosureSummary": "Advanced: Local External Control HTTP API & Tokens",
     "port": "Listening port",
     "title": "External control",
     "enable": "Enable local HTTP access",
@@ -303,7 +304,18 @@
         "chrome": "Your Chrome (keep sign-ins)",
         "edge": "Your Edge (keep sign-ins)",
         "space": "Agent login space (persistent profile)"
-      }
+      },
+      "statusSummaryBundled": "v{{version}} · {{tools}} tools · Bundled Node {{node}}",
+      "browserBlockerDesktopControlOff": "Browser connection is disabled: enable \"Allow desktop control\" below first, then choose a browser and connect.",
+      "browserBlockerMissingBundle": "Browser connection is disabled: bundled Slipwing resources are missing from this build. Reinstall or rebuild the desktop app.",
+      "browserBlockerNodeMissing": "Browser connection is disabled: Node.js 22+ was not detected. Install Node.js 22 or later, then click Refresh above.",
+      "browserBlockerNodeTooOld": "Browser connection is disabled: detected Node.js {{node}}, but Node.js 22 or later is required. Upgrade Node.js, then click Refresh above.",
+      "browserOnlyEdgeDetectedDesc": "Google Chrome was not detected, but Microsoft Edge is installed on this device. Select \"Your Edge\" above, then turn on the connection switch.",
+      "browserConnectedEdgeMismatchDesc": "Currently connected to Edge, while the default browser above is set to Chrome. Turn off the switch to disconnect before connecting Chrome.",
+      "browserConnectedChromeMismatchDesc": "Currently connected to Chrome, while the default browser above is set to Edge. Turn off the switch to disconnect before connecting Edge.",
+      "browserConnectedWispDesc": "Connected to the Wisp fingerprint-browser engine ({{tabs}} open tabs), not your local Chrome.",
+      "browserConnectedWispSimpleDesc": "Connected to the Wisp fingerprint-browser engine, not your local Chrome.",
+      "browserWispStaleDesc": "The saved route is a Wisp fingerprint-browser route (the fingerprint browser may have stopped), not local Chrome. Click Reconnect to connect local Chrome instead."
     }
   },
   "browserLinks": {
@@ -474,8 +486,5 @@
   },
   "executionAdvanced": {
     "summary": "Advanced engine settings, tool protocols, and review capacity"
-  },
-  "externalControl": {
-    "disclosureSummary": "Advanced: Local External Control HTTP API & Tokens"
   }
 }
