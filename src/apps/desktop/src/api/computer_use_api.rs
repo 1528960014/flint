@@ -41,6 +41,8 @@ pub struct SlipwingBrowserConnectRequest {
     #[serde(default)]
     pub cdp_url: Option<String>,
     #[serde(default)]
+    pub browser: Option<String>,
+    #[serde(default)]
     pub set_as_default: bool,
 }
 
@@ -118,6 +120,7 @@ pub async fn slipwing_browser_connect(
         &state.config_service,
         state.mcp_service.as_ref(),
         req.cdp_url.as_deref(),
+        req.browser.as_deref(),
         req.set_as_default,
     )
     .await
