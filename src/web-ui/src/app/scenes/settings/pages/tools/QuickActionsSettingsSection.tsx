@@ -111,7 +111,6 @@ const ActionFormModal: React.FC<ActionFormModalProps> = ({ isOpen, target, onClo
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape' && !saving) { requestClose(); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canSubmit && !saving) {
       e.preventDefault();
       void onSubmit(label.trim(), prompt.trim());

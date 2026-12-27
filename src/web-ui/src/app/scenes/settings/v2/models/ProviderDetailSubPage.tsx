@@ -8,10 +8,12 @@ import { getModelTags } from '@/infrastructure/config/services/modelTags';
 import type { AIModelConfig, DefaultModelsConfig, TaskModelsConfig } from '@/infrastructure/config/types';
 import { useNotification } from '@/shared/notification-system';
 import { ProductBrandIcon } from '@/shared/ui/ProductBrandIcon';
+import { settingsCopy } from '../../pages/shared/settingsCopy';
 import { SettingsRow, SettingsRowGroup } from '../primitives';
 import { modelsCopy } from './copy';
 import { aggregateProviderTestState, countModelRefs, parseModelNameList, type ProviderSummary } from './modelsState';
 import { EditEndpointDialog, UpdateApiKeyDialog } from './ProviderDialogs';
+import { ModelEditDialog } from './ModelEditDialog';
 import { ProviderModelDiscoveryDialog } from './ProviderModelDiscoveryDialog';
 import type { AddModelsOptions, AddModelsResult, TestStatus } from './useModelsData';
 
@@ -28,6 +30,7 @@ interface Props {
   onDeleteModel: (id: string) => Promise<void>;
   onDeleteProvider: (groupKey: string) => Promise<void>;
   onUpdateConnection: (groupKey: string, patch: { name?: string; provider?: string; base_url?: string; api_key?: string; clearApiKey?: boolean }) => Promise<void>;
+  onUpdateModel?: (id: string, patch: Partial<AIModelConfig>) => Promise<void>;
   onBack: () => void;
 }
 
@@ -43,20 +46,20 @@ export function ProviderDetailSubPage({
   onAddModels,
   onDeleteModel,
   onDeleteProvider,
-  onUpdateConnection,
-  onBack,
+  onUpdateConnection, onUpdateModel, onBack,
 }: Props) {
   const { i18n } = useTranslation('settings/models');
   const copy = modelsCopy(i18n?.language);
   const notification = useNotification();
   const [editingKey, setEditingKey] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState(false);
+  const [editingModel, setEditingModel] = useState<AIModelConfig | null>(null);
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [newModel, setNewModel] = useState('');
   const [adding, setAdding] = useState(false);
   const [addFeedback, setAddFeedback] = useState<{ tone: 'error' | 'warning' | 'success'; message: string } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [pendingToggle, setPendingToggle] = useState<string | null>(null);
+  const [pendingToggles, setPendingToggles] = useState<Set<string>>(() => new Set());
   const addInputRef = useRef<HTMLInputElement>(null);
 
   const testState = aggregateProviderTestState(summary, testing, testResults);
@@ -136,8 +139,8 @@ export function ProviderDetailSubPage({
       { confirmText: copy.confirmDelete },
     );
     if (!confirmed) return;
-    await onDeleteProvider(summary.key);
-    onBack();
+    try { await onDeleteProvider(summary.key); onBack(); }
+    catch { notification.error(copy.saveFailed); }
   };
 
   const handleClearKey = async () => {
@@ -147,7 +150,8 @@ export function ProviderDetailSubPage({
       { confirmText: copy.confirmClearKey },
     );
     if (!confirmed) return;
-    await onUpdateConnection(summary.key, { api_key: '', clearApiKey: true });
+    try { await onUpdateConnection(summary.key, { api_key: '', clearApiKey: true }); }
+    catch { notification.error(copy.saveFailed); }
   };
 
   const handleDeleteModel = async (model: AIModelConfig) => {
@@ -159,8 +163,10 @@ export function ProviderDetailSubPage({
       { confirmText: copy.confirmDelete },
     );
     if (!confirmed) return;
-    await onDeleteModel(model.id);
-    if (summary.totalCount <= 1) onBack();
+    try {
+      await onDeleteModel(model.id);
+      if (summary.totalCount <= 1) onBack();
+    } catch { notification.error(copy.saveFailed); }
   };
 
   return (
@@ -296,18 +302,21 @@ export function ProviderDetailSubPage({
               <div className="sv-models-row__controls">
                 {connectionTestSupported && (
                   <IconButton size="xs" variant="quiet" aria-label={copy.testConnection} loading={isTesting}
-                    icon={<Play size={13} />}
-                    onClick={() => void onTest(model, copy.testOk, copy.testFail)} />
+                    icon={<Play size={13} />} onClick={() => void onTest(model, copy.testOk, copy.testFail)} />
+                )}
+                {onUpdateModel && model.id && (
+                  <IconButton size="xs" variant="quiet" aria-label={settingsCopy(i18n?.language, 'Edit model', '编辑模型', '編輯模型')}
+                    icon={<Pencil size={13} />} onClick={() => setEditingModel(model)} />
                 )}
                 <IconButton size="xs" variant="quiet" tone="danger" aria-label={copy.deleteModel}
                   icon={<Trash2 size={13} />} onClick={() => void handleDeleteModel(model)} />
-                <Switch aria-label={model.model_name} checked={model.enabled} disabled={pendingToggle === id}
+                <Switch aria-label={model.model_name} checked={model.enabled} disabled={pendingToggles.has(id)}
                   onChange={e => {
                     if (!model.id) return;
                     const checked = e.target.checked;
-                    setPendingToggle(id);
+                    setPendingToggles(prev => { const next = new Set(prev); next.add(id); return next; });
                     void onToggleEnabled(model.id, checked).catch(() => notification.error(copy.saveFailed))
-                      .finally(() => setPendingToggle(null));
+                      .finally(() => setPendingToggles(prev => { const next = new Set(prev); next.delete(id); return next; }));
                   }} />
               </div>
             </div>
@@ -316,26 +325,17 @@ export function ProviderDetailSubPage({
       </SettingsRowGroup>
 
       {editingKey && (
-        <UpdateApiKeyDialog
-          summary={summary}
-          onSave={apiKey => onUpdateConnection(summary.key, { api_key: apiKey })}
-          onClose={() => setEditingKey(false)}
-        />
+        <UpdateApiKeyDialog key={summary.key} summary={summary} onSave={apiKey => onUpdateConnection(summary.key, { api_key: apiKey })} onClose={() => setEditingKey(false)} />
       )}
       {editingEndpoint && (
-        <EditEndpointDialog
-          summary={summary}
-          onSave={patch => onUpdateConnection(summary.key, patch)}
-          onClose={() => setEditingEndpoint(false)}
-        />
+        <EditEndpointDialog key={summary.key} summary={summary} onSave={patch => onUpdateConnection(summary.key, patch)} onClose={() => setEditingEndpoint(false)} />
+      )}
+      {editingModel && onUpdateModel && (
+        <ModelEditDialog key={editingModel.id} model={editingModel} onSave={onUpdateModel} onClose={() => setEditingModel(null)} />
       )}
       {discoverOpen && (
-        <ProviderModelDiscoveryDialog
-          summary={summary}
-          onAddModels={handleDiscoveryAdd}
-          onSwitchToManual={() => window.setTimeout(() => addInputRef.current?.focus(), 0)}
-          onClose={() => setDiscoverOpen(false)}
-        />
+        <ProviderModelDiscoveryDialog key={summary.key} summary={summary} onAddModels={handleDiscoveryAdd}
+          onSwitchToManual={() => window.setTimeout(() => addInputRef.current?.focus(), 0)} onClose={() => setDiscoverOpen(false)} />
       )}
     </div>
   );

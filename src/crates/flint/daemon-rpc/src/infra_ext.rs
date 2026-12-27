@@ -10071,15 +10071,27 @@ fn register_config_system_preview_control_commands(
     // 48. export_config
     {
         let store = Arc::clone(store);
-        router.register("export_config", move |_params, _events| {
+        router.register("export_config", move |params, _events| {
             let store = Arc::clone(&store);
             async move {
+                let req = unwrap_request(&params);
+                let include_secrets = req
+                    .get("includeSecrets")
+                    .or_else(|| req.get("include_secrets"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let all = store.config_store.get_all().await;
+                let payload = if include_secrets {
+                    all
+                } else {
+                    crate::config::redact_sensitive_config(&all)
+                };
                 Ok(serde_json::json!({
                     "version": "1.0.0",
                     "exportedAt": now_iso_utc(),
                     "appVersion": store.app_version,
-                    "config": all,
+                    "redacted": !include_secrets,
+                    "config": payload,
                 }))
             }
         });
@@ -12818,6 +12830,20 @@ mod tests {
             .result
             .unwrap();
         assert_eq!(exported["config"]["logging"]["level"], "info");
+        assert_eq!(exported["redacted"], true);
+        assert_eq!(exported["config"]["ai"]["apiKey"], "[REDACTED]");
+
+        let exported_raw = router
+            .dispatch(
+                "export_config",
+                serde_json::json!({ "request": { "includeSecrets": true } }),
+                events.clone(),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(exported_raw["redacted"], false);
+        assert_eq!(exported_raw["config"]["ai"]["apiKey"], "sk-secret");
 
         let valid = router
             .dispatch("validate_config", serde_json::json!({}), events.clone())

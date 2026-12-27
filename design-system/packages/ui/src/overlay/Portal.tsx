@@ -49,6 +49,8 @@ export interface PortalProps {
   preventScroll?: boolean;
   /** Background notices wait for the current modal before first presentation. */
   passive?: boolean;
+  /** Exempt system-level notices from modal inert/aria-hidden/pointer-outside blocking. */
+  inertExempt?: boolean;
   /** Portalled siblings can declare the trigger that owns their interaction. */
   ownerRef?: RefObject<HTMLElement | null>;
   surfaceRef?: RefObject<HTMLElement | null>;
@@ -63,7 +65,7 @@ interface LayerPlacementProps {
 }
 
 function PresentedPortal({
-  children, container, open = true, modal = false, passive = false, ownerRef, surfaceRef,
+  children, container, open = true, modal = false, passive = false, inertExempt = false, ownerRef, surfaceRef,
   onDismiss, dismissOnEscape = true, dismissOnPointerOutside = false, inline, preventScroll = true,
 }: PortalProps & LayerPlacementProps & { container: OverlayPortalContainer }) {
   const stack = getOverlayLayerStack(container.ownerDocument);
@@ -76,15 +78,15 @@ function PresentedPortal({
   useLayoutEffect(() => { setCommitted(true); }, []);
   const admitted = useRef(false);
   const mayPresent = committed && (!passive || stack.canPresent(parentId
-    ?? stack.getLayerForElement(ownerRef?.current ?? null)?.id));
+    ?? stack.getLayerForElement(ownerRef?.current ?? null)?.id, inertExempt));
   useLayoutEffect(() => { if (mayPresent) admitted.current = true; }, [mayPresent]);
   if (!admitted.current && !mayPresent) return null;
-  return <LayerMount {...{ children, container, open, modal, passive, parentId, stack, surfaceRef,
+  return <LayerMount {...{ children, container, open, modal, passive, inertExempt, parentId, stack, surfaceRef,
     onDismiss, dismissOnEscape, dismissOnPointerOutside, inline, preventScroll, ownerRef }} />;
 }
 
 function LayerMount({
-  children, container, open = true, modal = false, passive = false, parentId, stack, surfaceRef,
+  children, container, open = true, modal = false, passive = false, inertExempt = false, parentId, stack, surfaceRef,
   onDismiss, dismissOnEscape, dismissOnPointerOutside, inline, preventScroll, ownerRef,
 }: PortalProps & LayerPlacementProps & { container: OverlayPortalContainer; parentId?: symbol; stack: OverlayLayerStack }) {
   const [ticket] = useState(() => ({
@@ -95,13 +97,13 @@ function LayerMount({
   }));
   const slotRef = useRef<HTMLDivElement>(null);
   const ownerOpen = stack.hasOpenAncestors(ticket.id);
-  const initial = useRef({ open, modal, passive });
+  const initial = useRef({ open, modal, passive, inertExempt });
   useLayoutEffect(() => {
     const element = slotRef.current;
     if (!element) return;
     return stack.registerLayer({ ...ticket, element, parentId, ownerElement: () => ownerRef?.current ?? null, ...initial.current });
   }, [ownerRef, parentId, stack, ticket]);
-  useLayoutEffect(() => { stack.updateLayer(ticket.id, { open, modal, passive }); }, [modal, open, passive, stack, ticket]);
+  useLayoutEffect(() => { stack.updateLayer(ticket.id, { open, modal, passive, inertExempt }); }, [inertExempt, modal, open, passive, stack, ticket]);
   useDismissibleLayer({
     enabled: open && Boolean(onDismiss), layerRef: surfaceRef ?? slotRef,
     branchRefs: ownerRef ? [ownerRef] : undefined,
@@ -119,7 +121,8 @@ function LayerMount({
       <ParentLayerContext.Provider value={{ id: ticket.id, stack }}>
         <FieldSurfaceContext.Provider value="default">
           <div ref={slotRef} className={inline ? styles.inlineLayer : styles.layer} data-openbitfun-overlay-layer=""
-            data-openbitfun-overlay-modal={modal || undefined} {...inertProps(!open)}>
+            data-openbitfun-overlay-modal={modal || undefined}
+            data-openbitfun-inert-exempt={inertExempt ? "true" : undefined} {...inertProps(!open)}>
             {children}
           </div>
         </FieldSurfaceContext.Provider>

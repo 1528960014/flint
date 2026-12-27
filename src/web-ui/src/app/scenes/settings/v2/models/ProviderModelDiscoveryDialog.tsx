@@ -73,6 +73,14 @@ export function ProviderModelDiscoveryDialog({
     [summary.models],
   );
 
+  const repApiKey = representative?.api_key ?? '';
+  const repHeadersJson = useMemo(
+    () => (representative?.custom_headers ? JSON.stringify(representative.custom_headers) : ''),
+    [representative?.custom_headers],
+  );
+  const repHeadersMode = representative?.custom_headers_mode;
+  const repSkipSsl = representative?.skip_ssl_verify;
+
   const fetchModels = useCallback(async () => {
     const seq = ++requestSeq.current;
     setLoading(true);
@@ -81,17 +89,17 @@ export function ProviderModelDiscoveryDialog({
     try {
       const requestConfig: Record<string, unknown> = {
         base_url: summary.baseUrl,
-        api_key: representative?.api_key ?? '',
+        api_key: repApiKey,
         provider: summary.format,
       };
-      if (representative?.custom_headers && Object.keys(representative.custom_headers).length > 0) {
-        requestConfig.custom_headers = representative.custom_headers;
+      if (repHeadersJson && repHeadersJson !== '{}') {
+        requestConfig.custom_headers = JSON.parse(repHeadersJson);
       }
-      if (representative?.custom_headers_mode) {
-        requestConfig.custom_headers_mode = representative.custom_headers_mode;
+      if (repHeadersMode) {
+        requestConfig.custom_headers_mode = repHeadersMode;
       }
-      if (typeof representative?.skip_ssl_verify === 'boolean') {
-        requestConfig.skip_ssl_verify = representative.skip_ssl_verify;
+      if (typeof repSkipSsl === 'boolean') {
+        requestConfig.skip_ssl_verify = repSkipSsl;
       }
       const list = await aiApi.listModelsByConfig(requestConfig);
       if (!scope.isCurrent() || seq !== requestSeq.current) return;
@@ -114,7 +122,7 @@ export function ProviderModelDiscoveryDialog({
     } finally {
       if (scope.isCurrent() && seq === requestSeq.current) setLoading(false);
     }
-  }, [copy.fetchEmpty, copy.fetchFailed, representative, scope, summary.baseUrl, summary.format]);
+  }, [copy.fetchEmpty, copy.fetchFailed, repApiKey, repHeadersJson, repHeadersMode, repSkipSsl, scope, summary.baseUrl, summary.format]);
 
   useEffect(() => {
     void fetchModels();

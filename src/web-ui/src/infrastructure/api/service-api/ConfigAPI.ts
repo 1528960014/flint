@@ -167,6 +167,56 @@ function isMissingConfigPath(error: unknown, path: string): boolean {
     || message.includes(`not found: config path ${quoted} not found`);
 }
 
+function isSensitiveErrorKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (
+    lower === 'keyboard'
+    || lower === 'hotkey'
+    || lower === 'hotkeys'
+    || lower === 'keyword'
+    || lower === 'keywords'
+    || lower === 'keybinding'
+    || lower === 'keybindings'
+  ) {
+    return false;
+  }
+  const compact = lower.replace(/_/g, '');
+  return compact === 'customheaders'
+    || lower.includes('secret')
+    || lower.includes('token')
+    || lower.includes('password')
+    || lower.includes('passphrase')
+    || lower.includes('credential')
+    || lower.includes('authorization')
+    || lower.includes('bearer')
+    || lower.includes('cookie')
+    || lower.includes('api_key')
+    || lower.includes('apikey')
+    || lower.includes('webhook')
+    || (lower.includes('key')
+      && !lower.includes('keyboard')
+      && !lower.includes('hotkey')
+      && !lower.includes('keyword')
+      && !lower.includes('keybinding'));
+}
+
+function redactConfigValueForError(path: string, value: unknown): unknown {
+  if (path === 'app.skill_market' || path.split('.').some(seg => seg && isSensitiveErrorKey(seg))) {
+    return '[redacted]';
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => redactConfigValueForError('', item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = isSensitiveErrorKey(k) ? '[redacted]' : redactConfigValueForError('', v);
+    }
+    return out;
+  }
+  return value;
+}
+
 export class ConfigAPI {
    
   async getConfig(path?: string, options?: { skipRetryOnNotFound?: boolean; onMissing?: () => unknown }): Promise<any> {
@@ -240,7 +290,10 @@ export class ConfigAPI {
         request: { path, value, ...options }
       });
     } catch (error) {
-      throw createTauriCommandError('set_config', error, { path, value: path === 'app.skill_market' ? '[redacted]' : value });
+      throw createTauriCommandError('set_config', error, {
+        path,
+        value: redactConfigValueForError(path, value),
+      });
     }
   }
 

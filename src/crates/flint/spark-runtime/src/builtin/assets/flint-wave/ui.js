@@ -129,7 +129,8 @@ function tr(key) {
 
 // --- cover-color.js ---
 /**
- * 从专辑封面提取低饱和、克制高级的主色调，自动约束明度以适配暗/亮双主题。
+ * 从专辑封面提取低饱和、克制高级的主色调（按色相分桶加权 + 黄绿区感知降噪），
+ * 输出 accent / soft / glow 三阶协调色，适配暗/亮双主题。
  */
 
 function rgbToHsl(r, g, b) {
@@ -174,14 +175,47 @@ function hslToHex(h, s, l) {
     g = hue2rgb(p, q, h);
     b = hue2rgb(p, q, h - 1 / 3);
   }
-  const toHex = (x) => Math.round(x * 255).toString(16).padStart(2, '0');
+  const toHex = (x) => Math.round(Math.max(0, Math.min(1, x)) * 255).toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-function extractCoverAccent(coverUrl, fallbackHex = '#6da8ff') {
+/**
+ * 感知校准：黄/黄绿区间（45°~135°）在暗底上极易显得浑浊发荧光，
+ * 自动降低饱和度并向温润橄榄/鼠尾草或琥珀方向收敛。
+ */
+function refineHsl(h, s) {
+  const deg = ((h * 360) % 360 + 360) % 360;
+  let maxS = 0.54;
+  let minS = 0.28;
+  let light = 0.62;
+  let softLight = 0.72;
+
+  if (deg >= 46 && deg <= 132) {
+    maxS = 0.36;
+    minS = 0.22;
+    light = 0.58;
+    softLight = 0.68;
+  } else if (deg > 132 && deg < 185) {
+    maxS = 0.44;
+    light = 0.58;
+  } else if (deg >= 25 && deg < 46) {
+    maxS = 0.52;
+    light = 0.60;
+  }
+
+  const clampedS = Math.max(minS, Math.min(maxS, s || 0.38));
+  return {
+    accent: hslToHex(h, clampedS, light),
+    soft: hslToHex((h + 0.045) % 1, clampedS * 0.85, softLight),
+    glow: hslToHex(h, Math.min(0.46, clampedS * 0.92), 0.48),
+  };
+}
+
+function extractCoverAccent(coverUrl, fallbackHex = '#7aa7e8') {
   return new Promise((resolve) => {
+    const fallback = { accent: fallbackHex, soft: fallbackHex, glow: fallbackHex };
     if (!coverUrl) {
-      resolve({ accent: fallbackHex, soft: fallbackHex });
+      resolve(fallback);
       return;
     }
     const img = new Image();
@@ -189,37 +223,47 @@ function extractCoverAccent(coverUrl, fallbackHex = '#6da8ff') {
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = 24;
-        canvas.height = 24;
+        canvas.width = 28;
+        canvas.height = 28;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve({ accent: fallbackHex, soft: fallbackHex });
+          resolve(fallback);
           return;
         }
-        ctx.drawImage(img, 0, 0, 24, 24);
-        const data = ctx.getImageData(0, 0, 24, 24).data;
-        let bestScore = -1;
-        let bestHsl = [0.6, 0.45, 0.6];
+        ctx.drawImage(img, 0, 0, 28, 28);
+        const data = ctx.getImageData(0, 0, 28, 28).data;
+
+        const buckets = Array.from({ length: 12 }, () => ({ weight: 0, hSin: 0, hCos: 0, sSum: 0 }));
         for (let i = 0; i < data.length; i += 4) {
           if (data[i + 3] < 180) continue;
           const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
-          if (l < 0.14 || l > 0.88) continue;
-          const score = s * (1 - Math.abs(l - 0.52));
-          if (score > bestScore) {
-            bestScore = score;
-            bestHsl = [h, s, l];
-          }
+          if (l < 0.12 || l > 0.88 || s < 0.12) continue;
+          const bIdx = Math.min(11, Math.floor(h * 12));
+          const w = (0.35 + s) * (1 - Math.abs(l - 0.5) * 1.15);
+          const rad = h * Math.PI * 2;
+          buckets[bIdx].weight += w;
+          buckets[bIdx].hSin += Math.sin(rad) * w;
+          buckets[bIdx].hCos += Math.cos(rad) * w;
+          buckets[bIdx].sSum += s * w;
         }
-        // 约束饱和度在 0.34~0.64 之间，拒绝刺眼廉价荧光色
-        const clampedS = Math.max(0.32, Math.min(0.64, bestHsl[1] || 0.45));
-        const accent = hslToHex(bestHsl[0], clampedS, 0.62);
-        const soft = hslToHex((bestHsl[0] + 0.05) % 1, clampedS * 0.82, 0.72);
-        resolve({ accent, soft });
+
+        let best = null;
+        for (const b of buckets) {
+          if (b.weight > 0 && (!best || b.weight > best.weight)) best = b;
+        }
+        if (!best) {
+          resolve(fallback);
+          return;
+        }
+        let avgH = Math.atan2(best.hSin, best.hCos) / (Math.PI * 2);
+        if (avgH < 0) avgH += 1;
+        const avgS = best.sSum / best.weight;
+        resolve(refineHsl(avgH, avgS));
       } catch (_) {
-        resolve({ accent: fallbackHex, soft: fallbackHex });
+        resolve(fallback);
       }
     };
-    img.onerror = () => resolve({ accent: fallbackHex, soft: fallbackHex });
+    img.onerror = () => resolve(fallback);
     img.src = coverUrl;
   });
 }
@@ -619,10 +663,11 @@ function createAudioEngine({ onTimeUpdate, onEnded, onError }) {
 
 // --- visualizer.js ---
 /**
- * DPR 对齐高清声学可视化渲染器：
- * - 模式 1：苹果声波柱（Liquid Bars，居中镜像圆头柱 + 微峰值光点）
- * - 模式 2：丝带声纹（Harmonic Ribbon，三层平滑谐波曲线）
- * - 静态整曲概览声波进度条（悬停预览指针 + 已播主色填充）
+ * DPR 对齐高清声学可视化渲染器（精致克制版）：
+ * - 模式 1：精细微柱（Fine Bars — 居中纤细胶囊柱 + 两端高斯柔化包络 + 柔和渐隐）
+ * - 模式 2：丝带声纹（Harmonic Ribbon — 三层细腻发光贝塞尔谐波丝带 + 轻盈底晕）
+ * - 模式 3：极简纯境（Minimal — 仅留极淡水平律动光丝，把舞台完全交给唱片封面）
+ * - 底部进度轨：高密度微针波形轨道 + 发光播放头 + 悬停预览微指针
  */
 
 function resizeCanvas(canvas) {
@@ -656,82 +701,106 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function renderSpectrumCanvas(canvas, { bars, peaks, accent, accentSoft, mode = 'bars', phase = 0 }) {
+function renderSpectrumCanvas(canvas, { bars, peaks, accent, accentSoft, mode = 'bars', phase = 0, playing = false }) {
   const surface = resizeCanvas(canvas);
   if (!surface) return;
   const { ctx, w, h } = surface;
   ctx.clearRect(0, 0, w, h);
 
+  if (mode === 'minimal') {
+    renderMinimalLine(ctx, w, h, bars, accent, accentSoft, phase, playing);
+    return;
+  }
   if (mode === 'ribbon') {
-    renderRibbon(ctx, w, h, bars, accent, accentSoft, phase);
+    renderRibbon(ctx, w, h, bars, accent, accentSoft, phase, playing);
     return;
   }
 
-  const count = bars.length;
-  const gap = w < 300 ? 2 : 3;
-  const barW = Math.max(2, (w - gap * (count - 1)) / count);
-  const centerY = h * 0.54;
+  // 精细微柱：固定纤细柱宽 + 宽松呼吸间距 + 两端自然渐隐包络
+  const srcCount = bars.length || 48;
+  const targetCount = Math.max(24, Math.min(srcCount, Math.floor(w / 7.5)));
+  const barW = w < 260 ? 2 : 2.5;
+  const totalBarsW = targetCount * barW;
+  const gap = targetCount > 1 ? Math.min(7, (w - totalBarsW) / (targetCount - 1)) : 0;
+  const usedW = totalBarsW + gap * (targetCount - 1);
+  const startX = (w - usedW) * 0.5;
+  const centerY = h * 0.52;
   const maxHalfH = h * 0.44;
 
   const grad = ctx.createLinearGradient(0, centerY - maxHalfH, 0, centerY + maxHalfH);
-  grad.addColorStop(0, accent || '#6da8ff');
-  grad.addColorStop(0.5, accentSoft || accent || '#6da8ff');
-  grad.addColorStop(1, accent || '#6da8ff');
+  grad.addColorStop(0, accentSoft || accent || '#7aa7e8');
+  grad.addColorStop(0.5, accent || '#7aa7e8');
+  grad.addColorStop(1, accentSoft || accent || '#7aa7e8');
 
-  for (let i = 0; i < count; i++) {
-    const val = Math.max(0.05, Math.min(1, bars[i] || 0));
-    const halfH = Math.max(2.5, val * maxHalfH);
-    const x = i * (barW + gap);
+  for (let i = 0; i < targetCount; i++) {
+    const t = targetCount > 1 ? i / (targetCount - 1) : 0.5;
+    // 对称轻盈包络，让视觉自然收拢于中轴两侧，绝不方正死板
+    const edgeFade = Math.pow(Math.sin(t * Math.PI), 0.58);
+    const srcIdx = Math.min(srcCount - 1, Math.floor(t * srcCount));
+    const raw = bars[srcIdx] || 0;
+    const idleBreath = 0.06 + 0.045 * Math.sin(phase * 1.4 + i * 0.34);
+    const energy = playing ? Math.max(0.06, Math.min(1, raw * 0.92)) : idleBreath;
+    const halfH = Math.max(1.8, energy * maxHalfH * (0.28 + 0.72 * edgeFade));
+    const x = startX + i * (barW + gap);
     const y = centerY - halfH;
     const totalH = halfH * 2;
 
     ctx.fillStyle = grad;
-    ctx.globalAlpha = 0.45 + val * 0.55;
+    ctx.globalAlpha = (0.16 + energy * 0.66) * (0.28 + 0.72 * edgeFade);
     drawRoundedRect(ctx, x, y, barW, totalH, barW * 0.5);
     ctx.fill();
 
-    // 柔和峰值胶囊点，提升苹果声学仪表精致度
-    const pk = Math.max(val, peaks ? (peaks[i] || 0) : 0);
-    if (pk > 0.18) {
-      const peakY = centerY - pk * maxHalfH - 4;
-      ctx.globalAlpha = 0.72;
-      ctx.fillStyle = accent || '#6da8ff';
-      drawRoundedRect(ctx, x, Math.max(2, peakY), barW, 2.2, 1.1);
+    // 柔和微峰值光点
+    const pk = peaks ? (peaks[srcIdx] || 0) : 0;
+    if (playing && pk > 0.28 && edgeFade > 0.35) {
+      const peakY = centerY - pk * maxHalfH * (0.28 + 0.72 * edgeFade) - 3.5;
+      ctx.globalAlpha = 0.48 * edgeFade;
+      ctx.fillStyle = accentSoft || accent || '#7aa7e8';
+      ctx.beginPath();
+      ctx.arc(x + barW * 0.5, Math.max(2, peakY), 1.15, 0, Math.PI * 2);
       ctx.fill();
     }
   }
   ctx.globalAlpha = 1;
 }
 
-function renderRibbon(ctx, w, h, bars, accent, accentSoft, phase) {
+function renderRibbon(ctx, w, h, bars, accent, accentSoft, phase, playing) {
   const layers = [
-    { amp: 1.0, alpha: 0.85, shift: 0, width: 2.2, color: accent || '#6da8ff' },
-    { amp: 0.68, alpha: 0.45, shift: 1.3, width: 1.6, color: accentSoft || accent || '#6da8ff' },
-    { amp: 0.42, alpha: 0.25, shift: 2.6, width: 1.2, color: accent || '#6da8ff' },
+    { amp: 0.92, alpha: 0.76, shift: 0, width: 1.9, freq: 3.6, color: accent || '#7aa7e8' },
+    { amp: 0.64, alpha: 0.42, shift: 1.4, width: 1.4, freq: 4.8, color: accentSoft || accent || '#7aa7e8' },
+    { amp: 0.38, alpha: 0.22, shift: 2.8, width: 1.0, freq: 6.2, color: accent || '#7aa7e8' },
   ];
   const midY = h * 0.52;
   const maxAmp = h * 0.42;
-  const count = bars.length;
+  const count = Math.max(32, bars.length || 48);
 
   for (const layer of layers) {
     ctx.beginPath();
+    const pts = [];
     for (let i = 0; i < count; i++) {
       const t = i / (count - 1);
       const x = t * w;
-      const envelope = Math.sin(t * Math.PI);
-      const energy = bars[i] || 0.06;
-      const y =
-        midY
-        + Math.sin(t * Math.PI * 5 + phase + layer.shift) * energy * maxAmp * layer.amp * envelope;
-      if (i === 0) {
-        ctx.moveTo(x, y);
-      } else {
-        const prevX = ((i - 1) / (count - 1)) * w;
-        const cx = (prevX + x) * 0.5;
-        ctx.quadraticCurveTo(prevX, y, cx, y);
-      }
+      const envelope = Math.pow(Math.sin(t * Math.PI), 1.15);
+      const srcIdx = Math.min(bars.length - 1, Math.floor(t * bars.length));
+      const energy = playing ? Math.max(0.08, bars[srcIdx] || 0.08) : 0.14;
+      const y = midY + Math.sin(t * Math.PI * layer.freq + phase + layer.shift) * energy * maxAmp * layer.amp * envelope;
+      pts.push({ x, y });
     }
-    ctx.strokeStyle = layer.color;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const cx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const cy = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, cx, cy);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, 'transparent');
+    grad.addColorStop(0.14, layer.color);
+    grad.addColorStop(0.86, layer.color);
+    grad.addColorStop(1, 'transparent');
+    ctx.strokeStyle = grad;
     ctx.globalAlpha = layer.alpha;
     ctx.lineWidth = layer.width;
     ctx.lineCap = 'round';
@@ -740,48 +809,106 @@ function renderRibbon(ctx, w, h, bars, accent, accentSoft, phase) {
   ctx.globalAlpha = 1;
 }
 
-function renderWaveProgressCanvas(canvas, { peaks, progress = 0, hoverRatio = null, accent, mutedColor }) {
+function renderMinimalLine(ctx, w, h, bars, accent, accentSoft, phase, playing) {
+  const midY = h * 0.54;
+  let avg = 0;
+  for (let i = 0; i < bars.length; i++) avg += bars[i] || 0;
+  avg = bars.length ? avg / bars.length : 0.1;
+
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0, 'transparent');
+  grad.addColorStop(0.22, accentSoft || accent || '#7aa7e8');
+  grad.addColorStop(0.5, accent || '#7aa7e8');
+  grad.addColorStop(0.78, accentSoft || accent || '#7aa7e8');
+  grad.addColorStop(1, 'transparent');
+
+  ctx.beginPath();
+  const steps = 48;
+  const amp = playing ? (2 + avg * h * 0.24) : 1.5;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const env = Math.sin(t * Math.PI);
+    const x = t * w;
+    const y = midY + Math.sin(t * Math.PI * 3 + phase * 1.1) * amp * env;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = grad;
+  ctx.globalAlpha = playing ? 0.62 : 0.28;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+function renderWaveProgressCanvas(canvas, { peaks, progress = 0, hoverRatio = null, accent, accentSoft, mutedColor }) {
   const surface = resizeCanvas(canvas);
   if (!surface) return;
   const { ctx, w, h } = surface;
   ctx.clearRect(0, 0, w, h);
 
-  const list = Array.isArray(peaks) && peaks.length > 0 ? peaks : new Array(72).fill(0.32);
-  const count = list.length;
-  const gap = w < 260 ? 1.5 : 2;
-  const barW = Math.max(1.5, (w - gap * (count - 1)) / count);
+  const list = Array.isArray(peaks) && peaks.length > 0 ? peaks : new Array(96).fill(0.32);
+  const padX = 5;
+  const usableW = Math.max(10, w - padX * 2);
   const centerY = h * 0.5;
-  const maxH = h * 0.84;
+  const count = Math.min(list.length, Math.max(48, Math.floor(usableW / 4.2)));
+  const barW = 1.6;
+  const gap = count > 1 ? (usableW - count * barW) / (count - 1) : 0;
+  const maxH = Math.min(18, h * 0.62);
+  const clampedProgress = Math.max(0, Math.min(1, progress));
+
+  // 极细中心底轨，保证视觉连续统一
+  ctx.globalAlpha = 0.22;
+  ctx.fillStyle = mutedColor || 'rgba(148, 163, 184, 0.4)';
+  drawRoundedRect(ctx, padX, centerY - 0.75, usableW, 1.5, 0.75);
+  ctx.fill();
 
   for (let i = 0; i < count; i++) {
     const ratio = (i + 0.5) / count;
-    const amp = Math.max(0.14, Math.min(1, list[i] || 0.25));
-    const bh = Math.max(3, amp * maxH);
-    const x = i * (barW + gap);
+    const srcIdx = Math.min(list.length - 1, Math.floor((i / count) * list.length));
+    const amp = Math.max(0.16, Math.min(1, list[srcIdx] || 0.24));
+    const bh = Math.max(2.6, amp * maxH);
+    const x = padX + i * (barW + gap);
     const y = centerY - bh * 0.5;
 
-    const played = ratio <= progress;
+    const played = ratio <= clampedProgress;
     const hovered = hoverRatio !== null && ratio <= hoverRatio;
     if (played) {
-      ctx.fillStyle = accent || '#6da8ff';
-      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = accent || '#7aa7e8';
+      ctx.globalAlpha = 0.92;
     } else if (hovered) {
-      ctx.fillStyle = accent || '#6da8ff';
-      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = accentSoft || accent || '#7aa7e8';
+      ctx.globalAlpha = 0.42;
     } else {
-      ctx.fillStyle = mutedColor || 'rgba(148, 163, 184, 0.34)';
-      ctx.globalAlpha = 0.7;
+      ctx.fillStyle = mutedColor || 'rgba(148, 163, 184, 0.36)';
+      ctx.globalAlpha = 0.46;
     }
     drawRoundedRect(ctx, x, y, barW, bh, barW * 0.5);
     ctx.fill();
   }
 
-  // 悬停预览细指针
+  // 播放头微光圆点（悬停时微微放大，明确可拖拽手感）
+  const headX = padX + clampedProgress * usableW;
+  const headR = hoverRatio !== null ? 4.8 : 3.6;
+  ctx.globalAlpha = 0.28;
+  ctx.fillStyle = accent || '#7aa7e8';
+  ctx.beginPath();
+  ctx.arc(headX, centerY, headR + 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = accentSoft || accent || '#7aa7e8';
+  ctx.beginPath();
+  ctx.arc(headX, centerY, headR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 悬停预览微指针
   if (hoverRatio !== null) {
-    const px = Math.max(1, Math.min(w - 1, hoverRatio * w));
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = accent || '#6da8ff';
-    ctx.fillRect(px - 0.75, 1, 1.5, h - 2);
+    const px = padX + Math.max(0, Math.min(1, hoverRatio)) * usableW;
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = accentSoft || accent || '#7aa7e8';
+    drawRoundedRect(ctx, px - 0.6, 3, 1.2, h - 6, 0.6);
+    ctx.fill();
   }
   ctx.globalAlpha = 1;
 }
@@ -812,14 +939,25 @@ function findActiveLyricIndex(lines, currentSec) {
 function renderLyricsPanel(container, { lines, activeIdx, onSeek }) {
   if (!container) return;
   if (!Array.isArray(lines) || lines.length === 0) {
-    container.dataset.trackSig = '';
-    container.innerHTML = `<div class="wave-lyrics-empty">${tr('noLyrics')}</div>`;
+    if (container.dataset.trackSig !== '__empty__') {
+      container.dataset.trackSig = '__empty__';
+      container.dataset.activeIdx = '-2';
+      container.innerHTML = `
+        <div class="wave-lyrics-empty">
+          <div class="wave-lyrics-empty-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </div>
+          <p>${escapeHtml(tr('noLyrics'))}</p>
+        </div>
+      `;
+    }
     return;
   }
 
   const sig = `${lines.length}:${lines[0]?.text || ''}`;
   if (container.dataset.trackSig !== sig) {
     container.dataset.trackSig = sig;
+    container.dataset.activeIdx = '-2';
     container.innerHTML = lines
       .map(
         (line, idx) =>
@@ -1017,12 +1155,18 @@ function esc(str) {
 }
 
 function trackBadge(track) {
-  if (track.kind === 'ambient') return 'SYNTH';
+  if (track.kind === 'ambient') return '声景';
   if (track.kind === 'stream') return 'LIVE';
   return track.format || 'AUDIO';
 }
 
-function renderTrackListHtml(tracks, { currentId, favoritesSet, emptyText }) {
+function miniHeartSvg(filled) {
+  return filled
+    ? '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.6c-.4 0-.8-.15-1.1-.42C5.4 15.3 2 12.2 2 8.4 2 5.3 4.4 3 7.5 3c1.8 0 3.5.85 4.5 2.2C13 3.85 14.7 3 16.5 3 19.6 3 22 5.3 22 8.4c0 3.8-3.4 6.9-8.9 11.78-.3.27-.7.42-1.1.42Z"/></svg>'
+    : '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.01a5 5 0 1 1 7.5 6.59Z"/></svg>';
+}
+
+function renderTrackListHtml(tracks, { currentId, isPlaying = false, favoritesSet, emptyText }) {
   if (!tracks || tracks.length === 0) {
     return `<div class="wave-empty">${esc(emptyText || '暂无曲目，点击上方导入本地目录或音频')}</div>`;
   }
@@ -1030,22 +1174,30 @@ function renderTrackListHtml(tracks, { currentId, favoritesSet, emptyText }) {
     .map((t) => {
       const active = t.id === currentId;
       const fav = favoritesSet.has(t.id);
-      const durText = t.duration > 0 ? fmtTime(t.duration) : (t.kind === 'local' ? '--:--' : tr('liveStream'));
-      const thumb = t.coverUrl
-        ? `<img class="wave-row-cover" src="${esc(t.coverUrl)}" alt="" loading="lazy" />`
-        : `<span class="wave-row-cover wave-row-cover--placeholder" style="background:${esc(t.gradient || 'var(--wave-fallback-cover)')}"></span>`;
+      const durText = t.duration > 0 ? fmtTime(t.duration) : (t.kind === 'local' ? '' : tr('liveStream'));
+      const thumbImg = t.coverUrl
+        ? `<img class="wave-row-cover-img" src="${esc(t.coverUrl)}" alt="" loading="lazy" />`
+        : `<span class="wave-row-cover-placeholder" style="background:${esc(t.gradient || 'var(--wave-fallback-cover)')}"></span>`;
+      const eqOverlay = active
+        ? `<span class="wave-eq-overlay${isPlaying ? ' is-anim' : ''}" aria-hidden="true"><i></i><i></i><i></i></span>`
+        : '';
       return `
         <div class="wave-track-row${active ? ' is-active' : ''}" data-play-id="${esc(t.id)}" role="button" tabindex="0">
-          ${thumb}
+          <div class="wave-row-cover">
+            ${thumbImg}
+            ${eqOverlay}
+          </div>
           <div class="wave-row-meta">
             <div class="wave-row-title">${esc(t.title)}</div>
             <div class="wave-row-sub">${esc(t.artist)}${t.album ? ` · ${esc(t.album)}` : ''}</div>
           </div>
-          <span class="wave-row-badge">${esc(trackBadge(t))}</span>
-          <span class="wave-row-dur sk-mono">${esc(durText)}</span>
-          <button type="button" class="wave-icon-mini${fav ? ' is-fav' : ''}" data-fav-id="${esc(t.id)}" title="收藏" aria-label="收藏">
-            ${fav ? '♥' : '♡'}
-          </button>
+          <div class="wave-row-right">
+            <span class="wave-row-badge">${esc(trackBadge(t))}</span>
+            ${durText ? `<span class="wave-row-dur sk-mono">${esc(durText)}</span>` : ''}
+            <button type="button" class="wave-icon-mini${fav ? ' is-fav' : ''}" data-fav-id="${esc(t.id)}" title="${fav ? '取消收藏' : '收藏'}" aria-label="收藏">
+              ${miniHeartSvg(fav)}
+            </button>
+          </div>
         </div>
       `;
     })
@@ -1064,7 +1216,7 @@ function renderLibraryPanel(state) {
     .map(
       (f) => `
       <button type="button" class="wave-chip${state.libraryFilter === f.id ? ' is-active' : ''}" data-lib-filter="${f.id}">
-        ${esc(f.label)} <span class="wave-chip-num">${f.count}</span>
+        <span>${esc(f.label)}</span><span class="wave-chip-num sk-mono">${f.count}</span>
       </button>
     `,
     )
@@ -1086,14 +1238,16 @@ function renderLibraryPanel(state) {
 
   const listHtml = renderTrackListHtml(state.filteredTracks, {
     currentId: state.currentTrackId,
+    isPlaying: state.isPlaying,
     favoritesSet: state.favorites,
-    emptyText: state.searchQuery ? '没有匹配的曲目' : '点击上方「添加音乐目录」导入你的本地无损或 MP3 曲库',
+    emptyText: state.searchQuery ? '没有匹配的曲目' : '点击上方「音乐目录」或「导入音频」添加你的本地曲库',
   });
 
   return `
     <div class="wave-lib-head">
       <div class="wave-search-wrap">
-        <input type="search" id="wave-search" class="wave-search-input" value="${esc(state.searchQuery)}" placeholder="${esc(tr('searchPlaceholder'))}" />
+        <svg class="wave-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="wave-search" class="wave-search-input wave-search-input--with-icon" value="${esc(state.searchQuery)}" placeholder="${esc(tr('searchPlaceholder'))}" />
       </div>
       <div class="wave-chip-row">${chipsHtml}</div>
       ${foldersHtml}
@@ -1109,7 +1263,7 @@ function renderPlaylistsPanel(state) {
       (pl) => `
       <div class="wave-pl-chip${activePl && pl.id === activePl.id ? ' is-active' : ''}">
         <button type="button" class="wave-pl-btn" data-select-pl="${esc(pl.id)}">
-          ${esc(pl.name)} <span class="wave-chip-num">${pl.trackIds.length}</span>
+          ${esc(pl.name)} <span class="wave-chip-num sk-mono">${pl.trackIds.length}</span>
         </button>
         <button type="button" class="wave-folder-rm" data-delete-pl="${esc(pl.id)}" title="删除歌单" aria-label="删除歌单">×</button>
       </div>
@@ -1132,6 +1286,7 @@ function renderPlaylistsPanel(state) {
     <div class="wave-scroll-list">
       ${renderTrackListHtml(tracks, {
         currentId: state.currentTrackId,
+        isPlaying: state.isPlaying,
         favoritesSet: state.favorites,
         emptyText: activePl ? '这个歌单暂时为空' : '新建歌单或收藏曲目后会展示在这里',
       })}
@@ -1166,7 +1321,7 @@ function renderAmbiencePanel(state) {
           .map((item) => {
             const val = Math.round((state.ambience[item.key] || 0) * 100);
             return `
-              <div class="wave-fader-card">
+              <div class="wave-fader-card${val > 0 ? ' is-active' : ''}">
                 <div class="wave-fader-top">
                   <div>
                     <div class="wave-row-title">${item.name}</div>
@@ -1174,7 +1329,7 @@ function renderAmbiencePanel(state) {
                   </div>
                   <span class="wave-fader-val sk-mono">${val}%</span>
                 </div>
-                <input type="range" class="wave-range" min="0" max="100" value="${val}" data-amb-key="${item.key}" aria-label="${item.name}" />
+                <input type="range" class="wave-range" style="--range-pct:${val}%" min="0" max="100" value="${val}" data-amb-key="${item.key}" aria-label="${item.name}" />
               </div>
             `;
           })
@@ -1201,6 +1356,63 @@ function renderAmbiencePanel(state) {
 
 
 
+const MODE_META = {
+  sequence: {
+    label: '顺序播放',
+    svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>',
+  },
+  shuffle: {
+    label: '随机播放',
+    svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>',
+  },
+  single: {
+    label: '单曲循环',
+    svg: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>',
+  },
+};
+
+const VISUAL_LABELS = {
+  bars: '精细微柱',
+  ribbon: '丝带声纹',
+  minimal: '极简纯境',
+};
+
+function heartSvg(filled) {
+  return filled
+    ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.6c-.4 0-.8-.15-1.1-.42C5.4 15.3 2 12.2 2 8.4 2 5.3 4.4 3 7.5 3c1.8 0 3.5.85 4.5 2.2C13 3.85 14.7 3 16.5 3 19.6 3 22 5.3 22 8.4c0 3.8-3.4 6.9-8.9 11.78-.3.27-.7.42-1.1.42Z"/></svg>'
+    : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.01a5 5 0 1 1 7.5 6.59Z"/></svg>';
+}
+
+function volumeSvg(vol) {
+  if (vol <= 0.001) {
+    return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
+  }
+  if (vol < 0.48) {
+    return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
+  }
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9.5 9.5 0 0 1 0 13"/></svg>';
+}
+
+function syncCoverElement(el, track) {
+  if (!el) return;
+  if (track.coverUrl) {
+    if (el.dataset.coverSrc !== track.coverUrl) {
+      el.dataset.coverSrc = track.coverUrl;
+      el.style.background = '';
+      el.textContent = '';
+      const img = document.createElement('img');
+      img.src = track.coverUrl;
+      img.alt = '';
+      img.className = 'wave-cover-img';
+      el.appendChild(img);
+    }
+  } else {
+    el.dataset.coverSrc = '';
+    el.innerHTML = '<span class="wave-cover-disc" aria-hidden="true"></span>';
+    el.style.background = track.gradient || 'var(--wave-fallback-cover)';
+  }
+}
+
 function createStageRenderer({
   state,
   controller,
@@ -1212,6 +1424,21 @@ function createStageRenderer({
   getActiveQueue,
 }) {
   let lastRenderedPanelKey = '';
+
+  function syncVolumeVisual() {
+    const slider = document.getElementById('wave-volume');
+    const muteBtn = document.getElementById('btn-mute');
+    const pct = Math.round(Math.max(0, Math.min(1, state.volume)) * 100);
+    if (slider) {
+      if (document.activeElement !== slider) slider.value = String(pct);
+      slider.style.setProperty('--range-pct', `${pct}%`);
+    }
+    if (muteBtn) {
+      muteBtn.innerHTML = volumeSvg(state.volume);
+      muteBtn.classList.toggle('is-muted', state.volume <= 0.001);
+      muteBtn.title = state.volume <= 0.001 ? '取消静音 (M)' : `静音 (M · ${pct}%)`;
+    }
+  }
 
   function drawProgressWave() {
     const canvas = document.getElementById('wave-progress-canvas');
@@ -1226,6 +1453,7 @@ function createStageRenderer({
       progress,
       hoverRatio: state.hoverRatio,
       accent: state.accent,
+      accentSoft: state.accentSoft,
       mutedColor,
     });
   }
@@ -1256,9 +1484,17 @@ function createStageRenderer({
 
   function renderNowPlaying() {
     const t = getCurrentTrack();
+    const isAudible = state.playing || state.ambienceSolo;
+    const subtitle = t.album ? `${t.artist} · ${t.album}` : t.artist;
+
+    const shell = document.getElementById('wave-shell');
+    const turntable = document.getElementById('wave-turntable');
     const coverBox = document.getElementById('wave-cover-box');
+    const lyricsCover = document.getElementById('wave-lyrics-cover');
     const titleEl = document.getElementById('wave-title');
     const artistEl = document.getElementById('wave-artist');
+    const lyricsTitle = document.getElementById('wave-lyrics-title');
+    const lyricsArtist = document.getElementById('wave-lyrics-artist');
     const fmtEl = document.getElementById('wave-format-tag');
     const toggleBtn = document.getElementById('btn-toggle');
     const favBtn = document.getElementById('btn-fav');
@@ -1267,46 +1503,46 @@ function createStageRenderer({
     const sidebarBtn = document.getElementById('btn-sidebar');
     const visualBtn = document.getElementById('btn-visual-mode');
     const wavePane = document.getElementById('wave-viz-pane');
-    const lyricsPane = document.getElementById('wave-lyrics-box');
+    const lyricsPane = document.getElementById('wave-lyrics-pane');
+
+    if (shell) shell.classList.toggle('is-playing', isAudible);
+    if (turntable) turntable.classList.toggle('is-playing', isAudible);
+    if (coverBox) coverBox.classList.toggle('is-playing', isAudible);
+    syncCoverElement(coverBox, t);
+    syncCoverElement(lyricsCover, t);
 
     if (titleEl) titleEl.textContent = t.title;
-    if (artistEl) artistEl.textContent = t.album ? `${t.artist} · ${t.album}` : t.artist;
+    if (artistEl) artistEl.textContent = subtitle;
+    if (lyricsTitle) lyricsTitle.textContent = t.title;
+    if (lyricsArtist) lyricsArtist.textContent = subtitle;
     if (fmtEl) fmtEl.textContent = t.format || 'AUDIO';
-    if (coverBox) {
-      coverBox.classList.toggle('is-playing', state.playing || state.ambienceSolo);
-      if (t.coverUrl) {
-        if (coverBox.dataset.coverSrc !== t.coverUrl) {
-          coverBox.dataset.coverSrc = t.coverUrl;
-          coverBox.style.background = '';
-          coverBox.textContent = '';
-          const img = document.createElement('img');
-          img.src = t.coverUrl;
-          img.alt = '';
-          img.className = 'wave-cover-img';
-          coverBox.appendChild(img);
-        }
-      } else {
-        coverBox.dataset.coverSrc = '';
-        coverBox.innerHTML = '<span class="wave-cover-disc" aria-hidden="true"></span>';
-        coverBox.style.background = t.gradient || 'var(--wave-fallback-cover)';
-      }
-    }
+
     if (toggleBtn) {
-      const isAudible = state.playing || state.ambienceSolo;
       toggleBtn.innerHTML = isAudible
-        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.4"/><rect x="14" y="5" width="4" height="14" rx="1.4"/></svg>'
-        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4.5 20 12 7 19.5"/></svg>';
+        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4.8" width="4.2" height="14.4" rx="1.6"/><rect x="13.8" y="4.8" width="4.2" height="14.4" rx="1.6"/></svg>'
+        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.2a1.2 1.2 0 0 1 1.8-1l10.6 6.8a1.2 1.2 0 0 1 0 2L9.8 19.8A1.2 1.2 0 0 1 8 18.8V5.2Z"/></svg>';
       toggleBtn.title = isAudible ? '暂停 (Space)' : '播放 (Space)';
+      toggleBtn.setAttribute('aria-label', isAudible ? '暂停' : '播放');
     }
     if (favBtn) {
       const isFav = state.favorites.has(t.id);
       favBtn.classList.toggle('is-fav', isFav);
-      favBtn.textContent = isFav ? '♥' : '♡';
+      favBtn.innerHTML = heartSvg(isFav);
+      favBtn.title = isFav ? '取消收藏' : '红心收藏';
     }
-    if (modeBtn) modeBtn.textContent = ({ sequence: '顺序', shuffle: '随机', single: '单曲' })[state.playMode] || '顺序';
+    if (modeBtn) {
+      const meta = MODE_META[state.playMode] || MODE_META.sequence;
+      modeBtn.innerHTML = meta.svg;
+      modeBtn.title = meta.label;
+      modeBtn.setAttribute('aria-label', meta.label);
+      modeBtn.classList.toggle('is-active-mode', state.playMode !== 'sequence');
+    }
     if (islandBtn) islandBtn.classList.toggle('is-on', state.islandOn);
     if (sidebarBtn) sidebarBtn.classList.toggle('is-on', state.sidebarOn);
-    if (visualBtn) visualBtn.textContent = state.visualMode === 'bars' ? '声波柱' : '丝带纹';
+    if (visualBtn) {
+      visualBtn.textContent = VISUAL_LABELS[state.visualMode] || VISUAL_LABELS.bars;
+      visualBtn.hidden = state.stageTab !== 'wave';
+    }
 
     document.querySelectorAll('[data-stage-tab]').forEach((el) => {
       el.classList.toggle('is-active', el.getAttribute('data-stage-tab') === state.stageTab);
@@ -1314,12 +1550,13 @@ function createStageRenderer({
     if (wavePane) wavePane.hidden = state.stageTab !== 'wave';
     if (lyricsPane) lyricsPane.hidden = state.stageTab !== 'lyrics';
     if (state.stageTab === 'lyrics') {
-      renderLyricsPanel(lyricsPane, {
+      renderLyricsPanel(document.getElementById('wave-lyrics-box'), {
         lines: state.lyrics,
         activeIdx: state.activeLyricIdx,
         onSeek: (sec) => controller.seek({ seconds: sec }),
       });
     }
+    syncVolumeVisual();
     drawProgressWave();
   }
 
@@ -1329,7 +1566,9 @@ function createStageRenderer({
     document.querySelectorAll('[data-panel-tab]').forEach((el) => {
       el.classList.toggle('is-active', el.getAttribute('data-panel-tab') === state.panelTab);
     });
-    const panelKey = `${state.panelTab}:${state.libraryFilter}:${state.searchQuery}:${state.currentTrackId}:${state.localTracks.length}:${state.streams.length}:${state.favorites.size}:${state.playlists.length}:${state.selectedPlaylistId}`;
+    const curTrack = getCurrentTrack();
+    const isAudible = state.playing || state.ambienceSolo;
+    const panelKey = `${state.panelTab}:${state.libraryFilter}:${state.searchQuery}:${state.currentTrackId}:${isAudible}:${curTrack.duration || 0}:${state.localTracks.length}:${state.streams.length}:${state.favorites.size}:${state.playlists.length}:${state.selectedPlaylistId}`;
     if (!force && panelKey === lastRenderedPanelKey) return;
     lastRenderedPanelKey = panelKey;
 
@@ -1340,6 +1579,7 @@ function createStageRenderer({
       filteredTracks: getFilteredTracks(),
       trackMap: getTrackMap(),
       currentTrackId: state.currentTrackId,
+      isPlaying: isAudible,
       favorites: state.favorites,
       folders: state.folders,
       playlists: state.playlists,
@@ -1355,6 +1595,7 @@ function createStageRenderer({
     else if (state.panelTab === 'queue') {
       host.innerHTML = `<div class="wave-scroll-list">${renderTrackListHtml(getActiveQueue(), {
         currentId: state.currentTrackId,
+        isPlaying: isAudible,
         favoritesSet: state.favorites,
         emptyText: '播放队列为空',
       })}</div>`;
@@ -1370,7 +1611,7 @@ function createStageRenderer({
     }
   }
 
-  return { drawProgressWave, syncLyricsAndTime, renderNowPlaying, renderSidePanel };
+  return { drawProgressWave, syncLyricsAndTime, syncVolumeVisual, renderNowPlaying, renderSidePanel };
 }
 
 // --- controller.js ---
@@ -1480,6 +1721,7 @@ function createWaveController({
       }
       syncKeepAlive();
       getStageRenderer().renderNowPlaying();
+      getStageRenderer().renderSidePanel(false);
       getSurfaceBridge().pushSurfaces(true);
       return { playing: state.playing, title: t.title };
     },
@@ -1489,6 +1731,7 @@ function createWaveController({
         engine.setAmbienceActive(false);
         syncKeepAlive();
         getStageRenderer().renderNowPlaying();
+        getStageRenderer().renderSidePanel(false);
         getSurfaceBridge().pushSurfaces(true);
         return { playing: false, ambienceSolo: false };
       }
@@ -1518,8 +1761,7 @@ function createWaveController({
     setVolume(vol) {
       if (typeof vol !== 'number' || !Number.isFinite(vol)) return { volume: state.volume };
       state.volume = engine.setVolume(vol);
-      const slider = document.getElementById('wave-volume');
-      if (slider) slider.value = String(Math.round(state.volume * 100));
+      getStageRenderer().syncVolumeVisual?.();
       scheduleSavePrefs();
       return { volume: Number(state.volume.toFixed(2)) };
     },
@@ -1613,9 +1855,11 @@ function createWaveController({
 
 // --- controls.js ---
 /**
- * 事件绑定与 DOM 交互委托（播控、目录扫描、波形进度拖拽、右侧抽屉与快捷键）。
+ * 事件绑定与 DOM 交互委托（播控、静音、目录扫描、波形进度拖拽、右侧抽屉与快捷键）。
  */
 
+
+const VISUAL_CYCLE = ['bars', 'ribbon', 'minimal'];
 
 function bindWaveEvents({
   state,
@@ -1625,15 +1869,31 @@ function bindWaveEvents({
   getCurrentTrack,
   renderNowPlaying,
   renderSidePanel,
+  syncVolumeVisual,
   drawProgressWave,
   scheduleSavePrefs,
 }) {
+  let lastNonZeroVol = state.volume > 0.01 ? state.volume : 0.78;
+
+  const toggleMute = () => {
+    if (state.volume > 0.001) {
+      lastNonZeroVol = state.volume;
+      controller.setVolume(0);
+    } else {
+      controller.setVolume(lastNonZeroVol || 0.78);
+    }
+    syncVolumeVisual();
+  };
+
   document.getElementById('btn-toggle')?.addEventListener('click', () => void controller.togglePlay());
   document.getElementById('btn-prev')?.addEventListener('click', () => void controller.stepTrack(-1));
   document.getElementById('btn-next')?.addEventListener('click', () => void controller.stepTrack(1));
   document.getElementById('btn-mode')?.addEventListener('click', () => controller.setPlayMode());
+  document.getElementById('btn-mute')?.addEventListener('click', toggleMute);
+
   document.getElementById('btn-visual-mode')?.addEventListener('click', () => {
-    state.visualMode = state.visualMode === 'bars' ? 'ribbon' : 'bars';
+    const idx = VISUAL_CYCLE.indexOf(state.visualMode);
+    state.visualMode = VISUAL_CYCLE[(idx + 1) % VISUAL_CYCLE.length];
     renderNowPlaying();
     scheduleSavePrefs();
   });
@@ -1664,7 +1924,10 @@ function bindWaveEvents({
     window.sparkSurface?.openStage().catch(() => {});
   });
   document.getElementById('wave-volume')?.addEventListener('input', (ev) => {
-    controller.setVolume(Number(ev.target.value) / 100);
+    const vol = Number(ev.target.value) / 100;
+    if (vol > 0.01) lastNonZeroVol = vol;
+    controller.setVolume(vol);
+    syncVolumeVisual();
   });
 
   document.getElementById('btn-add-folder')?.addEventListener('click', async () => {
@@ -1723,12 +1986,27 @@ function bindWaveEvents({
     if (ev.code === 'Space') {
       ev.preventDefault();
       void controller.togglePlay();
+    } else if (ev.code === 'KeyM') {
+      ev.preventDefault();
+      toggleMute();
     } else if (ev.code === 'ArrowRight' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       void controller.stepTrack(1);
     } else if (ev.code === 'ArrowLeft' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       void controller.stepTrack(-1);
+    } else if (ev.code === 'ArrowRight' && !ev.altKey) {
+      const dur = state.duration || getCurrentTrack().duration || 0;
+      if (dur > 0) {
+        ev.preventDefault();
+        controller.seek({ seconds: Math.min(dur, state.currentTime + 5) });
+      }
+    } else if (ev.code === 'ArrowLeft' && !ev.altKey) {
+      const dur = state.duration || getCurrentTrack().duration || 0;
+      if (dur > 0) {
+        ev.preventDefault();
+        controller.seek({ seconds: Math.max(0, state.currentTime - 5) });
+      }
     }
   });
 }
@@ -1820,6 +2098,15 @@ function bindPanelDelegation({ state, controller, applySnapshot, selectTrack, re
     if (row) void selectTrack(row.getAttribute('data-play-id'), true);
   });
 
+  panelHost.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const row = ev.target.closest('[data-play-id]');
+    if (row && ev.target === row) {
+      ev.preventDefault();
+      void selectTrack(row.getAttribute('data-play-id'), true);
+    }
+  });
+
   panelHost.addEventListener('input', (ev) => {
     if (ev.target.id === 'wave-search') {
       state.searchQuery = ev.target.value || '';
@@ -1828,11 +2115,17 @@ function bindPanelDelegation({ state, controller, applySnapshot, selectTrack, re
     }
     const ambKey = ev.target.getAttribute('data-amb-key');
     if (ambKey) {
-      const val = Number(ev.target.value) / 100;
+      const pct = Number(ev.target.value);
+      const val = pct / 100;
+      ev.target.style.setProperty('--range-pct', `${pct}%`);
       // 拖动时跳过重绘侧栏 innerHTML，防止滑块节点被销毁中断拖动手势
       controller.applyAmbience({ [ambKey]: val }, { skipPanelRerender: true });
-      const label = ev.target.closest('.wave-fader-card')?.querySelector('.wave-fader-val');
-      if (label) label.textContent = `${Math.round(val * 100)}%`;
+      const card = ev.target.closest('.wave-fader-card');
+      if (card) {
+        card.classList.toggle('is-active', pct > 0);
+        const label = card.querySelector('.wave-fader-val');
+        if (label) label.textContent = `${Math.round(pct)}%`;
+      }
     }
   });
 
@@ -1889,6 +2182,7 @@ const state = {
   sidebarOn: true,
   accent: AMBIENT_TRACKS[0].accent,
   accentSoft: AMBIENT_TRACKS[0].accent,
+  accentGlow: AMBIENT_TRACKS[0].accent,
   folders: [],
   localTracks: [],
   streams: [],
@@ -1947,12 +2241,23 @@ function scheduleSavePrefs() {
 function applyAccentVars() {
   document.documentElement.style.setProperty('--wave-accent', state.accent);
   document.documentElement.style.setProperty('--wave-accent-soft', state.accentSoft);
+  document.documentElement.style.setProperty('--wave-glow', state.accentGlow || state.accent);
 }
 
 const engine = createAudioEngine({
   onTimeUpdate: (cur, dur) => {
     state.currentTime = cur;
-    if (dur > 0) state.duration = dur;
+    if (dur > 0) {
+      state.duration = dur;
+      // 首次播放本地音频拿到真实解码时长后自动回填持久化，彻底消除列表 --:--
+      const curTrack = state.localTracks.find((t) => t.id === state.currentTrackId);
+      const rounded = Math.round(dur);
+      if (curTrack && (!curTrack.duration || curTrack.duration <= 0) && rounded > 0) {
+        curTrack.duration = rounded;
+        window.app?.call?.('wave.updateDuration', { trackId: curTrack.id, duration: rounded }).catch(() => {});
+        stageRenderer.renderSidePanel(false);
+      }
+    }
     stageRenderer.syncLyricsAndTime();
   },
   onEnded: () => {
@@ -1971,15 +2276,17 @@ const engine = createAudioEngine({
 
 async function loadTrackExtras(track) {
   if (track.coverUrl) {
-    const palette = await extractCoverAccent(track.coverUrl, '#6da8ff');
+    const palette = await extractCoverAccent(track.coverUrl, '#7aa7e8');
     if (state.currentTrackId === track.id) {
       state.accent = palette.accent;
       state.accentSoft = palette.soft;
+      state.accentGlow = palette.glow || palette.accent;
       applyAccentVars();
     }
   } else {
-    state.accent = track.accent || '#6da8ff';
-    state.accentSoft = track.accent || '#6da8ff';
+    state.accent = track.accent || '#7aa7e8';
+    state.accentSoft = track.accent || '#7aa7e8';
+    state.accentGlow = track.accent || '#7aa7e8';
     applyAccentVars();
   }
 
@@ -2057,14 +2364,19 @@ function restartRenderLoop() {
   }
   const tick = () => {
     const audible = state.playing || state.ambienceSolo;
-    animPhase += audible ? 0.055 : 0.012;
+    animPhase += audible ? 0.048 : 0.012;
     const spec = engine.sampleSpectrum(audible);
     state.lastSpectrum = spec;
     const canvas = document.getElementById('wave-spectrum-canvas');
     if (canvas && state.stageTab === 'wave') {
       renderSpectrumCanvas(canvas, {
-        bars: spec.bars, peaks: spec.peaks, accent: state.accent,
-        accentSoft: state.accentSoft, mode: state.visualMode, phase: animPhase,
+        bars: spec.bars,
+        peaks: spec.peaks,
+        accent: state.accent,
+        accentSoft: state.accentSoft,
+        mode: state.visualMode,
+        phase: animPhase,
+        playing: audible,
       });
     }
     if (audible) surfaceBridge.pushSurfaces(false);
@@ -2104,8 +2416,7 @@ function applySnapshot(snap) {
       state.currentTrackId = snap.prefs.lastTrackId;
     }
   }
-  const slider = document.getElementById('wave-volume');
-  if (slider) slider.value = String(Math.round(state.volume * 100));
+  stageRenderer.syncVolumeVisual();
   stageRenderer.renderNowPlaying();
   stageRenderer.renderSidePanel(true);
   void loadTrackExtras(getCurrentTrack());
@@ -2117,6 +2428,7 @@ async function boot() {
     state, controller, applySnapshot, selectTrack, getCurrentTrack,
     renderNowPlaying: stageRenderer.renderNowPlaying,
     renderSidePanel: stageRenderer.renderSidePanel,
+    syncVolumeVisual: stageRenderer.syncVolumeVisual,
     drawProgressWave: stageRenderer.drawProgressWave,
     scheduleSavePrefs,
   });

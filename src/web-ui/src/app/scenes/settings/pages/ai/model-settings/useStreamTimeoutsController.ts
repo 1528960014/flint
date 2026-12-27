@@ -166,15 +166,20 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     // Prefer atomic multi-key patch_config on Wave 3 hosts; on older hosts preserve
     // the exact parallel per-key setConfig contract (including null writes and late commits).
     scope.assertCurrent('write stream timeout');
+    // Explicit `null` means "unlimited" (`{ op: 'set', value: null }`), NOT `unset`
+    // (which restores the backend default of 600s).
     const ops = changed.map(field => ({
       path: STREAM_TIMEOUTS[field].path,
-      op: changes[field] === null ? ('unset' as const) : ('set' as const),
-      ...(changes[field] === null ? {} : { value: changes[field] }),
+      op: 'set' as const,
+      value: changes[field] === null ? null : changes[field],
     }));
     let results: PromiseSettledResult<void>[];
     try {
-      await patchConfigV2({ ops });
-      configManager.clearCache?.();
+      const response = await patchConfigV2({ ops });
+      configManager.notifyExternalPathsChanged(
+        ops.map(op => op.path),
+        response?.effective_values,
+      );
       results = [{ status: 'fulfilled', value: undefined }];
     } catch (error) {
       if (!isUnsupportedRpcError(error)) {
@@ -220,6 +225,49 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     publish({ ...current.current, edits: {}, saveError: null });
   };
 
+  const clearFieldEdit = (field: StreamTimeoutField) => {
+    if (!scope.isCurrent() || current.current.saving) return;
+    if (current.current.edits[field] === undefined) return;
+    const edits = { ...current.current.edits };
+    delete edits[field];
+    publish({ ...current.current, edits, saveError: null });
+  };
+
+  const getLatestSaveError = () => current.current.saveError;
+
+  const handleResetStreamTimeout = async (field: StreamTimeoutField): Promise<boolean> => {
+    const state = current.current;
+    if (!scope.isCurrent() || state.status !== 'ready' || !state.saved || state.saving) return false;
+    const request = ++revision.current;
+    publish({ ...state, saving: true, saveError: null });
+    scope.assertCurrent('reset stream timeout');
+    const path = STREAM_TIMEOUTS[field].path;
+    try {
+      const response = await patchConfigV2({ ops: [{ path, op: 'unset' }] });
+      configManager.notifyExternalPathsChanged([path], response?.effective_values);
+    } catch (error) {
+      if (!isUnsupportedRpcError(error)) {
+        publish({ ...current.current, saving: false, saveError: String(error) });
+        return false;
+      }
+      await configManager.resetConfig(path);
+    }
+    if (!scope.isCurrent() || revision.current !== request) return false;
+    try {
+      const saved = await readTimeouts(true);
+      if (!scope.isCurrent() || revision.current !== request) return false;
+      reconcile(saved, null);
+      notification.success(t('streamIdleTimeout.saveSuccess'));
+      return true;
+    } catch (error) {
+      if (!scope.isCurrent() || revision.current !== request) return false;
+      log.error('Failed to confirm reset stream timeout config', error);
+      publish({ ...state, saved: null, status: 'error', needsReadback: true });
+      notification.error(t('messages.loadFailedLocked'));
+      return false;
+    }
+  };
+
   const visible = form.epoch === scope.epoch ? form : emptyForm(scope.epoch);
   const input = (field: StreamTimeoutField) => visible.edits[field] ?? String(visible.saved?.[field] ?? '');
   const invalid = (field: StreamTimeoutField) => visible.edits[field] !== undefined && parse(field, input(field)) === undefined;
@@ -250,6 +298,9 @@ export function useStreamTimeoutsController({ t, notification }: UseStreamTimeou
     streamTimeoutSaveError: visible.saveError,
     loadStreamTimeouts: () => loadStreamTimeouts(false),
     handleSaveStreamTimeouts,
+    handleResetStreamTimeout,
+    clearFieldEdit,
+    getLatestSaveError,
     discardStreamTimeoutDraft,
   };
 }

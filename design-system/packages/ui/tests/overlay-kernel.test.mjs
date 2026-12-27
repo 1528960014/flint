@@ -74,3 +74,16 @@ test("overlay components consume the shared kernel instead of owning document di
   assert.match(dialog, /usePresence/);
   assert.match(tooltip, /<Portal/);
 });
+
+test("inertExempt system layers bypass modal presentation, inert, pointer-outside, and focus trapping", async () => {
+  const [coordinator, portal] = await Promise.all([
+    readFile(new URL("../src/overlay/OverlayCoordinator.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/overlay/Portal.tsx", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(coordinator, /canPresent\(parentId\?: symbol, exempt = false\): boolean/);
+  assert.match(coordinator, /data-openbitfun-inert-exempt="true"/);
+  assert.match(coordinator, /if \(this\.isInertExemptNode\(event\.target as Node \| null\)\) return;/);
+  assert.match(portal, /inertExempt\?: boolean;/);
+  assert.match(portal, /data-openbitfun-inert-exempt=\{inertExempt \? "true" : undefined\}/);
+});

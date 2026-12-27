@@ -53,10 +53,14 @@ export function SkillMarketSettings({ onSaved }: { onSaved: () => void }) {
     try {
       await configManager.updateConfig<SkillMarketConfig>('app.skill_market', (current) => {
         if (!activeRef.current) throw new Error('Marketplace settings surface changed');
-        return { ...current, sources: config.sources.map(source => ({ ...source,
-          name: source.name.trim() || source.url.trim(),
-          url: source.url.trim().replace(/\/+$/, ''), api_token: source.api_token.trim(),
-        })) };
+        return {
+          ...current,
+          default_sources_version: 1,
+          sources: config.sources.map(source => ({ ...source,
+            name: source.name.trim() || source.url.trim(),
+            url: source.url.trim().replace(/\/+$/, ''), api_token: source.api_token.trim(),
+          })),
+        };
       });
       if (activeRef.current) onSaved();
     } catch (err) {

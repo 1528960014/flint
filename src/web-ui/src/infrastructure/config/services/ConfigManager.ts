@@ -6,6 +6,7 @@ import {
   ConfigExport,
 } from '../types';
 import { configAPI } from '@/infrastructure/api/service-api/ConfigAPI';
+import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { i18nService } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import { getActiveSurfaceScope, isSurfaceChangedError, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
@@ -97,14 +98,47 @@ class ConfigManagerImpl implements IConfigManager {
   private rootMutationVersion = 0;
   private listeners: Set<(path: string, oldValue: any, newValue: any) => void> = new Set();
   private pathListeners: Map<string, Set<() => void>> = new Map();
+  private externalReloadSeq = 0;
+  private configChangedListenerBound = false;
 
   constructor() {
     log.info('Initializing config manager (proxy mode)');
     // Invalidate before React renders the newly activated device, not after its hydrate RPC.
     onSurfaceActivated(() => {
+      this.externalReloadSeq += 1;
       this.clearCache();
       this.inFlightMutations.clear();
     });
+    this.bindConfigChangedListener();
+  }
+
+  private bindConfigChangedListener(): void {
+    if (this.configChangedListenerBound) return;
+    const listen = (api as unknown as {
+      listen?: <T>(event: string, cb: (payload: T) => void) => Promise<() => void> | (() => void);
+    })?.listen;
+    if (typeof listen !== 'function') return;
+    this.configChangedListenerBound = true;
+    try {
+      const result = listen<{ path?: string | null; value?: unknown; revision?: number }>(
+        'config://changed',
+        payload => {
+          const path = typeof payload?.path === 'string' && payload.path.trim()
+            ? payload.path.trim()
+            : undefined;
+          if (path && Object.prototype.hasOwnProperty.call(payload ?? {}, 'value') && payload.value !== '[REDACTED]') {
+            this.notifyExternalPathsChanged([path], { [path]: payload.value });
+            return;
+          }
+          void this.applyExternalReload(path ? [path] : undefined);
+        },
+      );
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      this.configChangedListenerBound = false;
+    }
   }
 
   /** A missing optional value is a loaded snapshot too; defaults alone are not. */
@@ -293,6 +327,7 @@ class ConfigManagerImpl implements IConfigManager {
     path: string | undefined,
     mutate: () => Promise<void>,
     onSuccess?: () => void,
+    beforeInvalidate?: () => void,
   ): Promise<void> {
     const scope = getActiveSurfaceScope();
     const mutationKey = this.getMutationKey(path);
@@ -302,6 +337,7 @@ class ConfigManagerImpl implements IConfigManager {
         await Promise.allSettled(previousMutations);
       }
       scope.assertCurrent('write configuration');
+      beforeInvalidate?.();
       this.bumpOverlappingMutationVersions(path);
       this.invalidateOverlappingLocalState(path);
       await mutate();
@@ -660,13 +696,18 @@ class ConfigManagerImpl implements IConfigManager {
 
   async setConfig<T = any>(path: string, value: T): Promise<void> {
     try {
-      const oldValue = this.configCache.get(path);
+      let oldValue: any;
       await this.runMutation(
         path,
-        () => configAPI.setConfig(path, value),
+        async () => {
+          await configAPI.setConfig(path, value);
+        },
         () => {
           this.configCache.set(path, value);
           this.notifyConfigChange(path, oldValue, value);
+        },
+        () => {
+          oldValue = this.configCache.get(path);
         },
       );
     } catch (error) {
@@ -698,7 +739,12 @@ class ConfigManagerImpl implements IConfigManager {
       previous = (path === 'ai.models' ? await this.resolveLegacyAiModels(value) : value) as T;
       scope.assertCurrent('update configuration');
       if (previous === undefined || previous === null) {
-        throw new Error(`Cannot update unavailable config: ${path}`);
+        const fallback = this.getFallbackConfigValue(path);
+        if (fallback.hasFallback && fallback.value !== undefined) {
+          previous = structuredClone(fallback.value) as T;
+        } else {
+          throw new Error(`Cannot update unavailable config: ${path}`);
+        }
       }
       if (options && !configValuesEqual(previous, options.expectedValue)) {
         throw new ConfigConflictError();
@@ -897,17 +943,52 @@ class ConfigManagerImpl implements IConfigManager {
   }
 
   /**
-   * Re-read every cached/watched path after the backend applied an external
-   * config change (e.g. account cloud sync), then notify listeners only for
-   * paths whose value changed or had no cached baseline (including bootstrap
-   * and optional reads) so config-driven UI refreshes.
+   * Notifies local caches and listeners after a patch RPC (`patch_config`) or
+   * `config://changed` event reports authoritative updated values.
    */
-  async applyExternalReload(): Promise<void> {
-    const trackedPaths = new Set<string>([
+  notifyExternalPathsChanged(paths: string[], effectiveValues?: Record<string, unknown>): void {
+    const uniquePaths = Array.from(new Set(paths.map(p => p.trim()).filter(Boolean)));
+    for (const path of uniquePaths) {
+      const hadPrev = this.configCache.has(path);
+      const oldValue = this.configCache.get(path);
+      const hasEffective = effectiveValues !== undefined
+        && Object.prototype.hasOwnProperty.call(effectiveValues, path);
+      const rawNext = hasEffective ? effectiveValues[path] : undefined;
+      this.bumpOverlappingMutationVersions(path);
+      this.invalidateOverlappingLocalState(path);
+      if (hasEffective && rawNext !== '[REDACTED]') {
+        this.configCache.set(path, rawNext);
+        if (!hadPrev || !configValuesEqual(oldValue, rawNext)) {
+          this.notifyConfigChange(path, oldValue, rawNext);
+        }
+      } else {
+        this.notifyConfigChange(path, oldValue, undefined);
+      }
+    }
+  }
+
+  /**
+   * Re-read every cached/watched path after the backend applied an external
+   * config change (e.g. account cloud sync or `config://changed`), then notify
+   * listeners only for paths whose value changed or had no cached baseline.
+   * Uses a sequence guard against races and isolates per-path read failures so
+   * one missing/failing key never swallows notifications for sibling keys.
+   */
+  async applyExternalReload(onlyPaths?: string[]): Promise<void> {
+    const seq = ++this.externalReloadSeq;
+    const scope = getActiveSurfaceScope();
+    const baseTracked = new Set<string>([
       ...this.configCache.keys(),
       ...this.optionalSnapshots.keys(),
       ...this.pathListeners.keys(),
     ]);
+    const trackedPaths = onlyPaths?.length
+      ? new Set<string>(
+          Array.from(baseTracked).filter(candidate =>
+            onlyPaths.some(target => this.configPathsOverlap(candidate, target)),
+          ).concat(onlyPaths.filter(p => p.trim())),
+        )
+      : baseTracked;
 
     const previousValues = new Map<string, unknown>();
     for (const path of trackedPaths) {
@@ -916,23 +997,54 @@ class ConfigManagerImpl implements IConfigManager {
       }
     }
 
-    this.clearCache();
+    if (onlyPaths?.length) {
+      for (const path of onlyPaths) {
+        this.invalidateOverlappingLocalState(path);
+      }
+    } else {
+      this.clearCache();
+    }
 
+    const succeeded = new Set<string>();
     if (trackedPaths.size > 0) {
+      const pathList = [...trackedPaths];
       try {
-        await this.readConfigs([...trackedPaths]);
-      } catch (error) {
-        // The cache is already cleared, so later reads still pick up fresh
-        // values; only listener notification is skipped.
-        log.error('Failed to re-read config after external change', error);
-        return;
+        await this.readConfigs(pathList);
+        if (seq !== this.externalReloadSeq || !scope.isCurrent()) return;
+        for (const path of pathList) {
+          if (this.configCache.has(path)) succeeded.add(path);
+        }
+      } catch (batchError) {
+        if (seq !== this.externalReloadSeq || !scope.isCurrent()) return;
+        log.error('Failed to re-read config after external change', batchError);
+        if (pathList.length <= 1) {
+          return;
+        }
+        // Isolate per-path failures when refreshing multiple keys so one
+        // unreadable/missing key does not drop notifications for sibling keys.
+        const settled = await Promise.allSettled(
+          pathList.map(async path => {
+            await this.readConfig(path);
+            return path;
+          }),
+        );
+        if (seq !== this.externalReloadSeq || !scope.isCurrent()) return;
+        for (const item of settled) {
+          if (item.status === 'fulfilled' && this.configCache.has(item.value)) {
+            succeeded.add(item.value);
+          }
+        }
+        if (succeeded.size === 0) {
+          return;
+        }
       }
     }
 
-    for (const path of trackedPaths) {
+    for (const path of succeeded) {
+      const hadPrev = previousValues.has(path);
       const oldValue = previousValues.get(path);
       const newValue = this.configCache.get(path);
-      if (!previousValues.has(path) || !configValuesEqual(oldValue, newValue)) {
+      if (!hadPrev || !configValuesEqual(oldValue, newValue)) {
         this.notifyConfigChange(path, oldValue, newValue);
       }
     }

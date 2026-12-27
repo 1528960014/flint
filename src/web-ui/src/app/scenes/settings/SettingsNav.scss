@@ -65,6 +65,7 @@
       box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
 
     &:focus-within {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 52%, var(--openbitfun-color-border-default));
       box-shadow:
         0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent);
     }
@@ -179,9 +180,34 @@
         transform var(--flint-dur-mid) var(--flint-ease-arc);
     }
 
+    // Leading rail: a muted half-height sliver on hover that grows into the
+    // full accent indicator on selection, so clicking reads as one motion.
+    &::before {
+      content: '';
+      position: absolute;
+      inset-inline-start: 2px;
+      inset-block: 6px;
+      width: 3px;
+      border-radius: var(--openbitfun-radius-pill);
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 24%, transparent);
+      opacity: 0;
+      transform: scaleY(0.3);
+      transform-origin: center;
+      pointer-events: none;
+      transition:
+        transform var(--flint-dur-mid) var(--flint-ease-spring),
+        opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+        background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+    }
+
     &:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):hover {
       background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5.5%, transparent);
       color: var(--openbitfun-color-content-primary);
+
+      &::before {
+        opacity: 1;
+        transform: scaleY(0.5);
+      }
 
       [data-openbitfun-part='leading'] {
         color: var(--openbitfun-color-content-primary);
@@ -211,16 +237,9 @@
         0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent);
 
       &::before {
-        content: '';
-        position: absolute;
-        inset-inline-start: 2px;
-        inset-block: 5px;
-        width: 3px;
-        border-radius: var(--openbitfun-radius-pill);
         background: var(--openbitfun-color-accent-default);
-        transform-origin: center;
-        animation: openbitfun-settings-nav-indicator 180ms var(--flint-ease-spring) backwards;
-        pointer-events: none;
+        opacity: 1;
+        transform: scaleY(1);
       }
 
       [data-openbitfun-part='leading'] {
@@ -272,17 +291,6 @@
   }
 }
 
-@keyframes openbitfun-settings-nav-indicator {
-  from {
-    opacity: 0;
-    transform: scaleY(0.35);
-  }
-  to {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-}
-
 @keyframes openbitfun-settings-nav-results-in {
   from {
     opacity: 0;
@@ -302,6 +310,7 @@
 
     &__search-field,
     [data-openbitfun-component='action-item'],
+    [data-openbitfun-component='action-item']::before,
     [data-openbitfun-component='action-item'] [data-openbitfun-part='leading'] {
       transition: none;
     }
@@ -312,8 +321,8 @@
       transform: none;
     }
 
-    [data-openbitfun-component='action-item']:has(> [data-openbitfun-part='trigger'][aria-current])::before {
-      animation: none;
+    [data-openbitfun-component='action-item']:not([data-disabled='true']):not(:has(> [data-openbitfun-part='trigger'][aria-current])):hover::before {
+      transform: scaleY(1);
     }
   }
 }

@@ -37,3 +37,14 @@ it('does not report an unavailable host as success or file corruption', async ()
   mocks.invoke.mockRejectedValueOnce(new Error('unsupported'));
   expect(await inspectConfigHealth()).toMatchObject({ runtime: { ok: false, issues: [{ message: 'wrong type' }] }, file: { ok: null } });
 });
+it('reports missing disk config file as null with warning instead of ok or corruption', async () => {
+  mocks.invoke.mockResolvedValueOnce({
+    revision: 1,
+    disk_file: { path: '/app.json', exists: false, readable: true, parse_ok: true },
+    runtime_schema: { ok: true, errors: [], warnings: [] },
+  });
+  const result = await inspectConfigHealth();
+  expect(result.file.ok).toBeNull();
+  expect(result.file.issues[0].severity).toBe('warning');
+  expect(result.runtime.ok).toBe(true);
+});

@@ -13,6 +13,7 @@ export function useSettingsScrollRestoration(
   sectionId: SettingsSectionId | null,
   requestId: number,
   viewId?: SettingsViewId | null,
+  subPage?: string | null,
 ) {
   useLayoutEffect(() => {
     if (scrollEpoch !== epoch) {
@@ -21,7 +22,7 @@ export function useSettingsScrollRestoration(
     }
     if (!ready || !root.current) return;
     const container = root.current;
-    const storageKey = `${pageId}::${viewId ?? ''}`;
+    const storageKey = `${pageId}::${subPage ?? ''}::${viewId ?? ''}`;
     let viewport: HTMLElement | null = null;
     let following = sectionId === null;
     const saved = scrollPositions.get(storageKey) ?? 0;
@@ -37,7 +38,7 @@ export function useSettingsScrollRestoration(
     const events = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(restore);
     const attach = () => {
-      const next = container.querySelector<HTMLElement>('.openbitfun-config-page-layout');
+      const next = container.querySelector<HTMLElement>('.openbitfun-config-page-layout, .sv-sheet');
       if (!next || next.closest('[data-openbitfun-part="loading"]') || viewport === next) return;
       viewport?.removeEventListener('scroll', save);
       resize?.disconnect();
@@ -59,5 +60,5 @@ export function useSettingsScrollRestoration(
       resize?.disconnect();
       events.forEach(event => container.removeEventListener(event, stop));
     };
-  }, [root, pageId, epoch, ready, sectionId, requestId, viewId]);
+  }, [root, pageId, epoch, ready, sectionId, requestId, viewId, subPage]);
 }

@@ -218,4 +218,41 @@ describe('stream timeout drafts', () => {
     expect(stored[ttft]).toBe(42);
     expect(controller.isStreamTimeoutDirty).toBe(false);
   });
+
+  it('sends explicit set(null) for unlimited timeout and unset only for reset-to-default', async () => {
+    const patchCalls: Array<Record<string, unknown>> = [];
+    vi.mocked(api.invoke).mockImplementation(async (cmd, payload) => {
+      if (cmd === 'patch_config') {
+        const req = (payload as { request: { ops: Array<{ path: string; op: string; value?: unknown }> } }).request;
+        patchCalls.push(req as unknown as Record<string, unknown>);
+        const effective_values: Record<string, unknown> = {};
+        for (const op of req.ops) {
+          if (op.op === 'set') {
+            stored[op.path] = op.value;
+            effective_values[op.path] = op.value;
+          } else {
+            stored[op.path] = 600;
+            effective_values[op.path] = 600;
+          }
+        }
+        return { revision: 2, effective_values };
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await mount();
+    act(() => controller.setStreamTtftTimeoutInput(''));
+    await act(async () => { expect(await controller.handleSaveStreamTimeouts()).toBe(true); });
+    expect(patchCalls[0]).toEqual({
+      ops: [{ path: ttft, op: 'set', value: null }],
+    });
+    expect(stored[ttft]).toBeNull();
+    expect(controller.savedStreamTimeouts?.ttft).toBeNull();
+
+    await act(async () => { expect(await controller.handleResetStreamTimeout('ttft')).toBe(true); });
+    expect(patchCalls[1]).toEqual({
+      ops: [{ path: ttft, op: 'unset' }],
+    });
+    expect(stored[ttft]).toBe(600);
+    expect(controller.savedStreamTimeouts?.ttft).toBe(600);
+  });
 });

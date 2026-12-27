@@ -39,6 +39,9 @@ const DEFAULT_VOICE_INPUT: Required<VoiceInputSettings> = {
   cloud_base_url: 'https://api.siliconflow.cn/v1',
   cloud_api_key: '',
   cloud_model_id: 'FunAudioLLM/SenseVoiceSmall',
+  gemini_base_url: 'https://generativelanguage.googleapis.com',
+  gemini_api_key: '',
+  gemini_model_id: 'gemini-flash-lite-latest',
   correction_enabled: true,
   correction_model_id: '',
 };

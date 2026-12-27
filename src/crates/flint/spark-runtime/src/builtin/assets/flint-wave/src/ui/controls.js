@@ -1,8 +1,10 @@
 /**
- * 事件绑定与 DOM 交互委托（播控、目录扫描、波形进度拖拽、右侧抽屉与快捷键）。
+ * 事件绑定与 DOM 交互委托（播控、静音、目录扫描、波形进度拖拽、右侧抽屉与快捷键）。
  */
 import { tr } from './presets.js';
 import { fmtTime } from './surfaces.js';
+
+const VISUAL_CYCLE = ['bars', 'ribbon', 'minimal'];
 
 export function bindWaveEvents({
   state,
@@ -12,15 +14,31 @@ export function bindWaveEvents({
   getCurrentTrack,
   renderNowPlaying,
   renderSidePanel,
+  syncVolumeVisual,
   drawProgressWave,
   scheduleSavePrefs,
 }) {
+  let lastNonZeroVol = state.volume > 0.01 ? state.volume : 0.78;
+
+  const toggleMute = () => {
+    if (state.volume > 0.001) {
+      lastNonZeroVol = state.volume;
+      controller.setVolume(0);
+    } else {
+      controller.setVolume(lastNonZeroVol || 0.78);
+    }
+    syncVolumeVisual();
+  };
+
   document.getElementById('btn-toggle')?.addEventListener('click', () => void controller.togglePlay());
   document.getElementById('btn-prev')?.addEventListener('click', () => void controller.stepTrack(-1));
   document.getElementById('btn-next')?.addEventListener('click', () => void controller.stepTrack(1));
   document.getElementById('btn-mode')?.addEventListener('click', () => controller.setPlayMode());
+  document.getElementById('btn-mute')?.addEventListener('click', toggleMute);
+
   document.getElementById('btn-visual-mode')?.addEventListener('click', () => {
-    state.visualMode = state.visualMode === 'bars' ? 'ribbon' : 'bars';
+    const idx = VISUAL_CYCLE.indexOf(state.visualMode);
+    state.visualMode = VISUAL_CYCLE[(idx + 1) % VISUAL_CYCLE.length];
     renderNowPlaying();
     scheduleSavePrefs();
   });
@@ -51,7 +69,10 @@ export function bindWaveEvents({
     window.sparkSurface?.openStage().catch(() => {});
   });
   document.getElementById('wave-volume')?.addEventListener('input', (ev) => {
-    controller.setVolume(Number(ev.target.value) / 100);
+    const vol = Number(ev.target.value) / 100;
+    if (vol > 0.01) lastNonZeroVol = vol;
+    controller.setVolume(vol);
+    syncVolumeVisual();
   });
 
   document.getElementById('btn-add-folder')?.addEventListener('click', async () => {
@@ -110,12 +131,27 @@ export function bindWaveEvents({
     if (ev.code === 'Space') {
       ev.preventDefault();
       void controller.togglePlay();
+    } else if (ev.code === 'KeyM') {
+      ev.preventDefault();
+      toggleMute();
     } else if (ev.code === 'ArrowRight' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       void controller.stepTrack(1);
     } else if (ev.code === 'ArrowLeft' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
       void controller.stepTrack(-1);
+    } else if (ev.code === 'ArrowRight' && !ev.altKey) {
+      const dur = state.duration || getCurrentTrack().duration || 0;
+      if (dur > 0) {
+        ev.preventDefault();
+        controller.seek({ seconds: Math.min(dur, state.currentTime + 5) });
+      }
+    } else if (ev.code === 'ArrowLeft' && !ev.altKey) {
+      const dur = state.duration || getCurrentTrack().duration || 0;
+      if (dur > 0) {
+        ev.preventDefault();
+        controller.seek({ seconds: Math.max(0, state.currentTime - 5) });
+      }
     }
   });
 }
@@ -207,6 +243,15 @@ function bindPanelDelegation({ state, controller, applySnapshot, selectTrack, re
     if (row) void selectTrack(row.getAttribute('data-play-id'), true);
   });
 
+  panelHost.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const row = ev.target.closest('[data-play-id]');
+    if (row && ev.target === row) {
+      ev.preventDefault();
+      void selectTrack(row.getAttribute('data-play-id'), true);
+    }
+  });
+
   panelHost.addEventListener('input', (ev) => {
     if (ev.target.id === 'wave-search') {
       state.searchQuery = ev.target.value || '';
@@ -215,11 +260,17 @@ function bindPanelDelegation({ state, controller, applySnapshot, selectTrack, re
     }
     const ambKey = ev.target.getAttribute('data-amb-key');
     if (ambKey) {
-      const val = Number(ev.target.value) / 100;
+      const pct = Number(ev.target.value);
+      const val = pct / 100;
+      ev.target.style.setProperty('--range-pct', `${pct}%`);
       // 拖动时跳过重绘侧栏 innerHTML，防止滑块节点被销毁中断拖动手势
       controller.applyAmbience({ [ambKey]: val }, { skipPanelRerender: true });
-      const label = ev.target.closest('.wave-fader-card')?.querySelector('.wave-fader-val');
-      if (label) label.textContent = `${Math.round(val * 100)}%`;
+      const card = ev.target.closest('.wave-fader-card');
+      if (card) {
+        card.classList.toggle('is-active', pct > 0);
+        const label = card.querySelector('.wave-fader-val');
+        if (label) label.textContent = `${Math.round(pct)}%`;
+      }
     }
   });
 

@@ -74,20 +74,21 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true, showSear
   const showHub = isHub(route.page) && !route.subPage;
   const isMcpDetail = route.page === 'mcp' && Boolean(route.subPage?.startsWith('mcp:'));
   const wrapSubPage = !showHub && isSubPageRoute(route) && !V2_SELF_WRAPPED_PAGES.has(route.page) && !isMcpDetail;
-  const ready = showHub
+  const bypassManifestPreload = showHub || route.page === 'storage' || route.page === 'updates-about' || route.page === 'devtools';
+  const ready = bypassManifestPreload
     || isSettingsPageReady(activePageId)
     || (preparation?.pageId === activePageId && !preparation.error);
   const failed = !ready && preparation?.pageId === activePageId && preparation.error;
 
   useEffect(() => {
-    if (showHub || isSettingsPageReady(activePageId)) return;
+    if (bypassManifestPreload || isSettingsPageReady(activePageId)) return;
     let cancelled = false;
     void preloadSettingsPage(activePageId).then(
       () => { if (!cancelled) setPreparation({ pageId: activePageId, error: false }); },
       () => { if (!cancelled) setPreparation({ pageId: activePageId, error: true }); },
     );
     return () => { cancelled = true; };
-  }, [activePageId, retry, showHub]);
+  }, [activePageId, bypassManifestPreload, retry]);
 
   const fallbackSelector = route.rowId ? byId.get(route.rowId)?.selector : undefined;
   useSettingsScrollRestoration(
@@ -98,6 +99,7 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true, showSear
     activeSectionId,
     navigationRequestId,
     activeViewId,
+    route.subPage,
   );
   useRowFocus(contentRef, route, navigationRequestId, ready && !query, fallbackSelector);
   const manifest = getSettingsPageManifest(activePageId);
@@ -120,6 +122,8 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true, showSear
           : <HubPage page={route.page} />
   ) : route.page === 'storage' ? (
     <StoragePage isActive={isActive} navigationRequestId={navigationRequestId} />
+  ) : route.page === 'devtools' ? (
+    <DevToolsPage isActive={isActive} sectionId={activeSectionId ?? undefined} navigationRequestId={navigationRequestId} />
   ) : route.page === 'updates-about' ? (
     <UpdatesAboutPage isActive={isActive} navigationRequestId={navigationRequestId} />
   ) : ready ? (
@@ -166,7 +170,7 @@ const SettingsScene: React.FC<SettingsSceneProps> = ({ isActive = true, showSear
         </div>
       </div>
       <ConfirmDialog
-        open={pendingNavigation !== null}
+        open={pendingNavigation !== null && pendingNavigation.owner !== 'workspace-dialog'}
         testId="settings-unsaved-navigation-dialog"
         title={t('changeGuard.title')}
         message={pendingNavigation?.failed

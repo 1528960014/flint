@@ -263,6 +263,18 @@ function createLibraryStore(dataDir) {
     return { lines: found ? found.lines : [] };
   }
 
+  function updateTrackDuration(trackId, duration) {
+    const sec = Number(duration);
+    if (!trackId || !Number.isFinite(sec) || sec <= 0) return { ok: false };
+    const track = db.tracks.find((t) => t.id === trackId);
+    if (!track) return { ok: false };
+    const rounded = Math.round(sec);
+    if (track.duration === rounded) return { ok: true, duration: rounded };
+    track.duration = rounded;
+    saveDb();
+    return { ok: true, duration: rounded };
+  }
+
   function savePrefs(patch) {
     if (patch && typeof patch === 'object') {
       db.prefs = {
@@ -323,6 +335,7 @@ function createLibraryStore(dataDir) {
     deletePlaylist,
     addStream,
     getLyrics,
+    updateTrackDuration,
     savePrefs,
     getSnapshot,
   };

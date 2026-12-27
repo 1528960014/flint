@@ -162,7 +162,22 @@ export function MemoryEmbeddingSettings({ api }: MemoryEmbeddingSettingsProps) {
     if (next || status !== 'ready' || !config.enabled) {
       return;
     }
-    void persist({ ...writeConfig, enabled: false }, t('embedding.savedOff'));
+    // Only flip `enabled: false` using the last confirmed config so invalid drafts never leak.
+    void persist(
+      { enabled: false, endpoint: config.endpoint, model: config.model },
+      t('embedding.savedOff'),
+    ).then(ok => {
+      if (!ok) setEnabled(true);
+    });
+  };
+
+  const handleClearKey = async () => {
+    if (status !== 'ready' || saving || !hasStoredKey) return;
+    setApiKey('');
+    await persist(
+      { enabled, endpoint: endpointValue || config.endpoint, model: modelValue || config.model, apiKey: '' },
+      t('embedding.saved'),
+    );
   };
 
   const handleSave = async () => {
@@ -348,6 +363,16 @@ export function MemoryEmbeddingSettings({ api }: MemoryEmbeddingSettingsProps) {
                 variant="outline"
                 onClick={() => setShowKey(current => !current)}
               />
+              {(hasStoredKey || apiKey.length > 0) && (
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  disabled={status !== 'ready' || saving}
+                  onClick={() => void handleClearKey()}
+                >
+                  {t('embedding.actions.clearKey', { defaultValue: 'Clear' })}
+                </Button>
+              )}
             </div>
           </ConfigPageRow>
 

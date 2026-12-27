@@ -317,12 +317,14 @@ describe('MobileGatewaySection', () => {
       root.render(<MobileGatewaySection />);
     });
 
-    // Disconnect all
+    // Disconnect all requires confirmation
+    confirmDangerMock.mockResolvedValueOnce(true);
     const disconnectAllBtn = findButtonByText(container, '断开全部');
     expect(disconnectAllBtn).toBeDefined();
     await act(async () => {
       disconnectAllBtn!.click();
     });
+    expect(confirmDangerMock).toHaveBeenCalledTimes(1);
     expect(apiMock.disconnectAll).toHaveBeenCalledTimes(1);
 
     // Revoke cancelled -> must not call revokeDevice
@@ -335,7 +337,7 @@ describe('MobileGatewaySection', () => {
     await act(async () => {
       revokeBtns[0].click();
     });
-    expect(confirmDangerMock).toHaveBeenCalledTimes(1);
+    expect(confirmDangerMock).toHaveBeenCalledTimes(2);
     expect(apiMock.revokeDevice).not.toHaveBeenCalled();
 
     // Revoke confirmed -> calls revokeDevice and removes device from UI

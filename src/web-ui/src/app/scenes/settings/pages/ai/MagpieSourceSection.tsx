@@ -60,6 +60,9 @@ function MagpieSourceEditor({ models, ready, onModelsChange, onManual, onRemoveM
     && (selected.length > 0 || (Boolean(connection) && credentialsChanged));
   useEffect(() => () => { sequence.current += 1; }, []);
   useEffect(() => {
+    if (!dirty && !saving) setDraftModels(models);
+  }, [dirty, models, saving]);
+  useEffect(() => {
     if (!supported) { sequence.current += 1; setChecking(false); setResult(undefined); setSelected([]); }
   }, [supported]);
 

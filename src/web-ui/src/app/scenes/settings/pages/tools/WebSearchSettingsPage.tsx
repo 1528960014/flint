@@ -8,11 +8,13 @@ import {
   ConfigPageSection, ConfigRetryState
 } from '@/infrastructure/config/components/common';
 import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { copyTextToClipboard } from '@/shared/utils/textSelection';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { Button, Disclosure, Icon, IconButton, Input, Select, type SelectOption, Tooltip } from '@openbitfun/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { settingsCopy } from '../shared/settingsCopy';
@@ -191,6 +193,7 @@ const WebSearchSettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [credentialBusy, setCredentialBusy] = useState(false);
   const [credential, setCredential] = useState('');
+  const [showCredential, setShowCredential] = useState(false);
   const [credentialStatus, setCredentialStatus] = useState<{ provider: string; configured: boolean | 'error' } | null>(null);
   const [draftMessage, setDraftMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [operationMessage, setOperationMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -269,12 +272,13 @@ const WebSearchSettingsPage: React.FC = () => {
   }, []);
 
   const loadConfiguration = useCallback(async () => {
+    const scope = getActiveSurfaceScope();
     const requestId = ++loadRequestIdRef.current;
     setLoading(true);
     setLoadFailed(false);
     try {
       const loaded = normalizeConfig(await configAPI.getConfig('ai.web_search'));
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === loadRequestIdRef.current && scope.isCurrent()) {
         setConfig(loaded);
         setSavedConfig(loaded);
         setDraftMessage(null);
@@ -282,11 +286,11 @@ const WebSearchSettingsPage: React.FC = () => {
       }
     } catch (error) {
       log.error('Failed to load WebSearch settings', error);
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === loadRequestIdRef.current && scope.isCurrent()) {
         setLoadFailed(true);
       }
     } finally {
-      if (requestId === loadRequestIdRef.current) setLoading(false);
+      if (requestId === loadRequestIdRef.current && scope.isCurrent()) setLoading(false);
     }
   }, []);
 
@@ -413,10 +417,15 @@ const WebSearchSettingsPage: React.FC = () => {
 
   const handleClearCredential = useCallback(async () => {
     if (mutationBusyRef.current) return;
+    const scope = getActiveSurfaceScope();
+    const confirmed = await confirmDanger(
+      t('actions.clearCredential'),
+      settingsCopy(currentLanguage, 'Remove the saved API key for this search provider?', '确认清空当前搜索服务的已保存 API Key？', '確認清空目前搜尋服務的已儲存 API Key？'),
+    );
+    if (!confirmed || !scope.isCurrent()) return;
     mutationBusyRef.current = true;
     setOperationMessage(null);
     setCredentialBusy(true);
-    const scope = getActiveSurfaceScope();
     const requestId = ++credentialStatusRequestIdRef.current;
     try {
       const status = await configAPI.clearWebSearchCredential(selectedProvider);
@@ -630,17 +639,39 @@ const WebSearchSettingsPage: React.FC = () => {
             </ConfigPageRow>
             {credentialKnown && (
               <ConfigPageRow label={t('fields.credential.label')} description={t('fields.credential.description')} balanced>
-                <Input
-                  type="password"
-                  size="sm"
-                  autoComplete="off"
-                  value={credential}
-                  disabled={mutationBusy}
-                  placeholder={credentialConfigured
-                    ? t('fields.credential.replacePlaceholder')
-                    : t('fields.credential.placeholder')}
-                  onChange={(event) => setCredential(event.target.value)}
-                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                  <Input
+                    type={showCredential ? 'text' : 'password'}
+                    size="sm"
+                    autoComplete="new-password"
+                    value={credential}
+                    disabled={mutationBusy}
+                    placeholder={credentialConfigured
+                      ? t('fields.credential.replacePlaceholder')
+                      : t('fields.credential.placeholder')}
+                    onChange={(event) => setCredential(event.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <IconButton
+                    type="button"
+                    size="sm"
+                    variant="quiet"
+                    aria-label={showCredential ? tCommon('hide', { defaultValue: 'Hide' }) : tCommon('show', { defaultValue: 'Show' })}
+                    icon={showCredential ? <EyeOff size={14} /> : <Eye size={14} />}
+                    onClick={() => setShowCredential(prev => !prev)}
+                  />
+                  {credential && (
+                    <IconButton
+                      type="button"
+                      size="sm"
+                      variant="quiet"
+                      disabled={mutationBusy}
+                      aria-label={tCommon('clear', { defaultValue: 'Clear' })}
+                      icon={<X size={14} />}
+                      onClick={() => setCredential('')}
+                    />
+                  )}
+                </div>
               </ConfigPageRow>
             )}
           </ConfigPageSection>

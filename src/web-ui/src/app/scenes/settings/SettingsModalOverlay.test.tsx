@@ -312,4 +312,55 @@ describe('SettingsModalOverlay Kettu floating modal', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('does not preventDefault Escape for pendingNavigation confirm dialogs or expanded comboboxes', async () => {
+    const scenes = useSceneStore.getState();
+    scenes.openScene('git');
+    scenes.openScene('settings');
+    registerSettingsDraft({
+      id: 'escape-draft',
+      pageId: 'application.general',
+      label: 'Draft',
+      dirty: true,
+      save: vi.fn(async () => true),
+      discard: vi.fn(),
+    });
+    await act(async () => root.render(<SettingsModalOverlay isOpen onClose={dismissSettingsModal} />));
+
+    // Trigger pendingNavigation.
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(getSettingsDraftSnapshot().pendingNavigation).not.toBeNull();
+
+    // A nested combobox receives an un-prevented Escape event during capture/target phase.
+    const combo = document.createElement('button');
+    combo.setAttribute('role', 'combobox');
+    combo.setAttribute('aria-expanded', 'true');
+    let preventedAtTarget: boolean | null = null;
+    combo.addEventListener('keydown', event => { preventedAtTarget = event.defaultPrevented; });
+    container.querySelector('[data-testid="settings-modal-dialog"]')!.appendChild(combo);
+    const comboEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    await act(async () => { combo.dispatchEvent(comboEscape); });
+    expect(preventedAtTarget).toBe(false);
+    combo.remove();
+
+    const confirmDismiss = vi.fn();
+    function ConfirmOverlay(): React.ReactElement {
+      const ref = useRef<HTMLDivElement>(null);
+      useDismissibleLayer({ enabled: true, layerRef: ref, dismissOnEscape: true, onDismiss: confirmDismiss });
+      return <div ref={ref} role="alertdialog" data-test-nested-overlay="true" />;
+    }
+    const dialogHost = document.createElement('div');
+    container.querySelector('[data-testid="settings-modal-dialog"]')!.appendChild(dialogHost);
+    const dialogRoot = createRoot(dialogHost);
+    await act(async () => dialogRoot.render(<ConfirmOverlay />));
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(confirmDismiss).toHaveBeenCalledTimes(1);
+    expect(useSceneStore.getState().activeTabId).toBe('settings');
+    await act(async () => dialogRoot.unmount());
+    dialogHost.remove();
+  });
 });

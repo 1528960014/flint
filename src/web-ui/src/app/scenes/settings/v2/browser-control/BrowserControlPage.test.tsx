@@ -187,7 +187,7 @@ describe('Settings v2 BrowserControlPage redesign', () => {
     expect(host.querySelectorAll('details')).toHaveLength(0);
     expect(host.querySelectorAll('[data-testid="fingerprint-profile-row"]')).toHaveLength(1);
 
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-settings-back]')!.click(); });
     await flush();
     expect(host.querySelector('[data-testid="browser-control-settings-v2"]')).toBeTruthy();
   });

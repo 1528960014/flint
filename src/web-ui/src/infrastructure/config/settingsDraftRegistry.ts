@@ -29,6 +29,7 @@ export interface PendingSettingsNavigation {
   resourceLabels: readonly string[];
   action: 'save' | 'discard' | null;
   failed: boolean;
+  owner?: 'workspace-dialog';
 }
 
 export interface SettingsDraftSnapshot {
@@ -68,6 +69,7 @@ function publish(): void {
       resourceLabels: pendingNavigation.resourceLabels,
       action: pendingNavigation.action,
       failed: pendingNavigation.failed,
+      owner: pendingNavigation.owner,
     } : null,
   };
   listeners.forEach(listener => listener());
@@ -143,14 +145,24 @@ function finishPendingNavigation(expectedId: number): boolean {
   return true;
 }
 
-function waitForResourceIdle(resourceId: string): Promise<void> {
+const RESOURCE_IDLE_TIMEOUT_MS = 15_000;
+
+function waitForResourceIdle(resourceId: string, timeoutMs = RESOURCE_IDLE_TIMEOUT_MS): Promise<void> {
   if (!resources.get(resourceId)?.saving) return Promise.resolve();
   return new Promise(resolve => {
-    const unsubscribe = subscribeSettingsDrafts(() => {
-      if (resources.get(resourceId)?.saving) return;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
       unsubscribe();
       resolve();
+    };
+    const unsubscribe = subscribeSettingsDrafts(() => {
+      if (resources.get(resourceId)?.saving) return;
+      finish();
     });
+    const timer = window.setTimeout(finish, timeoutMs);
   });
 }
 
@@ -176,6 +188,7 @@ export function updateSettingsDraft(
   if (
     current.pageId !== next.pageId
     || current.viewId !== next.viewId
+    || current.subPage !== next.subPage
     || current.label !== next.label
     || current.dirty !== next.dirty
     || current.saving !== next.saving
@@ -216,6 +229,7 @@ export function requestSettingsNavigation(
 export function requestSettingsDraftExit(
   resourceIds: readonly string[],
   commit: () => void,
+  options?: { owner?: 'workspace-dialog' },
 ): boolean {
   const blockers = resourceIds
     .map(id => resources.get(id))
@@ -232,6 +246,7 @@ export function requestSettingsDraftExit(
     resourceLabels: blockers.map(resource => resource.label),
     action: null,
     failed: false,
+    owner: options?.owner,
     commit,
   };
   publish();
@@ -282,7 +297,7 @@ export async function discardAndContinueSettingsNavigation(): Promise<boolean> {
     }
     return finishPendingNavigation(pending.id);
   } catch {
-    setPendingAction(pending.id, null, true);
+    markPendingNavigationFailed(pending.id);
     return false;
   }
 }
@@ -327,11 +342,12 @@ export function useSettingsDraft(
       save: () => callbacksRef.current.save(),
       discard: () => callbacksRef.current.discard(),
     });
-  }, [registration.enabled, registration.id, registration.pageId, registration.viewId]);
+  }, [registration.enabled, registration.id, registration.pageId, registration.subPage, registration.viewId]);
 
   useLayoutEffect(() => {
     if (registration.enabled === false) return;
     updateSettingsDraft(registration.id, {
+      subPage: registration.subPage,
       label: registration.label,
       dirty: registration.dirty,
       saving: registration.saving,
@@ -342,6 +358,7 @@ export function useSettingsDraft(
     registration.id,
     registration.label,
     registration.saving,
+    registration.subPage,
   ]);
 }
 

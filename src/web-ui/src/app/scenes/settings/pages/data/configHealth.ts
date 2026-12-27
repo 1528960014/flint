@@ -27,18 +27,28 @@ const unavailable: Check = { ok: null, issues: [] };
 export async function inspectConfigHealth(): Promise<ConfigHealth> {
   const v2 = await getConfigHealthWithFallback().catch(() => null);
   if (v2 && v2.disk_file && v2.runtime_schema) {
-    const fileIssues: Issue[] = v2.disk_file.parse_ok
-      ? []
-      : [{
-          severity: 'error',
+    const fileMissing = v2.disk_file.exists === false;
+    const fileIssues: Issue[] = fileMissing
+      ? [{
+          severity: 'warning',
           path: v2.disk_file.path,
-          message: v2.disk_file.line
-            ? `${v2.disk_file.error ?? 'JSON parse error'} (line ${v2.disk_file.line}, col ${v2.disk_file.column ?? 1})`
-            : (v2.disk_file.error ?? 'Disk config file is unreadable'),
-        }];
+          message: 'Config file does not exist yet; running with defaults',
+        }]
+      : v2.disk_file.readable && v2.disk_file.parse_ok
+        ? []
+        : [{
+            severity: 'error',
+            path: v2.disk_file.path,
+            message: v2.disk_file.line
+              ? `${v2.disk_file.error ?? 'JSON parse error'} (line ${v2.disk_file.line}, col ${v2.disk_file.column ?? 1})`
+              : (v2.disk_file.error ?? 'Disk config file is unreadable'),
+          }];
     return {
       revision: v2.revision,
-      file: { ok: v2.disk_file.readable && v2.disk_file.parse_ok, issues: fileIssues },
+      file: {
+        ok: fileMissing ? null : (v2.disk_file.readable && v2.disk_file.parse_ok),
+        issues: fileIssues,
+      },
       runtime: {
         ok: v2.runtime_schema.ok,
         issues: [

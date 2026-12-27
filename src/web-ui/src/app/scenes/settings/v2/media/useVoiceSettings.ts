@@ -11,69 +11,34 @@ import { useWorkspaceContext } from '@/infrastructure/contexts/WorkspaceContext'
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { createLogger } from '@/shared/utils/logger';
 import { setVoiceShortcutCaptureActive } from '@/flow_chat/features/voiceInput/shortcutGesture';
+import {
+  clampVoiceSeconds,
+  DEFAULT_VOICE_INPUT,
+  formatVoiceMegabytes,
+  isRemoteWorkspace,
+  listAudioInputDevices,
+  mergeVoiceInputConfig,
+  modelProgressPercent,
+  normalizeVoiceShortcutEvent,
+  readProviderVoiceFields,
+  rollbackVoiceFields,
+  type CloudTestState,
+  type VocabFeedback,
+  type VoiceProvider,
+} from './voiceHelpers';
 
-const log = createLogger('useVoiceSettings');
-
-export const DEFAULT_VOICE_INPUT: Required<VoiceInputSettings> = {
-  enabled: true,
-  provider: 'local',
-  model_id: 'sensevoice-small-int8',
-  default_language: 'auto',
-  max_recording_seconds: 60,
-  microphone_device_id: '',
-  download_source: 'auto',
-  shortcut_code: 'ControlRight',
-  cloud_base_url: 'https://api.siliconflow.cn/v1',
-  cloud_api_key: '',
-  cloud_model_id: 'FunAudioLLM/SenseVoiceSmall',
-  correction_enabled: true,
-  correction_model_id: '',
+export {
+  clampVoiceSeconds,
+  DEFAULT_VOICE_INPUT,
+  formatVoiceMegabytes,
+  modelProgressPercent,
+  normalizeVoiceShortcutEvent,
+  type CloudTestState,
+  type VocabFeedback,
+  type VoiceProvider,
 };
 
-export type VoiceProvider = 'local' | 'gemini' | 'cloud';
-
-export function clampVoiceSeconds(value: number): number {
-  if (!Number.isFinite(value)) return 60;
-  return Math.max(10, Math.min(300, Math.round(value)));
-}
-
-export function formatVoiceMegabytes(bytes: number): string {
-  return `${Math.round(bytes / (1024 * 1024))} MB`;
-}
-
-export function modelProgressPercent(model: VoiceLocalModelStatus): number {
-  const { completedBytes, totalBytes } = model.preparation;
-  return totalBytes > 0 ? Math.min(100, Math.round((completedBytes / totalBytes) * 100)) : 0;
-}
-
-export function normalizeVoiceShortcutEvent(event: KeyboardEvent): string | null {
-  if (event.code === 'Escape') return null;
-  if (
-    event.code === 'ControlRight' || event.code === 'ControlLeft'
-    || event.code === 'AltRight' || event.code === 'AltLeft'
-    || event.code === 'MetaRight' || event.code === 'MetaLeft'
-  ) {
-    return event.code;
-  }
-  const mods: string[] = [];
-  if (event.ctrlKey) mods.push('Ctrl');
-  if (event.altKey) mods.push('Alt');
-  if (event.shiftKey) mods.push('Shift');
-  if (event.metaKey) mods.push('Meta');
-  if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') return null;
-  return mods.length > 0 ? `${mods.join('+')}+${event.code}` : event.code;
-}
-
-export interface CloudTestState {
-  status: 'idle' | 'testing' | 'ok' | 'error';
-  message?: string;
-  elapsedMs?: number;
-}
-
-export interface VocabFeedback {
-  tone: 'ok' | 'err' | 'muted';
-  text: string;
-}
+const log = createLogger('useVoiceSettings');
 
 /** Shared voice configuration, catalog polling, shortcut capture, cloud test and vocabulary state for v2/media. */
 export function useVoiceSettings() {
@@ -86,31 +51,62 @@ export function useVoiceSettings() {
   const [vocabTerms, setVocabTerms] = useState<VoiceVocabularyEntry[]>([]);
   const [vocabState, setVocabState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [capturingShortcut, setCapturingShortcut] = useState(false);
+  const [shortcutCaptureHint, setShortcutCaptureHint] = useState<string | null>(null);
+  const [shortcutCaptureError, setShortcutCaptureError] = useState<string | null>(null);
   const [cloudTest, setCloudTest] = useState<CloudTestState>({ status: 'idle' });
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
+  const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
   const [scanningWorkspace, setScanningWorkspace] = useState(false);
+
+  const mountedRef = useRef(true);
   const readId = useRef(0);
+  const catalogSeq = useRef(0);
+  const vocabSeq = useRef(0);
+  const cloudTestSeq = useRef(0);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const readStateRef = useRef(readState);
+  readStateRef.current = readState;
   const configRef = useRef(config);
   configRef.current = config;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readId.current += 1;
+      catalogSeq.current += 1;
+      vocabSeq.current += 1;
+      cloudTestSeq.current += 1;
+    };
+  }, []);
+
   const refreshCatalog = useCallback(async (silent = false) => {
-    if (!silent) setCatalogState('loading');
+    const seq = ++catalogSeq.current;
+    const scope = getActiveSurfaceScope();
+    if (!silent && mountedRef.current) setCatalogState('loading');
     try {
-      setCatalog(await voiceInputAPI.getCatalog());
+      const next = await voiceInputAPI.getCatalog();
+      if (!mountedRef.current || seq !== catalogSeq.current || !scope.isCurrent()) return;
+      setCatalog(next);
       setCatalogState('ready');
     } catch (error) {
+      if (!mountedRef.current || seq !== catalogSeq.current || !scope.isCurrent()) return;
       log.warn('Failed to fetch voice catalog', error);
       if (!silent) setCatalogState('error');
     }
   }, []);
 
   const refreshVocabulary = useCallback(async () => {
-    setVocabState('loading');
+    const seq = ++vocabSeq.current;
+    const scope = getActiveSurfaceScope();
+    if (mountedRef.current) setVocabState('loading');
     try {
       const snap = await voiceInputAPI.listVocabulary();
+      if (!mountedRef.current || seq !== vocabSeq.current || !scope.isCurrent()) return;
       setVocabTerms(snap.terms);
       setVocabState('ready');
     } catch (error) {
+      if (!mountedRef.current || seq !== vocabSeq.current || !scope.isCurrent()) return;
       log.warn('Failed to load voice vocabulary', error);
       setVocabState('error');
     }
@@ -119,14 +115,16 @@ export function useVoiceSettings() {
   const reloadConfig = useCallback(async (forceRefresh = true) => {
     const id = ++readId.current;
     const scope = getActiveSurfaceScope();
-    setReadState('loading');
+    if (mountedRef.current) setReadState('loading');
     try {
       const exp = await aiExperienceConfigService.getSettingsAsync({ forceRefresh, requireLoaded: true });
-      if (id !== readId.current || !scope.isCurrent()) return;
-      setConfig({ ...DEFAULT_VOICE_INPUT, ...exp.voice_input });
+      if (!mountedRef.current || id !== readId.current || !scope.isCurrent()) return;
+      const merged = mergeVoiceInputConfig(exp.voice_input);
+      configRef.current = merged;
+      setConfig(merged);
       setReadState('ready');
     } catch (error) {
-      if (id !== readId.current || !scope.isCurrent()) return;
+      if (!mountedRef.current || id !== readId.current || !scope.isCurrent()) return;
       log.warn('Failed to load voice input config', error);
       setReadState('error');
     }
@@ -136,23 +134,13 @@ export function useVoiceSettings() {
     let active = true;
     void (async () => {
       await reloadConfig(false);
-      if (active) await Promise.all([refreshCatalog(), refreshVocabulary()]);
-      if (active && typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
-        try {
-          const all = await navigator.mediaDevices.enumerateDevices();
-          const mics = all
-            .filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default')
-            .map((d, idx) => ({ deviceId: d.deviceId, label: d.label || `Mic ${idx + 1}` }));
-          if (active) setDevices(mics);
-        } catch {
-          // Ignore device enumeration errors prior to mic permission.
-        }
+      if (active) {
+        await Promise.all([refreshCatalog(), refreshVocabulary()]);
+        const mics = await listAudioInputDevices();
+        if (active && mountedRef.current && mics.length > 0) setDevices(mics);
       }
     })();
-    return () => {
-      active = false;
-      readId.current += 1;
-    };
+    return () => { active = false; };
   }, [reloadConfig, refreshCatalog, refreshVocabulary]);
 
   const hasActiveDownload = useMemo(() => Boolean(
@@ -166,34 +154,64 @@ export function useVoiceSettings() {
   }, [hasActiveDownload, refreshCatalog]);
 
   const updateConfig = useCallback(async (patch: Partial<VoiceInputSettings>) => {
-    if (readState !== 'ready') return;
-    const prev = configRef.current;
+    if (readStateRef.current !== 'ready') {
+      throw new Error('Voice settings are still loading');
+    }
+    const scope = getActiveSurfaceScope();
     const normalizedPatch: Partial<VoiceInputSettings> = {
       ...patch,
       ...(patch.max_recording_seconds !== undefined
         ? { max_recording_seconds: clampVoiceSeconds(Number(patch.max_recording_seconds)) }
         : {}),
     };
-    const next: Required<VoiceInputSettings> = { ...prev, ...normalizedPatch };
-    setConfig(next);
-    try {
+    const previousFields = new Map<keyof VoiceInputSettings, unknown>();
+    for (const key of Object.keys(normalizedPatch) as Array<keyof VoiceInputSettings>) {
+      previousFields.set(key, configRef.current[key]);
+    }
+    const optimistic: Required<VoiceInputSettings> = { ...configRef.current, ...normalizedPatch };
+    configRef.current = optimistic;
+    if (mountedRef.current) setConfig(optimistic);
+
+    const task = saveQueueRef.current.then(async () => {
+      scope.assertCurrent('save voice settings');
       await aiExperienceConfigService.saveSettings({ voice_input: normalizedPatch });
+    });
+    saveQueueRef.current = task.catch(() => undefined);
+
+    try {
+      await task;
     } catch (error) {
       log.error('Failed to save voice_input config', error);
-      setConfig(prev);
+      // Roll back only fields whose current value still matches this failed write.
+      const rolledBack = rollbackVoiceFields(configRef.current, normalizedPatch, previousFields);
+      configRef.current = rolledBack;
+      if (mountedRef.current) setConfig(rolledBack);
       throw error;
     }
-  }, [readState]);
+  }, []);
 
   useEffect(() => {
     if (!capturingShortcut) return;
     setVoiceShortcutCaptureActive(true);
+    setShortcutCaptureHint(null);
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+        setShortcutCaptureHint('Shift alone cannot be bound as a dictation shortcut. Press another key or Esc to cancel.');
+        return;
+      }
       const captured = normalizeVoiceShortcutEvent(event);
       setCapturingShortcut(false);
-      if (captured) void updateConfig({ shortcut_code: captured }).catch(() => undefined);
+      setShortcutCaptureHint(null);
+      if (captured) {
+        setShortcutCaptureError(null);
+        void updateConfig({ shortcut_code: captured }).catch(err => {
+          if (mountedRef.current) {
+            setShortcutCaptureError(err instanceof Error ? err.message : String(err));
+          }
+        });
+      }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
@@ -209,85 +227,69 @@ export function useVoiceSettings() {
       : 'local';
 
   const switchProvider = useCallback(async (next: VoiceProvider) => {
+    cloudTestSeq.current += 1;
     setCloudTest({ status: 'idle' });
-    const cur = configRef.current;
-    if (next === 'gemini') {
-      const isDefaultOpenAi = !cur.cloud_base_url
-        || cur.cloud_base_url.includes('siliconflow')
-        || cur.cloud_base_url.includes('groq.com')
-        || cur.cloud_base_url.includes('api.openai.com')
-        || cur.cloud_base_url.includes('dashscope')
-        || cur.cloud_base_url.includes('maas.aliyuncs.com');
-      const isNonGeminiModel = !cur.cloud_model_id || !cur.cloud_model_id.includes('gemini');
-      await updateConfig({
-        provider: 'gemini',
-        ...(isDefaultOpenAi ? { cloud_base_url: 'https://generativelanguage.googleapis.com' } : {}),
-        ...(isNonGeminiModel ? { cloud_model_id: 'gemini-flash-lite-latest' } : {}),
-      });
-      return;
-    }
-    if (next === 'cloud') {
-      const isGeminiUrl = cur.cloud_base_url.includes('generativelanguage.googleapis.com');
-      const isGeminiModel = cur.cloud_model_id.includes('gemini');
-      await updateConfig({
-        provider: 'cloud',
-        ...(isGeminiUrl ? { cloud_base_url: 'https://api.siliconflow.cn/v1' } : {}),
-        ...(isGeminiModel ? { cloud_model_id: 'FunAudioLLM/SenseVoiceSmall' } : {}),
-      });
-      return;
-    }
-    await updateConfig({ provider: 'local' });
+    // Each provider owns isolated credential/endpoint/model fields; never splice them.
+    await updateConfig({ provider: next });
   }, [updateConfig]);
 
-  const prepareModel = useCallback(async (model: VoiceLocalModelStatus) => {
-    setModelErrors(prev => { const next = { ...prev }; delete next[model.id]; return next; });
+  const runModelAction = useCallback(async (modelId: string, action: () => Promise<void>, label: string) => {
+    setModelErrors(prev => { const next = { ...prev }; delete next[modelId]; return next; });
+    setModelBusy(prev => ({ ...prev, [modelId]: true }));
     try {
+      await action();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      log.error(`Failed to ${label} voice model`, error);
+      if (mountedRef.current) setModelErrors(prev => ({ ...prev, [modelId]: msg }));
+    } finally {
+      if (mountedRef.current) setModelBusy(prev => { const next = { ...prev }; delete next[modelId]; return next; });
+    }
+  }, []);
+
+  const prepareModel = useCallback(
+    (model: VoiceLocalModelStatus) => runModelAction(model.id, async () => {
       await voiceInputAPI.prepareModel(model.id, configRef.current.download_source);
       await refreshCatalog();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      log.error('Failed to start voice model preparation', error);
-      setModelErrors(prev => ({ ...prev, [model.id]: msg }));
-    }
-  }, [refreshCatalog]);
+    }, 'prepare'),
+    [refreshCatalog, runModelAction],
+  );
 
-  const cancelModelDownload = useCallback(async (modelId: string) => {
-    setModelErrors(prev => { const next = { ...prev }; delete next[modelId]; return next; });
-    try {
+  const cancelModelDownload = useCallback(
+    (modelId: string) => runModelAction(modelId, async () => {
       await voiceInputAPI.cancelDownload(modelId);
       await refreshCatalog(true);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      log.warn('Failed to cancel voice model download', error);
-      setModelErrors(prev => ({ ...prev, [modelId]: msg }));
-    }
-  }, [refreshCatalog]);
+    }, 'cancel'),
+    [refreshCatalog, runModelAction],
+  );
 
-  const removeModel = useCallback(async (model: VoiceLocalModelStatus) => {
-    setModelErrors(prev => { const next = { ...prev }; delete next[model.id]; return next; });
-    try {
+  const removeModel = useCallback(
+    (model: VoiceLocalModelStatus) => runModelAction(model.id, async () => {
       await voiceInputAPI.removeModel(model.id);
       await refreshCatalog();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      log.error('Failed to remove voice model', error);
-      setModelErrors(prev => ({ ...prev, [model.id]: msg }));
-    }
-  }, [refreshCatalog]);
+    }, 'remove'),
+    [refreshCatalog, runModelAction],
+  );
 
-  const testCloud = useCallback(async () => {
+  const testCloud = useCallback(async (overrides?: { baseUrl?: string; apiKey?: string; modelId?: string }) => {
+    const seq = ++cloudTestSeq.current;
+    const scope = getActiveSurfaceScope();
     const cur = configRef.current;
+    const isGemini = cur.provider === 'gemini';
+    const fields = readProviderVoiceFields(cur, isGemini);
     setCloudTest({ status: 'testing' });
     try {
       const res = await voiceInputAPI.testCloudConnection(
-        cur.cloud_base_url,
-        cur.cloud_api_key,
-        { provider: cur.provider, modelId: cur.cloud_model_id },
+        overrides?.baseUrl ?? fields.baseUrl,
+        overrides?.apiKey ?? fields.apiKey,
+        { provider: cur.provider, modelId: overrides?.modelId ?? fields.modelId },
       );
+      if (!mountedRef.current || seq !== cloudTestSeq.current || !scope.isCurrent()) return;
       setCloudTest(res.success
         ? { status: 'ok', message: res.message, elapsedMs: res.elapsedMs }
         : { status: 'error', message: res.message });
     } catch (error) {
+      if (!mountedRef.current || seq !== cloudTestSeq.current || !scope.isCurrent()) return;
       setCloudTest({ status: 'error', message: error instanceof Error ? error.message : String(error) });
     }
   }, []);
@@ -297,17 +299,21 @@ export function useVoiceSettings() {
     if (!term) return null;
     const aliases = rawAliases.split(/[,，、/]/).map(s => s.trim()).filter(Boolean);
     const res = await voiceInputAPI.addVocabularyEntries([{ term, aliases, source: 'manual' }]);
-    setVocabTerms(res.vocabulary.terms);
+    if (mountedRef.current) setVocabTerms(res.vocabulary.terms);
     return { term, added: res.added };
   }, []);
 
   const removeVocab = useCallback(async (term: string) => {
     const snap = await voiceInputAPI.removeVocabularyTerm(term);
-    setVocabTerms(snap.terms);
+    if (mountedRef.current) setVocabTerms(snap.terms);
   }, []);
 
-  const scanWorkspaceTerms = useCallback(async (): Promise<{ kind: 'no-ws' | 'empty' | 'all-present' | 'imported'; count: number }> => {
-    const wsPath = currentWorkspace?.rootPath || openedWorkspacesList[0]?.rootPath;
+  const activeWorkspace = currentWorkspace ?? openedWorkspacesList[0];
+  const isWorkspaceRemote = isRemoteWorkspace(activeWorkspace);
+
+  const scanWorkspaceTerms = useCallback(async (): Promise<{ kind: 'no-ws' | 'remote-ws' | 'empty' | 'all-present' | 'imported'; count: number }> => {
+    if (isWorkspaceRemote) return { kind: 'remote-ws', count: 0 };
+    const wsPath = activeWorkspace?.rootPath;
     if (!wsPath) return { kind: 'no-ws', count: 0 };
     setScanningWorkspace(true);
     try {
@@ -316,12 +322,12 @@ export function useVoiceSettings() {
       const res = await voiceInputAPI.addVocabularyEntries(
         candidates.map(term => ({ term, aliases: [], source: 'workspace' })),
       );
-      setVocabTerms(res.vocabulary.terms);
+      if (mountedRef.current) setVocabTerms(res.vocabulary.terms);
       return res.added > 0 ? { kind: 'imported', count: res.added } : { kind: 'all-present', count: 0 };
     } finally {
-      setScanningWorkspace(false);
+      if (mountedRef.current) setScanningWorkspace(false);
     }
-  }, [currentWorkspace?.rootPath, openedWorkspacesList]);
+  }, [activeWorkspace?.rootPath, isWorkspaceRemote]);
 
   const selectedLocalModel = useMemo(
     () => catalog?.models.find(m => m.id === config.model_id) ?? catalog?.models[0] ?? null,
@@ -329,12 +335,11 @@ export function useVoiceSettings() {
   );
 
   return {
-    config,
-    readState,
-    catalog, catalogState, devices, vocabTerms, vocabState,
-    refreshCatalog, refreshVocabulary,
-    activeProvider, selectedLocalModel, capturingShortcut, setCapturingShortcut,
-    cloudTest, setCloudTest, modelErrors, setModelErrors, scanningWorkspace,
+    config, readState, catalog, catalogState, devices, vocabTerms, vocabState,
+    refreshCatalog, refreshVocabulary, activeProvider, selectedLocalModel,
+    capturingShortcut, setCapturingShortcut, shortcutCaptureHint, shortcutCaptureError, setShortcutCaptureError,
+    cloudTest, setCloudTest, modelErrors, setModelErrors, modelBusy,
+    scanningWorkspace, isWorkspaceRemote,
     reloadConfig, updateConfig, switchProvider, prepareModel,
     cancelModelDownload, removeModel, testCloud, addVocab, removeVocab, scanWorkspaceTerms,
   };

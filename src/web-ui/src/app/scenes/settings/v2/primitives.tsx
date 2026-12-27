@@ -46,17 +46,18 @@ export function SettingsRow({ id, title, children, description, hint, width = 'c
   feedback?: Feedback; policy?: Policy;
 }) {
   const key = useId();
+  const descKey = useId();
   const { i18n } = useTranslation('settings');
   const copy = labels(i18n?.language);
   const message = policy === 'immediate' ? copy.saved : policy === 'next_session' ? copy.next : copy.restart;
-  return <div role="group" aria-labelledby={key} className="sv-row" data-glide="" data-setting-row={id} data-width={width}
+  return <div role="group" aria-labelledby={key} aria-describedby={description ? descKey : undefined} className="sv-row" data-glide="" data-setting-row={id} data-width={width}
     data-openbitfun-scene="settings" data-openbitfun-part="row">
     <div className="sv-info">
       <span id={key}>{title ?? copy[id as ClientId]}</span>
       {hint && <Tooltip content={hint}><button className="sv-help" type="button" aria-label={hint}>
         <CircleHelp size={14} />
       </button></Tooltip>}
-      {description && <div className="sv-desc">{description}</div>}
+      {description && <div id={descKey} className="sv-desc">{description}</div>}
     </div>
     <div className="sv-control" aria-busy={feedback?.pending}>
       {children}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Combobox, ConfirmDialog, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogHeaderActions, DialogHeading, DialogTitle, FieldRow, Input } from '@openbitfun/ui';
+import { Button, Combobox, ConfirmDialog, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogHeaderActions, DialogHeading, DialogTitle, FieldRow, IconButton, Input } from '@openbitfun/ui';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { ConfigPageRow, ConfigPageSection } from '../common';
 import { aiApi } from '@/infrastructure/api';
 import { mediaAPI, type ImageServiceTestOutcome } from '@/infrastructure/api/service-api/MediaApi';
@@ -51,13 +52,15 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [testConfirmOpen, setTestConfirmOpen] = useState(false);
   const [outcome, setOutcome] = useState<ImageServiceTestOutcome>();
+  const [showKey, setShowKey] = useState(false);
   const version = useRef(0);
+  const fetchSeq = useRef(0);
   const original = useRef('');
   const checkPrompt = 'A cute minimalist mascot icon with a rounded-rectangle body, two small friendly oval eyes, and a short top antenna ending in a round joystick knob. Use a playful, harmonious color palette selected randomly for each generation, with no fixed colors. Centered composition, clean uncluttered background, polished product illustration.';
 
   useEffect(() => {
-    version.current += 1; setOutcome(undefined); setTesting(false); setSaving(false); setTestConfirmOpen(false);
-    setFetchingModels(false); setFetchState('idle'); setFetchError(''); setRemoteModels([]);
+    version.current += 1; fetchSeq.current += 1; setOutcome(undefined); setTesting(false); setSaving(false); setTestConfirmOpen(false);
+    setFetchingModels(false); setFetchState('idle'); setFetchError(''); setRemoteModels([]); setShowKey(false);
     if (open) {
       const value = createDraft(initial);
       setDraft(value); original.current = JSON.stringify(value); setSource(initial ? 'saved' : 'manual');
@@ -85,7 +88,11 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
   const chooseSource = (value: string) => {
     setSource(value);
     if (value === 'saved' && initial) { patch(createDraft(initial)); return; }
-    if (value === 'manual') { patch(withImageServiceAuth(draft, { type: 'api_key' })); return; }
+    if (value === 'manual') {
+      const nextBase = withImageServiceAuth(draft, { type: 'api_key' });
+      patch({ ...nextBase, api_key: '', request_url: undefined, custom_headers: undefined, custom_headers_mode: undefined, skip_ssl_verify: undefined });
+      return;
+    }
     const credential = credentials.find(item => `configured:${item.id}` === value);
     if (!credential) return;
     const next = withImageServiceAuth(draft, credential.auth);
@@ -113,7 +120,7 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
     } finally { if (scope.isCurrent()) setSaving(false); }
   };
   const dirty = open && JSON.stringify(draft) !== original.current;
-  useSettingsDraft({ id: 'image-generation-editor', pageId: 'ai.models', label: t('title'), dirty, saving,
+  useSettingsDraft({ id: 'image-generation-editor', pageId: 'ai.media', label: t('title'), dirty, saving,
     save: submit, discard: onClose });
 
   const runTest = async () => {
@@ -135,13 +142,15 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
   };
 
   const fetchRemoteModels = async () => {
-    if (saving || testing || fetchingModels || subscription || draft.dialect === 'chatgpt_codex') return;
-    const baseUrl = draft.base_url.trim();
-    if (!isUrl(baseUrl)) {
+    if (saving || testing || subscription || draft.dialect === 'chatgpt_codex') return;
+    const rawEndpoint = (draft.request_url?.trim() || draft.base_url.trim());
+    if (!isUrl(rawEndpoint)) {
       setFetchState('error');
       setFetchError(t('wizard.validation.baseUrlInvalid'));
       return;
     }
+    const baseUrl = rawEndpoint.replace(/\/(images\/generations|chat\/completions|models)\/?$/i, '');
+    const seq = ++fetchSeq.current;
     const scope = getActiveSurfaceScope();
     const provider = /gemini|imagen/i.test(String(draft.dialect)) || /generativelanguage\.googleapis\.com/i.test(baseUrl)
       ? 'gemini'
@@ -151,17 +160,17 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
     setFetchError('');
     try {
       const list = await aiApi.listModelsByConfig({ base_url: baseUrl, api_key: draft.api_key.trim(), provider });
-      if (!scope.isCurrent()) return;
+      if (!scope.isCurrent() || seq !== fetchSeq.current) return;
       const ranked = rankImageModels(list.map(item => item.id));
       setRemoteModels(ranked);
       setFetchState(ranked.length > 0 ? 'ok' : 'empty');
     } catch (cause) {
-      if (!scope.isCurrent()) return;
+      if (!scope.isCurrent() || seq !== fetchSeq.current) return;
       setRemoteModels([]);
       setFetchState('error');
       setFetchError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      if (scope.isCurrent()) setFetchingModels(false);
+      if (scope.isCurrent() && seq === fetchSeq.current) setFetchingModels(false);
     }
   };
 
@@ -194,7 +203,7 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
                 <Input size="sm" value={draft.model_name} disabled={saving || testing} onValueChange={value => patch({ model_name: value })} />
                 {draft.dialect !== 'chatgpt_codex' && (
                   <Button size="sm" variant="outline" loading={fetchingModels}
-                    disabled={saving || testing || fetchingModels || !isUrl(draft.base_url)}
+                    disabled={saving || testing || fetchingModels || !isUrl(draft.request_url || draft.base_url)}
                     onClick={() => void fetchRemoteModels()}>
                     {fetchingModels ? s('Fetching…', '获取中…', '取得中…') : s('Fetch models', '获取模型', '取得模型')}
                   </Button>
@@ -222,7 +231,17 @@ export default function ImageGenerationEditor({ open, initial, credentials, serv
                 onValueChange={value => patch(draft.request_url !== undefined ? { request_url: value } : { base_url: value })} />
             </ConfigPageRow>
             <ConfigPageRow label={t('wizard.fields.apiKey.label')} required align="center">
-              <Input size="sm" type="password" autoComplete="off" value={draft.api_key} disabled={saving || testing} onValueChange={value => patch({ api_key: value })} />
+              <div className="openbitfun-image-settings__fetch-row">
+                <Input size="sm" type={showKey ? 'text' : 'password'} autoComplete="off" value={draft.api_key} disabled={saving || testing} onValueChange={value => patch({ api_key: value })} />
+                <IconButton size="sm" variant="quiet" aria-label={showKey ? s('Hide key', '隐藏密钥', '隱藏金鑰') : s('Show key', '显示密钥', '顯示金鑰')}
+                  icon={showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                  onClick={() => setShowKey(v => !v)} />
+                {draft.api_key.length > 0 && (
+                  <IconButton size="sm" variant="quiet" aria-label={s('Clear key', '清空密钥', '清除金鑰')}
+                    disabled={saving || testing} icon={<X size={14} aria-hidden="true" />}
+                    onClick={() => patch({ api_key: '' })} />
+                )}
+              </div>
             </ConfigPageRow>
           </>}
           {duplicate && <FieldRow><p className="openbitfun-image-settings__hint" role="alert">{t('wizard.validation.duplicate')}</p></FieldRow>}

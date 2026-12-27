@@ -70,10 +70,22 @@ export function FontSizeRow() {
   );
 }
 
+function verifyLocalStorageWrite(key: string, value: string): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  window.localStorage.setItem(key, value);
+}
+
 export function ChatWidthRow() {
   const { t } = useI18n('settings/appearance');
   const { preferredWidth, setPreferredWidth } = useStore(flowChatWidthStore);
-  const width = useSettingsApply({ value: preferredWidth, onCommit: setPreferredWidth });
+  const width = useSettingsApply({
+    value: preferredWidth,
+    onCommit: next => {
+      const normalized = Math.max(MIN_FLOW_CHAT_WIDTH, Math.round(next));
+      verifyLocalStorageWrite('openbitfun:appearance:flowChatWidth', String(normalized));
+      setPreferredWidth(normalized);
+    },
+  });
   return (
     <SettingsRow id="appearance.chatWidth" width="input" feedback={width}
       hint={t('contentWidth.description', { min: MIN_FLOW_CHAT_WIDTH })}>
@@ -93,7 +105,14 @@ export function ChatWidthRow() {
 export function EffortRow() {
   const { t } = useI18n('settings/appearance');
   const { enabled, setEnabled } = useStore(effortVisualsStore);
-  const effort = useSettingsApply({ value: enabled, onCommit: setEnabled });
+  const effort = useSettingsApply({
+    value: enabled,
+    onCommit: next => {
+      const normalized = Boolean(next);
+      verifyLocalStorageWrite('openbitfun:appearance:effortVisuals', String(normalized));
+      setEnabled(normalized);
+    },
+  });
   return (
     <SettingsRow id="appearance.effort" width="switch" feedback={effort}
       description={t('effortVisuals.label')} hint={t('effortVisuals.description')}>

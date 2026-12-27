@@ -354,6 +354,27 @@ export class MCPAPI {
     return this.saveMCPJsonConfig(JSON.stringify(config, null, 2), snapshot.fingerprint);
   }
 
+  static async disableServer(serverId: string): Promise<{ runtimeApplied: boolean }> {
+    const scope = getActiveSurfaceScope();
+    const snapshot = await this.loadMCPJsonConfig();
+    scope.assertCurrent('disable MCP server');
+    const config = JSON.parse(snapshot.jsonConfig);
+    const servers = config?.mcpServers;
+    const server = servers && typeof servers === 'object' && !Array.isArray(servers)
+      && Object.prototype.hasOwnProperty.call(servers, serverId) ? servers[serverId] : null;
+    if (!server || typeof server !== 'object' || Array.isArray(server)) {
+      throw new Error('MCP server configuration is unavailable; refresh before disabling');
+    }
+    if (server.enabled === false) {
+      await this.stopServer(serverId).catch(() => undefined);
+      return { runtimeApplied: true };
+    }
+    server.enabled = false;
+    const saved = await this.saveMCPJsonConfig(JSON.stringify(config, null, 2), snapshot.fingerprint);
+    await this.stopServer(serverId).catch(() => undefined);
+    return saved;
+  }
+
    
   static async stopServer(serverId: string): Promise<void> {
     return api.invoke('stop_mcp_server', { serverId });

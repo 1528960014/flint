@@ -7,6 +7,7 @@ import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFla
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 import { canQuerySubscriptionQuotaOnSurface } from '@/infrastructure/peer-device/peerCapabilityResolution';
 import { useNotification } from '@/shared/notification-system';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { Button, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogTitle, ScrollArea } from '@openbitfun/ui';
 import { MagpieSourceSection } from '../../pages/ai/MagpieSourceSection';
 import { SubscriptionManagerView } from '../../pages/ai/model-settings/SubscriptionManagerView';
@@ -130,7 +131,17 @@ export function SubscriptionSubPage({ models, ready, onModelsChange, onOpenAddPr
           ready={ready}
           onModelsChange={onModelsChange}
           onManual={onOpenAddProvider}
-          onRemoveModel={model => { if (model.id) void onDeleteModel(model.id); }}
+          onRemoveModel={model => {
+            if (!model.id) return;
+            void (async () => {
+              const ok = await confirmDanger(
+                copy.deleteModelTitle(model.model_name || model.id!),
+                copy.deleteModelMsg(0),
+                { confirmText: copy.confirmDelete },
+              );
+              if (ok) await onDeleteModel(model.id!);
+            })();
+          }}
         />
       </SettingsRowGroup>
 

@@ -912,7 +912,7 @@ fn find_existing_object_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Opt
     })
 }
 
-fn get_existing_for_redaction<'a>(data: &'a Value, dot_path: &str) -> Option<&'a Value> {
+pub(crate) fn get_existing_for_redaction<'a>(data: &'a Value, dot_path: &str) -> Option<&'a Value> {
     let mut cur = data;
     for segment in dot_path.split('.') {
         if segment.is_empty() {
@@ -944,7 +944,7 @@ fn find_existing_array_item<'a>(
     arr.get(idx)
 }
 
-fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &str) -> Option<String> {
+pub(crate) fn find_redacted_overwrite(existing: Option<&Value>, incoming: &Value, path: &str) -> Option<String> {
     match incoming {
         Value::String(s) if s == "[REDACTED]" => {
             // A redacted header container placeholder is never a valid header map on import,
@@ -1078,7 +1078,7 @@ fn model_view(models: &Value) -> Result<Vec<schema::AIModelConfig>, String> {
     }).collect()
 }
 
-fn validate_model_write(previous: &Value, next: &mut Value, reject_stale: bool) -> Result<Vec<schema::AIModelConfig>, String> {
+pub(crate) fn validate_model_write(previous: &Value, next: &mut Value, reject_stale: bool) -> Result<Vec<schema::AIModelConfig>, String> {
     let ai = next.get_mut("ai").ok_or("Missing ai section")?;
     let fields = ai.as_object_mut().ok_or("Expected ai object")?;
     let models = fields.entry("models").or_insert_with(|| Value::Array(vec![]));
@@ -1094,7 +1094,7 @@ fn validate_model_write(previous: &Value, next: &mut Value, reject_stale: bool) 
     Ok(projected)
 }
 
-fn reconcile_selectors(next: &mut Value, models: Vec<schema::AIModelConfig>) -> Result<(), String> {
+pub(crate) fn reconcile_selectors(next: &mut Value, models: Vec<schema::AIModelConfig>) -> Result<(), String> {
     let mut config = GlobalConfig::default();
     let ai = next.get_mut("ai").ok_or("Missing ai section")?;
     let fields = ai.as_object().ok_or("Expected ai object")?;
@@ -1246,7 +1246,7 @@ impl ConfigStore {
         let trimmed = path.trim();
         let _io_guard = self.io_lock.lock().await;
         self.ensure_writable_locked().await?;
-        let next = {
+        let (next, new_revision) = {
             let guard = self.state.lock().await;
             if let Some(snapshot) = expected {
                 if !(trimmed == "ai.models" || (trimmed == "ai" && value.get("models").is_some())) || !snapshot.is_array() {
@@ -1255,6 +1255,12 @@ impl ConfigStore {
                 if config_value(&guard.data, "ai.models")? != snapshot {
                     return Err("SUBSCRIPTION_ACCOUNT_POOL_CONFLICT: model list changed".into());
                 }
+            }
+            let existing = get_existing_for_redaction(&guard.data, trimmed);
+            if let Some(hit) = find_redacted_overwrite(existing, &value, trimmed) {
+                return Err(format!(
+                    "Refusing to overwrite live value at '{hit}' with '[REDACTED]' placeholder"
+                ));
             }
             let mut candidate = guard.data.clone();
             if candidate.get("product_id").is_none() {
@@ -1274,7 +1280,7 @@ impl ConfigStore {
                         .map_err(|err| format!("Invalid ai.compaction configuration: {err}"))?;
                 }
             }
-            candidate
+            (candidate, guard.revision + 1)
         };
         let event_value = get_by_dot_path(&next, trimmed)
             .map(|v| redact_config_value_for_path(trimmed, v));
@@ -1287,7 +1293,7 @@ impl ConfigStore {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
-            guard.revision += 1;
+            guard.revision = new_revision;
         }
         drop(_io_guard);
         self.sync_global_config_manager().await;
@@ -1297,6 +1303,7 @@ impl ConfigStore {
             serde_json::json!({
                 "path": trimmed,
                 "value": event_value,
+                "revision": new_revision,
             }),
         );
         Ok(())
@@ -1385,12 +1392,13 @@ impl ConfigStore {
         })
         .await
         .map_err(|err| format!("Config import write task failed: {err}"))??;
-        {
+        let new_revision = {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
             guard.revision += 1;
-        }
+            guard.revision
+        };
         drop(_io_guard);
         self.sync_global_config_manager().await;
 
@@ -1399,6 +1407,7 @@ impl ConfigStore {
             serde_json::json!({
                 "path": Value::Null,
                 "importedKeys": imported_keys,
+                "revision": new_revision,
             }),
         );
         Ok((imported_keys, backup))
@@ -1444,12 +1453,13 @@ impl ConfigStore {
         })
         .await
         .map_err(|err| format!("Config reset write task failed: {err}"))??;
-        {
+        let new_revision = {
             let mut guard = self.state.lock().await;
             guard.data = next;
             guard.load_state = ConfigLoadState::Loaded;
             guard.revision += 1;
-        }
+            guard.revision
+        };
         drop(_io_guard);
         self.sync_global_config_manager().await;
 
@@ -1458,6 +1468,7 @@ impl ConfigStore {
             serde_json::json!({
                 "path": normalized,
                 "reset": true,
+                "revision": new_revision,
             }),
         );
         Ok(backup)
@@ -1490,6 +1501,19 @@ impl ConfigStore {
 /// Registers config JSON-RPC commands (`get_config`, `get_configs`, `set_config`,
 /// `get_all_config`, `reset_config`, `reload_config`).
 pub fn register_config_commands(router: &mut DaemonRouter, store: Arc<ConfigStore>) {
+    let secrets = Arc::new(crate::config_v2::SettingsSecretStore::from_config_store(
+        Arc::clone(&store),
+    ));
+    register_config_commands_with_secrets(router, store, secrets);
+}
+
+/// Registers config JSON-RPC commands using a shared [`SettingsSecretStore`] bound
+/// to the real runtime credential backends (`ChatAiStore` + `ConfigStore`).
+pub fn register_config_commands_with_secrets(
+    router: &mut DaemonRouter,
+    store: Arc<ConfigStore>,
+    secrets: Arc<crate::config_v2::SettingsSecretStore>,
+) {
     {
         let store = Arc::clone(&store);
         router.register("get_config", move |params, _events| {
@@ -1593,7 +1617,11 @@ pub fn register_config_commands(router: &mut DaemonRouter, store: Arc<ConfigStor
 
     {
         let store = Arc::clone(&store);
-        crate::config_v2::register_config_v2_commands(router, Arc::clone(&store));
+        crate::config_v2::register_config_v2_commands_with_secrets(
+            router,
+            Arc::clone(&store),
+            secrets,
+        );
         router.register("reload_config", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
@@ -2403,6 +2431,46 @@ mod tests {
             .expect("adding a model with real app.json shape and expectedModels must succeed");
         let committed = store.get_path(Some("ai.models")).await.unwrap();
         assert_eq!(committed.as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn set_checked_rejects_redacted_overwrite_and_import_atomic_bumps_revision() {
+        use serde_json::json;
+        let path = fresh_temp_config_path("set-redacted-and-rev");
+        let store = ConfigStore::new(path.clone());
+        let events = DaemonEventBus::new(8);
+
+        store
+            .set_path("ai.proxy.password", json!("super-secret-pw"), &events)
+            .await
+            .unwrap();
+        let err = store
+            .set_path("ai.proxy.password", json!("[REDACTED]"), &events)
+            .await
+            .expect_err("set_checked must refuse [REDACTED] placeholder over live secret");
+        assert!(err.contains("[REDACTED]"), "unexpected error: {err}");
+        assert_eq!(
+            store.get_path(Some("ai.proxy.password")).await.unwrap(),
+            json!("super-secret-pw")
+        );
+
+        // Explicit empty string clearing must remain allowed.
+        store
+            .set_path("ai.proxy.password", json!(""), &events)
+            .await
+            .expect("empty string clear must stay allowed");
+        assert_eq!(
+            store.get_path(Some("ai.proxy.password")).await.unwrap(),
+            json!("")
+        );
+
+        let rev_before = store.state.lock().await.revision;
+        let mut updates = Map::new();
+        updates.insert("app.logging.level".to_string(), json!("warn"));
+        store.import_atomic(&updates, &events).await.unwrap();
+        let rev_after = store.state.lock().await.revision;
+        assert_eq!(rev_after, rev_before + 1);
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }

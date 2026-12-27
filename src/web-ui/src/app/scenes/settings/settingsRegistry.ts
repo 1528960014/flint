@@ -287,7 +287,11 @@ export function preloadSettingsPage(pageId: SettingsPageId): Promise<void> {
     return Promise.resolve();
   }
   const pending = pendingPages.get(pageId);
-  if (pending) return pending;
+  if (pending) {
+    // Module loading is shared across surfaces, but data prefetch must run for the current device epoch.
+    void pending.then(prefetchData).catch(() => undefined);
+    return pending;
+  }
   const page = getSettingsPageManifest(pageId);
   const namespaces = preloadNamespaces(['settings', ...page.namespaces]);
   // Legacy configuration projections can use translated labels while normalizing.

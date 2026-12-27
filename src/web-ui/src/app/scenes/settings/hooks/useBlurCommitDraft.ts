@@ -4,7 +4,13 @@ import type { ChangeEvent, CompositionEvent, KeyboardEvent } from 'react';
 interface BlurCommitOptions {
   value: string;
   onCommit: (next: string) => Promise<unknown> | void;
+  onCancel?: () => void;
   validate?: (text: string) => string | null;
+}
+
+function formatDraftError(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  return typeof reason === 'string' ? reason : '';
 }
 
 /** Complete decimal integers only; never truncate a prefix or round an unsafe integer. */
@@ -24,7 +30,7 @@ interface Draft {
   pending: { text: string; result: Promise<boolean> } | null;
 }
 
-export function useBlurCommitDraft({ value, onCommit, validate }: BlurCommitOptions) {
+export function useBlurCommitDraft({ value, onCommit, onCancel, validate }: BlurCommitOptions) {
   const [state, setState] = useState<Draft>({
     baseline: value, text: value, dirty: false, error: null, saved: false, pending: null,
   });
@@ -34,13 +40,13 @@ export function useBlurCommitDraft({ value, onCommit, validate }: BlurCommitOpti
   const focused = useRef(false);
   const composing = useRef(false);
   const deferredBlur = useRef(false);
-  const callbacks = useRef({ onCommit, validate });
+  const callbacks = useRef({ onCommit, onCancel, validate });
   const update = useCallback((patch: Partial<Draft>) => {
     current.current = { ...current.current, ...patch };
     setState(current.current);
   }, []);
 
-  useLayoutEffect(() => { callbacks.current = { onCommit, validate }; }, [onCommit, validate]);
+  useLayoutEffect(() => { callbacks.current = { onCommit, onCancel, validate }; }, [onCommit, onCancel, validate]);
   useLayoutEffect(() => () => {
     current.current = { ...current.current, pending: null };
   }, []);
@@ -90,7 +96,7 @@ export function useBlurCommitDraft({ value, onCommit, validate }: BlurCommitOpti
     try {
       error = callbacks.current.validate?.(text) ?? null;
     } catch (reason) {
-      error = reason instanceof Error ? reason.message : '';
+      error = formatDraftError(reason);
     }
     if (error !== null) {
       update({ error, saved: false });
@@ -111,7 +117,7 @@ export function useBlurCommitDraft({ value, onCommit, validate }: BlurCommitOpti
       const changed = text !== draft.text;
       update({
         pending: null, dirty: draft.text !== draft.baseline,
-        error: changed ? draft.error : reason instanceof Error ? reason.message : '',
+        error: changed ? draft.error : formatDraftError(reason),
       });
       return false;
     });
@@ -128,8 +134,12 @@ export function useBlurCommitDraft({ value, onCommit, validate }: BlurCommitOpti
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === 'Escape') reset();
-    else void commit();
+    if (event.key === 'Escape') {
+      reset();
+      callbacks.current.onCancel?.();
+    } else {
+      void commit();
+    }
     event.currentTarget.blur();
   }
 

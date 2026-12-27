@@ -207,9 +207,10 @@ function normalizeConfigValue(value: unknown): {
   hasLegacyPermissionModes: boolean;
 } {
   const candidate = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const rawClients = (
-    candidate.acpClients && typeof candidate.acpClients === 'object' && !Array.isArray(candidate.acpClients)
-  )
+  const hasWrappedClients = Boolean(
+    candidate.acpClients && typeof candidate.acpClients === 'object' && !Array.isArray(candidate.acpClients),
+  );
+  const rawClients = hasWrappedClients
     ? candidate.acpClients as Record<string, unknown>
     : candidate;
 
@@ -228,6 +229,7 @@ function normalizeConfigValue(value: unknown): {
 
     hasLegacyPermissionModes ||= item.permissionMode === 'reject_once';
     acpClients[id] = {
+      ...item,
       name: typeof item.name === 'string' ? item.name : undefined,
       command,
       args: Array.isArray(item.args) ? item.args.map(String) : [],
@@ -246,7 +248,10 @@ function normalizeConfigValue(value: unknown): {
     };
   }
 
-  return { config: { acpClients }, hasLegacyPermissionModes };
+  const rootExtras = hasWrappedClients
+    ? Object.fromEntries(Object.entries(candidate).filter(([key]) => key !== 'acpClients'))
+    : {};
+  return { config: { ...rootExtras, acpClients } as AcpClientConfigFile, hasLegacyPermissionModes };
 }
 
 function normalizeEnvObject(value: unknown): Record<string, string> {
@@ -271,6 +276,7 @@ function normalizeSubagentConfig(value: unknown): AcpClientSubagentConfig {
     ? candidate.bestFor.trim()
     : '';
   return {
+    ...candidate,
     enabled: candidate.enabled !== false,
     ...(description ? { description } : {}),
     ...(bestFor ? { bestFor } : {}),

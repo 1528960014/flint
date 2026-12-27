@@ -3,7 +3,8 @@ import { Button, Combobox, Dialog, DialogBody, DialogClose, DialogFooter, Dialog
 import { useTranslation } from 'react-i18next';
 import { aiApi } from '@/infrastructure/api';
 import { requestSettingsDraftExit, useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
-import type { AIModelConfig } from '@/infrastructure/config/types';
+import type { AIModelConfig, SubscriptionProvider } from '@/infrastructure/config/types';
+import { authForAccounts } from '@/infrastructure/config/components/modelRouting';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { modelsCopy } from './copy';
 import {
@@ -73,9 +74,12 @@ export function AddProviderDialog({ existingModels, initialSubscription, onCreat
   const [apiKey, setApiKey] = useState('');
   const [modelsText, setModelsText] = useState('');
   const [fetching, setFetching] = useState(false);
+  const [truncatedCount, setTruncatedCount] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const locked = useRef(false);
+  const fetchSeq = useRef(0);
+  const isSubscription = Boolean(initialSubscription);
 
   const presetOptions = useMemo(() => [
     { value: 'custom', label: copy.customProvider },
@@ -95,22 +99,28 @@ export function AddProviderDialog({ existingModels, initialSubscription, onCreat
 
   const fetchList = async () => {
     if (!isValidProviderBaseUrl(baseUrl)) { setError(copy.invalidUrl); return; }
+    const seq = ++fetchSeq.current;
     setFetching(true);
     setError(null);
+    setTruncatedCount(0);
     try {
       const list = await aiApi.listModelsByConfig({
         base_url: baseUrl.trim(),
         api_key: apiKey.trim(),
         provider: format,
       });
-      if (!scope.isCurrent()) return;
-      const ids = list.map(item => item.id).filter(Boolean).slice(0, 6);
+      if (!scope.isCurrent() || seq !== fetchSeq.current) return;
+      const allIds = list.map(item => item.id).filter(Boolean);
+      const ids = allIds.slice(0, 6);
       if (!ids.length) setError(copy.fetchEmpty);
-      else setModelsText(ids.join(', '));
+      else {
+        setModelsText(ids.join(', '));
+        if (allIds.length > ids.length) setTruncatedCount(allIds.length - ids.length);
+      }
     } catch {
-      if (scope.isCurrent()) setError(copy.fetchFailed);
+      if (scope.isCurrent() && seq === fetchSeq.current) setError(copy.fetchFailed);
     } finally {
-      if (scope.isCurrent()) setFetching(false);
+      if (scope.isCurrent() && seq === fetchSeq.current) setFetching(false);
     }
   };
 
@@ -133,9 +143,10 @@ export function AddProviderDialog({ existingModels, initialSubscription, onCreat
         baseUrl: baseUrl.trim(),
         apiKey: initialSubscription ? '' : apiKey.trim(),
         modelNames,
-        templateId: presetId !== 'custom' ? presetId : undefined,
+        templateId: !isSubscription && presetId !== 'custom' ? presetId : undefined,
       }).map(record => (initialSubscription ? {
         ...record,
+        auth: authForAccounts(initialSubscription.provider as SubscriptionProvider, [initialSubscription.accountId]),
         metadata: {
           ...record.metadata,
           subscription_provider: initialSubscription.provider,
@@ -166,15 +177,17 @@ export function AddProviderDialog({ existingModels, initialSubscription, onCreat
       saveLabel={copy.save}
       cancelLabel={copy.cancel}
     >
-      <Field label={copy.providerPreset} controlWidth="fill">
-        <Combobox
-          size="sm"
-          value={presetId}
-          options={presetOptions}
-          disabled={saving}
-          onValueChange={val => applyPreset(String(Array.isArray(val) ? (val[0] ?? 'custom') : val))}
-        />
-      </Field>
+      {!isSubscription && (
+        <Field label={copy.providerPreset} controlWidth="fill">
+          <Combobox
+            size="sm"
+            value={presetId}
+            options={presetOptions}
+            disabled={saving}
+            onValueChange={val => applyPreset(String(Array.isArray(val) ? (val[0] ?? 'custom') : val))}
+          />
+        </Field>
+      )}
       <Field label={copy.providerName} required controlWidth="fill">
         <Input size="sm" value={name} disabled={saving} onChange={e => setName(e.target.value)} />
       </Field>
@@ -182,20 +195,22 @@ export function AddProviderDialog({ existingModels, initialSubscription, onCreat
         <Select
           size="sm"
           value={format}
-          disabled={saving}
+          disabled={saving || isSubscription}
           options={API_FORMATS.map(item => ({ value: item.value, label: item.label }))}
           onValueChange={val => setFormat(String(val))}
         />
       </Field>
       <Field label={copy.endpoint} required controlWidth="fill">
-        <Input size="sm" value={baseUrl} disabled={saving} placeholder="https://api.openai.com/v1"
+        <Input size="sm" value={baseUrl} disabled={saving || isSubscription} placeholder="https://api.openai.com/v1"
           onChange={e => setBaseUrl(e.target.value)} />
       </Field>
-      <Field label={copy.credentials} description={copy.storageNote} controlWidth="fill">
-        <Input size="sm" type="password" autoComplete="new-password" value={apiKey} disabled={saving}
-          onChange={e => setApiKey(e.target.value)} />
-      </Field>
-      <Field label={copy.initialModels} required description={copy.initialModelsHint} controlWidth="fill">
+      {!isSubscription && (
+        <Field label={copy.credentials} description={copy.storageNote} controlWidth="fill">
+          <Input size="sm" type="password" autoComplete="new-password" value={apiKey} disabled={saving}
+            onChange={e => setApiKey(e.target.value)} />
+        </Field>
+      )}
+      <Field label={copy.initialModels} required description={truncatedCount > 0 ? `${copy.initialModelsHint} (+${truncatedCount} more)` : copy.initialModelsHint} controlWidth="fill">
         <div className="sv-models-actions">
           <Input size="sm" value={modelsText} disabled={saving} placeholder="gpt-4o, gpt-4o-mini"
             onChange={e => setModelsText(e.target.value)} style={{ flex: 1 }} />

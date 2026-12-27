@@ -40,7 +40,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const resolvedDestination = resolveSettingsDestination(destination);
     const nextViewId = resolvedDestination.viewId ?? null;
     const current = get();
-    const before = compose({ pageId: current.activePageId, sectionId: current.activeSectionId ?? undefined }, current.location);
+    const before = compose({
+      pageId: current.activePageId,
+      viewId: current.activeViewId ?? undefined,
+      sectionId: current.activeSectionId ?? undefined,
+    }, current.location);
     const after = compose(resolvedDestination, location);
     const leavingEditor = current.activePageId !== resolvedDestination.pageId
       || before.page !== after.page
@@ -74,15 +78,26 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setActiveView: (viewId) => {
     const current = get();
+    const before = compose({
+      pageId: current.activePageId,
+      viewId: current.activeViewId ?? undefined,
+      sectionId: current.activeSectionId ?? undefined,
+    }, current.location);
+    const after = compose({
+      pageId: current.activePageId,
+      viewId,
+    }, current.location);
     requestSettingsNavigation(
       {
         pageId: current.activePageId,
         viewId: current.activeViewId ?? undefined,
+        subPage: before.subPage,
       },
       {
         kind: 'settings',
         pageId: current.activePageId,
         viewId,
+        subPage: after.subPage,
       },
       () => set((state) => ({
         location: undefined,

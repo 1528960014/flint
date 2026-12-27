@@ -71,7 +71,7 @@ export function WorkspaceSettingsDialog({ open, onClose, initialTab = 'general',
     const ids = getSettingsDraftSnapshot().resources
       .filter(r => r.pageId === 'development.workspace')
       .map(r => r.id);
-    requestSettingsDraftExit(ids, commit);
+    requestSettingsDraftExit(ids, commit, { owner: 'workspace-dialog' });
   }, []);
 
   const handleClose = useCallback(() => {
@@ -175,7 +175,7 @@ export function WorkspaceSettingsDialog({ open, onClose, initialTab = 'general',
         </div>
 
         <ConfirmDialog
-          open={pendingNavigation !== null}
+          open={pendingNavigation?.owner === 'workspace-dialog'}
           testId="workspace-settings-unsaved-dialog"
           title={t('changeGuard.title')}
           message={pendingNavigation?.failed

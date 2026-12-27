@@ -33,6 +33,7 @@ function normalizeApproval(value: unknown): PermissionApprovalConfig | undefined
   const modelKind = input.model_kind === 'decision' ? 'decision' : 'chat';
   const chatModelId = typeof input.chat_model_id === 'string' ? input.chat_model_id : '';
   return {
+    ...input,
     strategy,
     model_kind: modelKind,
     chat_model_id: chatModelId,
@@ -44,27 +45,34 @@ function normalizeApproval(value: unknown): PermissionApprovalConfig | undefined
 
 export function normalizeToolPermissionConfig(value: unknown): ToolPermissionConfig {
   const input = value && typeof value === 'object'
-    ? value as { policy?: { preset?: unknown; rules?: unknown }; interaction?: { auto_approve_ask?: unknown }; approval?: unknown }
+    ? value as Record<string, unknown> & {
+      policy?: Record<string, unknown> & { preset?: unknown; rules?: unknown };
+      interaction?: Record<string, unknown> & { auto_approve_ask?: unknown };
+      approval?: unknown;
+    }
     : {};
-  const policy = input.policy ?? {};
-  const interaction = input.interaction ?? {};
+  const policy = input.policy && typeof input.policy === 'object' ? input.policy : {};
+  const interaction = input.interaction && typeof input.interaction === 'object' ? input.interaction : {};
   const rules = Array.isArray(policy.rules)
     ? policy.rules.map(normalizeRule).filter((rule): rule is PermissionRule => rule !== null)
     : [];
 
   const approval = normalizeApproval(input.approval);
   return {
+    ...input,
     policy: {
+      ...policy,
       preset: policy.preset === undefined
         ? DEFAULT_TOOL_PERMISSION_CONFIG.policy.preset
         : policy.preset === 'full_access' ? 'full_access' : 'ask',
       rules,
     },
     interaction: {
+      ...interaction,
       auto_approve_ask: interaction.auto_approve_ask === true,
     },
     ...(approval ? { approval } : {}),
-  };
+  } as ToolPermissionConfig;
 }
 
 export class PermissionConfigService {

@@ -56,7 +56,12 @@ export function SearchResults({ groups, query, onNavigate }: { groups: Groups; q
             <span className="sv-desc"><Highlight text={detail} query={query} clip /></span>
           </span>
           <span>
-            {pending === entry.id ? <Spinner size="sm" /> : resources.some(r => r.pageId === destination.pageId && r.dirty)
+            {pending === entry.id ? <Spinner size="sm" /> : resources.some(r => (
+              r.dirty
+              && r.pageId === destination.pageId
+              && (r.viewId === undefined || r.viewId === destination.viewId)
+              && (r.subPage === undefined || r.subPage === entry.subPage)
+            ))
               && <span className="openbitfun-settings-nav__dirty-marker" data-openbitfun-component="settings-nav" data-openbitfun-part="dirtyMarker" title={t('changeGuard.unsavedPage')} />}
           </span>
           <ChevronRight size={15} />

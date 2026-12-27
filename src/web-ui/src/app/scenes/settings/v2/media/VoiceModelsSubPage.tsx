@@ -1,6 +1,7 @@
 import { Button, Select, StatusPill } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { ConfigLoadingState, ConfigRetryState } from '@/infrastructure/config/components/common';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useSettingsApply } from '../../hooks/useSettingsApply';
 import { SettingsPageHeader, SettingsRow, SettingsRowGroup } from '../primitives';
 import { mediaCopy } from './copy';
@@ -18,7 +19,7 @@ interface Props {
 export function VoiceModelsSubPage({ voice }: Props) {
   const { i18n } = useTranslation('settings');
   const copy = mediaCopy(i18n?.language);
-  const { catalog, catalogState, config, modelErrors, setModelErrors, refreshCatalog, updateConfig, prepareModel, cancelModelDownload, removeModel } = voice;
+  const { catalog, catalogState, config, modelErrors, setModelErrors, modelBusy, refreshCatalog, updateConfig, prepareModel, cancelModelDownload, removeModel } = voice;
 
   const sourceApply = useSettingsApply<string>({
     value: config.download_source || 'auto',
@@ -73,6 +74,7 @@ export function VoiceModelsSubPage({ voice }: Props) {
               const prep = model.preparation;
               const pct = modelProgressPercent(model);
               const isBusy = prep.phase === 'downloading' || prep.phase === 'verifying';
+              const isActionPending = Boolean(modelBusy[model.id]);
               const errorText = modelErrors[model.id] || (prep.phase === 'failed' ? prep.error : undefined);
               const meta = [prep.source, prep.resource].filter(Boolean).join(' · ');
 
@@ -108,19 +110,40 @@ export function VoiceModelsSubPage({ voice }: Props) {
                               {copy.modelSetDefault}
                             </Button>
                           )}
-                          <Button size="sm" variant="quiet" onClick={() => void removeModel(model)}>
+                          <Button
+                            size="sm"
+                            variant="quiet"
+                            loading={isActionPending}
+                            disabled={isActionPending}
+                            onClick={() => void (async () => {
+                              const sizeText = formatVoiceMegabytes(model.downloadBytes);
+                              const ok = await confirmDanger(
+                                `${copy.modelDelete}: ${model.name}`,
+                                `${model.name} (${sizeText})`,
+                                { confirmText: copy.modelDelete },
+                              );
+                              if (ok) await removeModel(model);
+                            })()}
+                          >
                             {copy.modelDelete}
                           </Button>
                         </>
                       ) : isBusy ? (
-                        <Button size="sm" variant="outline" onClick={() => void cancelModelDownload(model.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={isActionPending}
+                          disabled={isActionPending}
+                          onClick={() => void cancelModelDownload(model.id)}
+                        >
                           {copy.modelCancel}
                         </Button>
                       ) : (
                         <Button
                           size="sm"
                           variant="primary"
-                          disabled={catalog ? !catalog.supported : false}
+                          loading={isActionPending}
+                          disabled={isActionPending || (catalog ? !catalog.supported : false)}
                           onClick={() => void prepareModel(model)}
                         >
                           {prep.completedBytes > 0 ? copy.modelResume(pct) : copy.modelDownload}

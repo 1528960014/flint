@@ -1,4 +1,7 @@
 import { useSyncExternalStore } from 'react';
+import { createLogger } from '@/shared/utils/logger';
+
+const log = createLogger('PrismPreferences');
 
 export const PRISM_ACCENT_TONES = Object.freeze([
   'follow',
@@ -183,17 +186,20 @@ function ensureStorageListener(): void {
   });
 }
 
-function persist(next: PrismPreferences): void {
+function persist(next: PrismPreferences): boolean {
   currentPreferences = Object.freeze(next);
   applyPrismPreferencesToRoot(currentPreferences);
+  let persisted = true;
   if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(currentPreferences));
-    } catch {
-      // Ignore storage quota or private-mode failures.
+    } catch (error) {
+      persisted = false;
+      log.warn('Failed to persist prism preferences to localStorage', error);
     }
   }
   emit();
+  return persisted;
 }
 
 export function getPrismPreferences(): PrismPreferences {

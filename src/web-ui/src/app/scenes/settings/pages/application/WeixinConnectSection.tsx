@@ -102,6 +102,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
   const mountedRef = useRef(true);
   const pollRunIdRef = useRef(0);
   const pollTimerRef = useRef<number | null>(null);
+  const disconnectConfirmOpenRef = useRef(false);
   const loadDataRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
 
   const clearPollTimer = useCallback(() => {
@@ -201,14 +202,20 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
             setQrStatusText(t('remoteDevices.weixin.qrStateScanned'));
             setQrError(null);
           } else if (poll.status === 'expired') {
+            const hasRefreshedQr = Boolean(poll.qr_image_url || poll.qr_svg);
             if (poll.qr_image_url) {
               setQrImageUrl(poll.qr_image_url);
             }
             if (poll.qr_svg !== undefined) {
               setQrSvg(poll.qr_svg ?? null);
             }
-            setQrStatusText(t('remoteDevices.weixin.qrStateRefreshed'));
             setQrError(null);
+            if (hasRefreshedQr) {
+              setQrStatusText(t('remoteDevices.weixin.qrStateRefreshed'));
+            } else {
+              setQrStatusText(t('remoteDevices.weixin.qrFailed'));
+              return;
+            }
           } else if (poll.status === 'need_verify_code') {
             setQrStatusText(t('remoteDevices.weixin.qrStateNeedVerify'));
             setQrError(null);
@@ -391,11 +398,18 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
   );
 
   const handleDisconnect = useCallback(async () => {
-    const confirmed = await confirmDanger(
-      t('remoteDevices.weixin.disconnectTitle'),
-      t('remoteDevices.weixin.disconnectConfirm'),
-    );
-    if (!confirmed) return;
+    if (disconnectConfirmOpenRef.current || disconnecting) return;
+    disconnectConfirmOpenRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmDanger(
+        t('remoteDevices.weixin.disconnectTitle'),
+        t('remoteDevices.weixin.disconnectConfirm'),
+      );
+    } finally {
+      disconnectConfirmOpenRef.current = false;
+    }
+    if (!confirmed || !mountedRef.current) return;
     setDisconnecting(true);
     try {
       const next = await remoteConnectAPI.weixinStop(true);
@@ -413,7 +427,7 @@ export const WeixinConnectSection: React.FC<WeixinConnectSectionProps> = ({
         setDisconnecting(false);
       }
     }
-  }, [notification, t]);
+  }, [disconnecting, notification, t]);
 
   const assistantOptions = useMemo(() => {
     const items = [

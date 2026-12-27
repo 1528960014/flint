@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { Button, IconButton, Select, StatusPill, Switch } from '@openbitfun/ui';
 import { Globe, KeyRound, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +5,7 @@ import { useStore } from 'zustand';
 import { browserLinkPreferenceStore } from '@/infrastructure/config/services/browserLinkPreference';
 import { getInteractionMotion } from '@/shared/utils/motionPreference';
 import { labels } from '../../catalog/labels';
+import { settingsCopy } from '../../pages/shared/settingsCopy';
 import ExternalControlSection from '../../pages/tools/ExternalControlSection';
 import { useSettingsStore } from '../../settingsStore';
 import type { SettingsPageProps } from '../../settingsTypes';
@@ -43,20 +43,6 @@ export default function BrowserControlPage(_props: SettingsPageProps) {
   const fp = useFingerprintBrowser(() => void bc.refresh());
 
   const activeSubPage = route.subPage && route.subPage in SUBPAGE_TRIGGERS ? route.subPage : undefined;
-
-  useEffect(() => {
-    if (!activeSubPage) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openHome('browser-control', SUBPAGE_TRIGGERS[activeSubPage]);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeSubPage]);
 
   const openSubPage = (subPage: keyof typeof SUBPAGE_TRIGGERS) => {
     useSettingsStore.getState().openDestination(
@@ -229,7 +215,7 @@ export default function BrowserControlPage(_props: SettingsPageProps) {
       <SettingsRowGroup
         title={copy.cardDesktop}
         note={bc.platform === 'windows' && bc.computerUseEnabled && slipwing?.supported
-          ? 'Windows · Slipwing runtime active'
+          ? settingsCopy(i18n?.language, 'Windows · Slipwing runtime active', 'Windows · Slipwing 运行时已就绪', 'Windows · Slipwing 執行環境已就緒')
           : undefined}
       >
         {!bc.isDesktop ? (
@@ -242,6 +228,7 @@ export default function BrowserControlPage(_props: SettingsPageProps) {
           </SettingsRow>
         ) : (
           <>
+            {bc.inlineError && <div className="sv-bc-notice sv-bc-notice--err" role="alert">{bc.inlineError}</div>}
             <SettingsRow id="tools.desktop" title={copy.enableDesktop} description={copy.enableDesktopDesc} width="switch">
               <Switch aria-label={copy.enableDesktop} checked={bc.computerUseEnabled}
                 disabled={bc.busy || bc.statusLoading}

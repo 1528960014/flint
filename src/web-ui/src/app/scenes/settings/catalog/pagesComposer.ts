@@ -46,7 +46,7 @@ const sections = {
   weixin: { subPage: 'weixin', rowId: 'conn.weixin' },
   shortcuts: { subPage: 'shortcuts', rowId: 'shortcuts' },
   'message-sending': { rowId: 'message-sending' }, 'text-selection': { rowId: 'text-selection' },
-  btw: { rowId: 'btw' }, session: { rowId: 'session' }, compaction: { rowId: 'compaction' },
+  btw: { subPage: 'session-advanced', rowId: 'btw' }, session: { rowId: 'session' }, compaction: { subPage: 'session-advanced', rowId: 'compaction' },
   memory: { rowId: 'memory' }, 'memory-workbench': { rowId: 'memory-workbench' }, vector: { rowId: 'vector' },
   'image-generation': { rowId: 'image-generation' }, 'stream-timeouts': { rowId: 'stream-timeouts' },
   'execution-budget': { rowId: 'execution-budget' }, subagents: { rowId: 'subagents' }, chief: { rowId: 'chief' },

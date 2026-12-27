@@ -88,6 +88,9 @@ vi.mock('../pages/data/BackupImportSettingsPage', () => ({
     </div>
   ),
 }));
+vi.mock('./workspace/WorkspaceSettingsEntry', () => ({
+  default: () => <div data-testid="workspace-entry" />,
+}));
 vi.mock('../pages/data/ArchivedSessionsSettingsPage', () => ({
   default: (p: { embedded?: boolean }) => (
     <div data-testid="archived-section" data-embedded={String(Boolean(p.embedded))}>
@@ -114,11 +117,11 @@ vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
 }));
 vi.mock('@/infrastructure/confirm-dialog', () => ({ confirmDanger: vi.fn().mockResolvedValue(false) }));
 vi.mock('@/infrastructure/runtime', () => ({ isDesktopRuntime: () => true }));
-vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: String } }));
+vi.mock('@/infrastructure/i18n', () => ({ i18nService: { formatNumber: String, t: (k: string) => k } }));
 vi.mock('@/shared/notification-system', () => ({
   useNotification: () => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }),
 }));
-vi.mock('@/shared/utils/logger', () => ({ createLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('@/shared/utils/logger', () => ({ createLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() }) }));
 vi.mock('@/infrastructure/config/services/AIExperienceConfigService', () => ({
   aiExperienceConfigService: {
     getSettingsAsync: vi.fn().mockResolvedValue({ voice_input: { enabled: true, provider: 'local' } }),

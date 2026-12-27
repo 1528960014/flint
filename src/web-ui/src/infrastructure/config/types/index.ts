@@ -208,6 +208,9 @@ export interface VoiceInputSettings {
   cloud_base_url?: string;
   cloud_api_key?: string;
   cloud_model_id?: string;
+  gemini_base_url?: string;
+  gemini_api_key?: string;
+  gemini_model_id?: string;
   correction_enabled?: boolean;
   correction_model_id?: string;
 }
@@ -680,6 +683,7 @@ export interface SkillMarketSource {
 
 export interface SkillMarketConfig {
   sources: SkillMarketSource[];
+  default_sources_version?: number;
 }
 
 export type SkillMarketBoard = 'hot' | 'featured' | 'stars' | 'relevance';

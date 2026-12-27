@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const configManagerMock = vi.hoisted(() => ({
   getConfig: vi.fn(),
   setConfig: vi.fn(),
+  updateConfig: vi.fn(),
 }));
 
 vi.mock('./ConfigManager', () => ({
@@ -218,19 +219,34 @@ describe('modelConfigs', () => {
   });
 
   it('preserves multimodal model metadata when loading and saving ai.models', async () => {
-    configManagerMock.getConfig.mockResolvedValueOnce([
+    let hostModels: Array<Record<string, unknown>> = [
       {
         id: 'kimi-1',
-        name: 'Moonshot',
-        base_url: 'https://api.moonshot.cn/v1',
-        api_key: '',
-        model_name: 'kimi-k2.7',
+        name: 'Kimi',
+        model_name: 'kimi-k2.5',
         provider: 'openai',
+        base_url: 'https://api.moonshot.cn/v1',
+        api_key: 'sk-test',
+        enabled: false,
+        auth: { type: 'api_key' },
+        custom_headers: { 'X-Custom': 'keep' },
+        custom_request_body: '{"top_p":0.9}',
+        request_url: 'https://api.moonshot.cn/v1/chat/completions',
+        skip_ssl_verify: true,
+        reasoning: { default_preset: 'medium' },
+        channel_routing: { mode: 'direct' },
+        metadata: { provider_instance_id: 'moonshot-1' },
+        recommended_for: ['chat'],
         category: 'multimodal',
         capabilities: ['text_chat', 'image_understanding', 'function_calling'],
         max_images_per_request: 3,
       },
-    ]);
+    ];
+    configManagerMock.getConfig.mockImplementation(async () => structuredClone(hostModels));
+    configManagerMock.updateConfig.mockImplementation(async (_path: string, updater: (current: Array<Record<string, unknown>>) => Array<Record<string, unknown>>) => {
+      hostModels = updater(structuredClone(hostModels));
+      return hostModels;
+    });
 
     const { modelConfigManager } = await import('./modelConfigs');
     const listener = vi.fn();
@@ -255,16 +271,29 @@ describe('modelConfigs', () => {
 
     await Promise.resolve();
 
-    expect(configManagerMock.setConfig).toHaveBeenCalledWith(
-      'ai.models',
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'kimi-1',
-          category: 'multimodal',
-          capabilities: expect.arrayContaining(['image_understanding']),
-          max_images_per_request: 3,
-        }),
-      ])
-    );
+    expect(configManagerMock.updateConfig).toHaveBeenCalledWith('ai.models', expect.any(Function));
+    expect(hostModels).toEqual([
+      expect.objectContaining({
+        id: 'kimi-1',
+        category: 'multimodal',
+        capabilities: expect.arrayContaining(['image_understanding']),
+        max_images_per_request: 3,
+        enabled: false,
+        auth: { type: 'api_key' },
+        custom_headers: { 'X-Custom': 'keep' },
+        custom_request_body: '{"top_p":0.9}',
+        request_url: 'https://api.moonshot.cn/v1/chat/completions',
+        skip_ssl_verify: true,
+        reasoning: { default_preset: 'medium' },
+        channel_routing: { mode: 'direct' },
+        metadata: { provider_instance_id: 'moonshot-1' },
+        recommended_for: ['chat'],
+      }),
+    ]);
+
+    // A transient read failure during reload must keep existing in-memory configs.
+    configManagerMock.getConfig.mockRejectedValueOnce(new Error('network blip'));
+    await modelConfigManager.reload();
+    expect(modelConfigManager.getAllConfigs()).toHaveLength(1);
   });
 });

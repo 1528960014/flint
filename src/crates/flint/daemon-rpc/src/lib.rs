@@ -514,8 +514,24 @@ pub fn register_all_commands_with_roots(
     kernel_manager.attach_extensions_store(Arc::clone(&extensions_store));
     kernel_manager.attach_acp_bridge(Arc::clone(&acp_bridge));
 
+    let chat_ai_store = Arc::new(
+        chat_ai::ChatAiStore::from_stores(Arc::clone(&config_store), Arc::clone(&session_store))
+            .with_memory_home_dir(memory_home_dir),
+    );
+    chat_ai_store.attach_extensions_store(Arc::clone(&extensions_store));
+    chat_ai_store.attach_kernel_manager(Arc::clone(&kernel_manager));
+    let settings_secrets = Arc::new(config_v2::SettingsSecretStore::from_config_store(
+        Arc::clone(&config_store),
+    ));
+    settings_secrets.attach_chat_ai_store(Arc::clone(&chat_ai_store));
+    mcp_server.attach_settings_secrets(Arc::clone(&settings_secrets));
+
     register_bootstrap_commands(router, app_version);
-    config::register_config_commands(router, Arc::clone(&config_store));
+    config::register_config_commands_with_secrets(
+        router,
+        Arc::clone(&config_store),
+        settings_secrets,
+    );
     i18n::register_i18n_commands(router, Arc::clone(&config_store));
     workspace::register_workspace_commands(router, Arc::clone(&workspace_store));
     filesystem::register_filesystem_commands_with_infra_ext(
@@ -534,14 +550,7 @@ pub fn register_all_commands_with_roots(
     flint_native::register_flint_native_commands(router, Arc::clone(&flint_native_store));
     ai_tools::register_ai_tools_commands(router, ai_tools_store);
     kernel::register_kernel_commands(router, Arc::clone(&kernel_manager));
-    chat_ai::register_chat_ai_commands_with_memory_dir(
-        router,
-        config_store,
-        Arc::clone(&session_store),
-        Some(Arc::clone(&extensions_store)),
-        Some(Arc::clone(&kernel_manager)),
-        Some(memory_home_dir),
-    );
+    chat_ai::register_chat_ai_commands_with_store(router, chat_ai_store);
     // Register Wave 2 real subsystems AFTER `chat_ai` so they supersede legacy stubs cleanly.
     flint_native::register_unified_worker_commands(router, Arc::clone(&flint_native_store));
     checkpoint_bridge::register_checkpoint_commands(router, Arc::clone(&checkpoint_service));

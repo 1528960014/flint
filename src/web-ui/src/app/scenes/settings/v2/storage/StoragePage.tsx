@@ -65,20 +65,6 @@ export default function StoragePage(props: SettingsPageProps) {
   const activeSubPage = route.subPage && route.subPage in SUBPAGE_TRIGGERS ? route.subPage : undefined;
 
   useEffect(() => {
-    if (!activeSubPage) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openHome('storage', SUBPAGE_TRIGGERS[activeSubPage]);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeSubPage]);
-
-  useEffect(() => {
     if (activeSubPage || !desktop) return;
     let active = true;
     void Promise.all([
@@ -109,10 +95,15 @@ export default function StoragePage(props: SettingsPageProps) {
     try {
       const report = await inspectConfigHealth();
       if (scope.isCurrent()) setHealth(report);
+    } catch (error) {
+      if (scope.isCurrent()) {
+        log.error('Failed to inspect config health', error);
+        notification.error(error instanceof Error ? error.message : copy.checkBtn);
+      }
     } finally {
       if (scope.isCurrent()) setBusy(null);
     }
-  }, []);
+  }, [copy.checkBtn, notification]);
 
   const handleExport = useCallback(async () => {
     setBusy('export');
@@ -124,7 +115,7 @@ export default function StoragePage(props: SettingsPageProps) {
       anchor.href = url;
       anchor.download = `flint-config-backup-${new Date().toISOString().slice(0, 10)}.json`;
       anchor.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       notification.warning(copy.exportWarn);
     } catch (error) {
       log.error('Failed to export config', error);
@@ -296,11 +287,10 @@ export default function StoragePage(props: SettingsPageProps) {
             <div className="sv-storage-actions">
               <input ref={fileInputRef} type="file" accept="application/json,.json" style={{ display: 'none' }} onChange={e => void handleImportFile(e)} />
               <Button size="sm" variant="outline" leadingIcon={<Download size={14} />} loading={busy === 'export'} disabled={busy !== null} onClick={() => void handleExport()}>{copy.exportBtn}</Button>
-              <Button size="sm" variant="outline" leadingIcon={<Upload size={14} />} loading={busy === 'import'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>{copy.importBtn}</Button>
+              <span id="settings-section-external-import" data-setting-row="external-import">
+                <Button size="sm" variant="outline" leadingIcon={<Upload size={14} />} loading={busy === 'import'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>{copy.importBtn}</Button>
+              </span>
             </div>
-          </SettingsRow>
-          <SettingsRow id="external-import" title={copy.extImportTitle} description={copy.extImportDesc} width="choice">
-            <Button size="sm" variant="outline" leadingIcon={<Upload size={14} />} loading={busy === 'import'} disabled={busy !== null} onClick={() => fileInputRef.current?.click()}>{copy.extImportBtn}</Button>
           </SettingsRow>
 
           <SettingsRow id="backup.reset" title={copy.resetTitle} description={copy.resetDesc}>

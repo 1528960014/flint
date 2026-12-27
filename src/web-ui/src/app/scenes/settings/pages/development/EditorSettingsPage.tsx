@@ -23,6 +23,7 @@ import { Disclosure, NumberInput, Select, Switch } from '@openbitfun/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { SettingsPageProps } from '../../settingsTypes';
+import { settingsCopy } from '../shared/settingsCopy';
 const log = createLogger('EditorSettingsPage');
 
 
@@ -232,7 +233,7 @@ function reconcileEditorPatch(
 }
 
 function EditorSettingsPage({ embedded = false }: Partial<SettingsPageProps> & { embedded?: boolean }) {
-  const { t } = useI18n('settings/editor');
+  const { t, i18n } = useI18n('settings/editor');
   const { t: tSettings } = useI18n('settings');
 
 
@@ -499,13 +500,17 @@ function EditorSettingsPage({ embedded = false }: Partial<SettingsPageProps> & {
               size="sm"
             />
           </ConfigPageRow>
-          <ConfigPageRow label="自动保存" description="文件修改后自动写回磁盘" align="center">
+          <ConfigPageRow
+            label={settingsCopy(i18n?.language, 'Auto save', '自动保存', '自動儲存')}
+            description={settingsCopy(i18n?.language, 'Automatically write file changes to disk', '文件修改后自动写回磁盘', '檔案修改後自動寫回磁碟')}
+            align="center"
+          >
             <Select
               options={[
-                { value: 'off', label: '关闭' },
-                { value: 'afterDelay', label: '延迟自动保存' },
-                { value: 'onFocusChange', label: '失焦时保存' },
-                { value: 'onWindowChange', label: '切换窗口时保存' },
+                { value: 'off', label: settingsCopy(i18n?.language, 'Off', '关闭', '關閉') },
+                { value: 'afterDelay', label: settingsCopy(i18n?.language, 'After delay', '延迟自动保存', '延遲自動儲存') },
+                { value: 'onFocusChange', label: settingsCopy(i18n?.language, 'On focus change', '失焦时保存', '失焦時儲存') },
+                { value: 'onWindowChange', label: settingsCopy(i18n?.language, 'On window change', '切换窗口时保存', '切換視窗時儲存') },
               ]}
               value={config.autoSave}
               onValueChange={(v) => updateConfig('autoSave', v as typeof config.autoSave)}
@@ -520,7 +525,7 @@ function EditorSettingsPage({ embedded = false }: Partial<SettingsPageProps> & {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        <Disclosure summary="高级显示与 Monaco 细粒度选项">
+        <Disclosure summary={settingsCopy(i18n?.language, 'Advanced display & Monaco options', '高级显示与 Monaco 细粒度选项', '進階顯示與 Monaco 細粒度選項')}>
           <ConfigPageSection title={t('sections.behavior.title')}>
             <ConfigPageRow label={t('appearance.fontWeight')} align="center">
               <Select

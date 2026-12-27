@@ -76,6 +76,8 @@ function formatBytes(bytes?: number | null): string {
 
 export const AppUpdateSettingsSection: React.FC = () => {
   const { t } = useTranslation('settings/application');
+  const tRef = useRef(t);
+  tRef.current = t;
   const isDesktop = isDesktopRuntime();
   const electron = isElectronRuntime();
   const manualHint = `${t('updates.actions.openRelease')} → ${t('common:actions.download')} Electron`
@@ -89,6 +91,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
   const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
   const mounted = useRef(false);
   const [savingAutoUpdate, setSavingAutoUpdate] = useState(false);
+  const [cancellingDownload, setCancellingDownload] = useState(false);
   const [message, setMessage] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
@@ -108,15 +111,25 @@ export const AppUpdateSettingsSection: React.FC = () => {
       }
     } catch (error) {
       log.error('Failed to load app update status', error);
+      if (mounted.current) {
+        const detail = error instanceof Error ? error.message : String(error);
+        setMessage({ type: 'error', text: tRef.current('updates.messages.checkFailed', { detail }) });
+      }
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }, [isDesktop]);
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isDesktop) return;
     let active = true;
-    mounted.current = true;
     void loadStatus();
     void configManager
       .getOptionalConfig<boolean>('app.auto_update')
@@ -124,16 +137,19 @@ export const AppUpdateSettingsSection: React.FC = () => {
         if (active) setAutoUpdate(val ?? true);
       })
       .catch(error => {
-        if (active) log.error('Failed to read app.auto_update', { error });
+        if (active) {
+          log.error('Failed to read app.auto_update', { error });
+          const detail = error instanceof Error ? error.message : String(error);
+          setMessage({ type: 'error', text: tRef.current('updates.messages.checkFailed', { detail }) });
+        }
       });
     return () => {
       active = false;
-      mounted.current = false;
     };
   }, [isDesktop, loadStatus]);
 
   const handleAutoUpdateToggle = useCallback(async (enabled: boolean) => {
-    if (autoUpdate === null) return;
+    if (autoUpdate === null || savingAutoUpdate) return;
     const previous = autoUpdate;
     setAutoUpdate(enabled);
     setSavingAutoUpdate(true);
@@ -141,11 +157,15 @@ export const AppUpdateSettingsSection: React.FC = () => {
       await configManager.setConfig('app.auto_update', enabled);
     } catch (error) {
       log.error('Failed to update app.auto_update', error);
-      setAutoUpdate(previous);
+      if (mounted.current) {
+        setAutoUpdate(previous);
+        const detail = error instanceof Error ? error.message : String(error);
+        setMessage({ type: 'error', text: t('updates.messages.applyFailed', { detail }) });
+      }
     } finally {
-      setSavingAutoUpdate(false);
+      if (mounted.current) setSavingAutoUpdate(false);
     }
-  }, [autoUpdate]);
+  }, [autoUpdate, savingAutoUpdate, t]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -218,6 +238,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
     setMessage(null);
     try {
       const next = await appUpdateAPI.checkForUpdates();
+      if (!mounted.current) return;
       setStatus(next);
       const action = releaseAction(next, electron);
       if (next.staged) {
@@ -236,6 +257,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
           : `${channel}: ${t('updates.messages.upToDate')}. ${manualHint}` });
       }
     } catch (error) {
+      if (!mounted.current) return;
       const detail = error instanceof Error ? error.message : String(error);
       if (missingAsset(detail)) {
         reportMissingPackage();
@@ -267,6 +289,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
       const tag = status?.latestRelease?.tagName;
       if (!tag || !(await verifyStage())) return;
       const next = await appUpdateAPI.downloadUpdate(tag);
+      if (!mounted.current) return;
       setStatus(next);
       if (next.download?.error || next.download?.phase === 'error') {
         const detail = next.download.error || t('common:status.error');
@@ -307,9 +330,11 @@ export const AppUpdateSettingsSection: React.FC = () => {
       setMessage({ type: 'info', text: reveal
         ? t('common:file.revealOpening') : t('updates.messages.restarting') });
       await appUpdateAPI.applyStagedAndRestart();
+      if (!mounted.current) return;
       // Only reveal-package opens the containing folder without restarting.
       if (!reveal) setRestarting(true);
     } catch (error) {
+      if (!mounted.current) return;
       setRestarting(false);
       const detail = error instanceof Error ? error.message : String(error);
       log.error('Failed to apply staged update', error);
@@ -325,9 +350,11 @@ export const AppUpdateSettingsSection: React.FC = () => {
     try {
       if (!status?.staged || !(await verifyStage())) return;
       const next = await appUpdateAPI.discardStaged();
+      if (!mounted.current) return;
       setStatus(next);
       if (!next.staged) setMessage({ type: 'info', text: t('updates.messages.stagedDiscarded') });
     } catch (error) {
+      if (!mounted.current) return;
       const detail = error instanceof Error ? error.message : String(error);
       setMessage({
         type: 'error',
@@ -476,10 +503,19 @@ export const AppUpdateSettingsSection: React.FC = () => {
               </span>
             </div>
             {status.download.taskId && (
-              <Button size="sm" variant="quiet" onClick={() => {
+              <Button size="sm" variant="quiet" loading={cancellingDownload} disabled={cancellingDownload} onClick={() => {
                 const id = status.download.taskId;
-                if (id) void appUpdateAPI.cancelDownload(id).catch(error =>
-                  setMessage({type: 'error', text: t('updates.messages.downloadFailed', { detail: String(error) })}));
+                if (!id || cancellingDownload) return;
+                setCancellingDownload(true);
+                void appUpdateAPI.cancelDownload(id)
+                  .catch(error => {
+                    if (mounted.current) {
+                      setMessage({ type: 'error', text: t('updates.messages.downloadFailed', { detail: String(error) }) });
+                    }
+                  })
+                  .finally(() => {
+                    if (mounted.current) setCancellingDownload(false);
+                  });
               }}>{t('common:actions.cancel')}</Button>
             )}
             <div className="flint-app-update__progress-bar">

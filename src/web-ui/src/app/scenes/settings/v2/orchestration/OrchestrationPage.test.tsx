@@ -61,6 +61,12 @@ vi.mock('@/shared/notification-system', () => ({ useNotification: () => mocks.no
 vi.mock('../../pages/ai/SubagentModelOverrideSection', () => ({
   default: () => <div data-testid="subagent-override-section" />,
 }));
+vi.mock('../../pages/ai/ReviewCapacitySection', () => ({
+  default: () => <div data-testid="review-capacity-section" />,
+}));
+vi.mock('../../pages/ai/ToolJsonRepairSection', () => ({
+  default: () => <div data-testid="tool-json-repair-section" />,
+}));
 vi.mock('@/infrastructure/config/components/common', () => ({
   ConfigLoadingState: () => <div data-testid="loading" />,
   ConfigRetryState: ({ message, onRetry }: { message: string; onRetry: () => void }) => (

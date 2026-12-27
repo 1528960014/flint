@@ -57,6 +57,7 @@ export default function ModelsPage(_props: SettingsPageProps) {
 
   const dialog = (addingProvider || importSeed) && (
     <AddProviderDialog
+      key={importSeed ? `sub:${importSeed.account.provider}:${importSeed.slot}` : 'manual'}
       existingModels={data.models}
       initialSubscription={importSeed ? {
         provider: importSeed.account.provider,
@@ -119,6 +120,7 @@ export default function ModelsPage(_props: SettingsPageProps) {
       <SettingsSubPage parent={navLabels.models} onBack={backToOverview}>
         <div className="sv-sheet">
           <ProviderDetailSubPage
+            key={activeProvider.key}
             summary={activeProvider}
             defaults={data.defaults}
             taskModels={data.taskModels}
@@ -131,6 +133,7 @@ export default function ModelsPage(_props: SettingsPageProps) {
             onDeleteModel={data.deleteModel}
             onDeleteProvider={data.deleteProvider}
             onUpdateConnection={data.updateProviderConnection}
+            onUpdateModel={data.updateModel}
             onBack={backToOverview}
           />
         </div>

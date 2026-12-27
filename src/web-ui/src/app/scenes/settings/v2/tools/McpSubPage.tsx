@@ -11,6 +11,7 @@ import { useNotification } from '@/shared/notification-system';
 import { getInteractionMotion } from '@/shared/utils/motionPreference';
 import { validateMcpJsonSchema } from '../../pages/tools/McpSettingsPage';
 import { SharedJsonConfigModal } from '../../pages/tools/SharedJsonConfigModal';
+import { settingsCopy } from '../../pages/shared/settingsCopy';
 import { useSettingsStore } from '../../settingsStore';
 import type { SettingsPageProps } from '../../settingsTypes';
 import { useRoute } from '../navigation';
@@ -52,19 +53,6 @@ export default function McpSubPage(_props: SettingsPageProps) {
     popSubPage(route);
   }, [route]);
 
-  useEffect(() => {
-    if (!selectedId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      backToList();
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [backToList, selectedId]);
   const [editor, setEditor] = useState<McpEditorSession | null>(null);
   const [editorLoad, setEditorLoad] = useState<{ loading: boolean; error: string | null; serverId?: string }>({
     loading: false, error: null,
@@ -89,12 +77,12 @@ export default function McpSubPage(_props: SettingsPageProps) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const runAction = useCallback(async (fn: () => Promise<void>) => {
+  const runAction = useCallback(async (fn: () => Promise<void>, options?: { silentSuccess?: boolean }) => {
     setBusy(true);
     try {
       await fn();
       await load();
-      notification.success(copy.actionDone);
+      if (!options?.silentSuccess) notification.success(copy.actionDone);
     } catch (error) {
       notification.error(error instanceof Error ? error.message : copy.actionFailed);
     } finally {
@@ -135,9 +123,13 @@ export default function McpSubPage(_props: SettingsPageProps) {
     const parsed = JSON.parse(nextText);
     const check = validateMcpJsonSchema(parsed, t);
     if (!check.valid) throw new Error(check.error);
-    await MCPAPI.saveMCPJsonConfig(nextText, fp);
+    const saved = await MCPAPI.saveMCPJsonConfig(nextText, fp);
     await load();
-    notification.success(copy.actionDone);
+    if (saved && saved.runtimeApplied === false) {
+      notification.warning(t('messages.savedRuntimePending', { defaultValue: 'Configuration saved, but runtime reload is pending.' }));
+    } else {
+      notification.success(copy.actionDone);
+    }
     return true;
   };
 
@@ -168,7 +160,11 @@ export default function McpSubPage(_props: SettingsPageProps) {
           session={editor}
           saving={busy}
           onSave={async (jsonConfig, fingerprint) => {
-            try { return await saveJson(jsonConfig, fingerprint); }
+            try {
+              const ok = await saveJson(jsonConfig, fingerprint);
+              if (ok) setEditor(null);
+              return ok;
+            }
             catch (error) { notification.error(error instanceof Error ? error.message : copy.actionFailed); return false; }
           }}
           onClose={() => setEditor(null)}
@@ -187,7 +183,7 @@ export default function McpSubPage(_props: SettingsPageProps) {
         saveFailedLabel={copy.actionFailed}
         cancelLabel={copy.cancel}
         formatLabel="Format"
-        revertLabel="Revert"
+        revertLabel={settingsCopy(i18n?.language, 'Revert', '还原', '還原')}
         retryLabel={copy.retry}
         placeholder={'{\n  "mcpServers": {}\n}'}
         validateParsed={parsed => validateMcpJsonSchema(parsed, t)}
@@ -292,7 +288,7 @@ export default function McpSubPage(_props: SettingsPageProps) {
                   <Switch aria-label={server.name || server.id} checked={server.enabled} disabled={busy}
                     onChange={e => void runAction(async () => {
                       if (e.target.checked) await MCPAPI.enableServer(server.id);
-                      else await MCPAPI.stopServer(server.id);
+                      else await MCPAPI.disableServer(server.id);
                     })} />
                 </div>
               );

@@ -5,7 +5,7 @@
   "icon": "skeuo:music_player",
   "category": "media",
   "tags": ["音乐", "无损", "灵动岛", "波形", "声景", "后台保活", "Spark 3.0", "内置"],
-  "version": 2,
+  "version": 3,
   "created_at": 0,
   "updated_at": 0,
   "permissions": {

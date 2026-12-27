@@ -8,6 +8,7 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { createLogger } from '@/shared/utils/logger';
 import { translateConnectionTestFailure, translateConnectionTestMessage } from '@/shared/utils/aiConnectionTestMessages';
 import { configManager } from '../services/ConfigManager';
+import { patchConfigWithFallback } from '../services/configV2Client';
 import type { AIModelConfig, DefaultModelsConfig, ModelRoutingConfig } from '../types';
 import { filterSelectableTextChatModels } from '../services/modelCategory';
 import { useModelSelectPresentation } from './ModelSelectPresentation';
@@ -263,29 +264,67 @@ export function ModelRouterSettings({ models, onClose, onSaved, onManageModels, 
         .filter(role => (roleDraft[role] || null) !== (initialRoles[role] || null))
         .map(role => [role, roleDraft[role] || null]));
       let savedRoles = roleDraft;
+      const nextRoutingDraft = {
+        ...DEFAULTS,
+        ...draft,
+        router_model_id: draft.router_model_id || null,
+        ...routingEdits.current,
+        summary_enabled: true,
+      };
+      let savedRouting: ModelRoutingConfig = nextRoutingDraft;
       if (Object.keys(changedRoles).length) {
-        savedRoles = await configManager.updateConfig<DefaultModelsConfig>('ai.default_models', current => ({ ...current, ...changedRoles }));
+        const mergedRoles: DefaultModelsConfig = { ...(authoritativeRoles as DefaultModelsConfig), ...changedRoles };
+        const patched = await patchConfigWithFallback([
+          { path: 'ai.default_models', op: 'set', value: mergedRoles },
+          { path: 'ai.model_routing', op: 'set', value: nextRoutingDraft },
+        ]);
         if (!isCurrent()) return;
-        setInitialRoles({ ...roleDraft });
-        onSaved();
-      }
-      const savedRouting = await configManager.updateConfig<ModelRoutingConfig>('ai.model_routing', current => {
-        // Recheck the actual mutation value after intervening role reads/writes.
-        if ((draft.protocol !== DEFAULTS.protocol || Object.keys(routingEdits.current).length)
-          && stableJson(routerRequestSettings(current)) !== stableJson(initialRouting.current)) {
-          failureMessage = t('router.configurationChanged');
-          throw new Error('Router request settings changed before the configuration write');
+        if (patched) {
+          savedRoles = (patched.effective_values['ai.default_models'] as DefaultModelsConfig | undefined) ?? mergedRoles;
+          savedRouting = (patched.effective_values['ai.model_routing'] as ModelRoutingConfig | undefined) ?? nextRoutingDraft;
+          setInitialRoles({ ...roleDraft });
+          onSaved();
+        } else {
+          savedRoles = await configManager.updateConfig<DefaultModelsConfig>('ai.default_models', current => ({ ...current, ...changedRoles }));
+          if (!isCurrent()) return;
+          setInitialRoles({ ...roleDraft });
+          onSaved();
+          try {
+            savedRouting = await configManager.updateConfig<ModelRoutingConfig>('ai.model_routing', current => {
+              if ((draft.protocol !== DEFAULTS.protocol || Object.keys(routingEdits.current).length)
+                && stableJson(routerRequestSettings(current)) !== stableJson(initialRouting.current)) {
+                failureMessage = t('router.configurationChanged');
+                throw new Error('Router request settings changed before the configuration write');
+              }
+              requireTokenBudgetSupport(current);
+              requireProtocolSupport(routingEdits.current.protocol ?? current.protocol);
+              return {
+                ...DEFAULTS, ...current, router_model_id: draft.router_model_id || null,
+                ...routingEdits.current,
+                summary_enabled: true,
+              };
+            });
+          } catch (routingError) {
+            await configManager.setConfig('ai.default_models', authoritativeRoles).catch(() => undefined);
+            throw routingError;
+          }
         }
-        // Recheck the fresh mutation value in case a legacy path changed after validation.
-        requireTokenBudgetSupport(current);
-        requireProtocolSupport(routingEdits.current.protocol ?? current.protocol);
-        return {
-          ...DEFAULTS, ...current, router_model_id: draft.router_model_id || null,
-          ...routingEdits.current,
-          // Keep automatic history preparation enabled on older execution hosts too.
-          summary_enabled: true,
-        };
-      });
+      } else {
+        savedRouting = await configManager.updateConfig<ModelRoutingConfig>('ai.model_routing', current => {
+          if ((draft.protocol !== DEFAULTS.protocol || Object.keys(routingEdits.current).length)
+            && stableJson(routerRequestSettings(current)) !== stableJson(initialRouting.current)) {
+            failureMessage = t('router.configurationChanged');
+            throw new Error('Router request settings changed before the configuration write');
+          }
+          requireTokenBudgetSupport(current);
+          requireProtocolSupport(routingEdits.current.protocol ?? current.protocol);
+          return {
+            ...DEFAULTS, ...current, router_model_id: draft.router_model_id || null,
+            ...routingEdits.current,
+            summary_enabled: true,
+          };
+        });
+      }
       if (!isCurrent()) return;
       initialRouting.current = routerRequestSettings(savedRouting);
       onSaved();
@@ -347,7 +386,8 @@ export function ModelRouterSettings({ models, onClose, onSaved, onManageModels, 
               disabled={!available || busy || !draft} invalid={Boolean(draft && (!Number.isSafeInteger(draft.timeout_ms) || draft.timeout_ms <= 0))}
               onValueChange={value => {
                 clearChecks(); setTimeoutText(value);
-                const timeout_ms = value.trim() ? Number(value) * 1000 : Number.NaN;
+                const parsed = Number(value.trim());
+                const timeout_ms = value.trim() && Number.isFinite(parsed) ? Math.round(parsed * 1000) : Number.NaN;
                 routingEdits.current.timeout_ms = timeout_ms;
                 setDraft(current => current && { ...current, timeout_ms });
               }} />

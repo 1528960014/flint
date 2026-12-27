@@ -48,6 +48,9 @@ vi.mock('@/infrastructure/config/components/VisualSkinConfigSection', () => ({
     <div data-testid="visual-skins">{createAction}</div>
   ),
 }));
+vi.mock('@/infrastructure/config/components/FlintSkinEditor', () => ({
+  FlintSkinEditor: () => <div data-testid="flint-skin-editor" />,
+}));
 vi.mock('../../pages/application/CharacterPacksSettingsSection', () => ({
   default: () => <div data-testid="characters" />,
 }));

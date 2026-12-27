@@ -25,7 +25,10 @@ export async function patchConfigWithFallback(
   if (!ops.length) return null;
   try {
     const response = await patchConfigV2({ expected_revision: expectedRevision, ops });
-    configManager.clearCache?.();
+    configManager.notifyExternalPathsChanged(
+      ops.map(op => op.path),
+      response.effective_values,
+    );
     return response;
   } catch (error) {
     if (!isUnsupportedRpcError(error)) throw error;

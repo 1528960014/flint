@@ -273,7 +273,7 @@ pub fn canonical_descriptors() -> &'static [ConfigDescriptorTemplate] {
                 group: "models",
                 value_type: ConfigValueType::Integer,
                 nullable: true,
-                default_value: json!(90),
+                default_value: json!(600),
                 min: Some(5.0),
                 max: Some(1800.0),
                 allowed_values: &[],
@@ -289,7 +289,7 @@ pub fn canonical_descriptors() -> &'static [ConfigDescriptorTemplate] {
                 group: "models",
                 value_type: ConfigValueType::Integer,
                 nullable: true,
-                default_value: json!(120),
+                default_value: json!(600),
                 min: Some(10.0),
                 max: Some(3600.0),
                 allowed_values: &[],
@@ -321,7 +321,7 @@ pub fn canonical_descriptors() -> &'static [ConfigDescriptorTemplate] {
                 group: "orchestration",
                 value_type: ConfigValueType::Integer,
                 nullable: false,
-                default_value: json!(4),
+                default_value: json!(5),
                 min: Some(1.0),
                 max: Some(16.0),
                 allowed_values: &[],
@@ -401,10 +401,10 @@ pub fn canonical_descriptors() -> &'static [ConfigDescriptorTemplate] {
                 group: "permissions",
                 value_type: ConfigValueType::String,
                 nullable: false,
-                default_value: json!("ask"),
+                default_value: json!("full_access"),
                 min: None,
                 max: None,
-                allowed_values: &["ask", "auto", "auto_approve", "full_access"],
+                allowed_values: &["ask", "full_access"],
                 apply_policy: ApplyPolicy::Immediate,
                 ai_permission: AiPermission::Confirm,
                 secret_key: None,
@@ -497,10 +497,10 @@ pub fn canonical_descriptors() -> &'static [ConfigDescriptorTemplate] {
                 group: "diagnostics",
                 value_type: ConfigValueType::String,
                 nullable: false,
-                default_value: json!("info"),
+                default_value: json!("debug"),
                 min: None,
                 max: None,
-                allowed_values: &["error", "warn", "info", "debug", "trace"],
+                allowed_values: &["error", "warn", "info", "debug", "trace", "off"],
                 apply_policy: ApplyPolicy::Immediate,
                 ai_permission: AiPermission::Change,
                 secret_key: None,
@@ -710,6 +710,45 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(enum_err.code, "invalid_enum");
+
+        // `off` is a valid logging level, while `auto` / `auto_approve` are not valid policy presets.
+        assert!(validate_patch_op(&ConfigPatchOp {
+            path: "app.logging.level".into(),
+            op: ConfigPatchKind::Set,
+            value: Some(json!("off")),
+        })
+        .is_ok());
+        for invalid in ["auto", "auto_approve"] {
+            let preset_err = validate_patch_op(&ConfigPatchOp {
+                path: "tool_permissions.policy.preset".into(),
+                op: ConfigPatchKind::Set,
+                value: Some(json!(invalid)),
+            })
+            .unwrap_err();
+            assert_eq!(preset_err.code, "invalid_enum");
+        }
+
+        // Canonical defaults must match GlobalConfig / PermissionPolicyPreset defaults.
+        assert_eq!(
+            find_descriptor_by_path("ai.stream_ttft_timeout_secs").unwrap().default_value,
+            json!(600)
+        );
+        assert_eq!(
+            find_descriptor_by_path("ai.stream_idle_timeout_secs").unwrap().default_value,
+            json!(600)
+        );
+        assert_eq!(
+            find_descriptor_by_path("ai.subagent_max_concurrency").unwrap().default_value,
+            json!(5)
+        );
+        assert_eq!(
+            find_descriptor_by_path("tool_permissions.policy.preset").unwrap().default_value,
+            json!("full_access")
+        );
+        assert_eq!(
+            find_descriptor_by_path("app.logging.level").unwrap().default_value,
+            json!("debug")
+        );
     }
 
     #[test]

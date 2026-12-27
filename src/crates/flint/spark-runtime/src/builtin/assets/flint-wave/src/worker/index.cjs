@@ -57,5 +57,6 @@ module.exports = {
     return { ...res, ...(await getSnapshot()) };
   },
   'wave.getLyrics': async (params = {}) => library.getLyrics(params.trackId),
+  'wave.updateDuration': async (params = {}) => library.updateTrackDuration(params.trackId, params.duration),
   'wave.savePrefs': async (params = {}) => library.savePrefs(params.prefs || params),
 };

@@ -10,6 +10,8 @@ import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurfac
 import { getInteractionMotion } from '@/shared/utils/motionPreference';
 import { labels } from '../../catalog/labels';
 import SubagentModelOverrideSection from '../../pages/ai/SubagentModelOverrideSection';
+import ReviewCapacitySection from '../../pages/ai/ReviewCapacitySection';
+import ToolJsonRepairSection from '../../pages/ai/ToolJsonRepairSection';
 import { useSettingsStore } from '../../settingsStore';
 import type { SettingsPageProps } from '../../settingsTypes';
 import { parseStrictInteger, useBlurCommitDraft } from '../../hooks/useBlurCommitDraft';
@@ -189,6 +191,10 @@ export default function OrchestrationPage(_props: SettingsPageProps) {
       <SettingsPageHeader title={navLabels.orchestration} description={copy.pageHint} />
       <ChiefGroup />
       <BudgetAndSubagents onOpenModels={openModels} />
+      <div className="sv-embedded">
+        <ReviewCapacitySection />
+        <ToolJsonRepairSection />
+      </div>
     </div>
   );
 }

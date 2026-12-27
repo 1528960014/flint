@@ -1,21 +1,108 @@
+// Settings v2 primitives — sheet rhythm, card material, row geometry and
+// compositor-only micro-motion. Colors derive from --openbitfun-* / --flint-*
+// semantic tokens via color-mix() so Light, Dark and Prism skins flow through.
+
 @mixin sv-tokens {
-  --flint-sv-line: var(--flint-hairline, var(--openbitfun-color-border-subtle));
+  --settings-hairline: 1px;
+  --flint-sv-line: var(--flint-hairline);
   --flint-sv-muted: var(--openbitfun-color-content-secondary);
-  --flint-sv-accent: var(--flint-accent, var(--openbitfun-color-accent-default));
-  --flint-sv-warm: var(--flint-status-warning, var(--openbitfun-color-status-warning-content, var(--flint-sv-accent)));
-  --flint-sv-ease: var(--flint-ease-out);
+  --flint-sv-accent: var(--openbitfun-color-accent-default);
+  --flint-sv-warm: var(--openbitfun-color-status-warning-content);
+  --flint-sv-danger: var(--openbitfun-color-content-danger);
+  --flint-sv-surface: var(--openbitfun-color-surface-raised);
+  --flint-sv-radius: 12px;
+  --flint-sv-row-radius: 10px;
+  // web-ui never defined --flint-ease-out, which silently voided every v2
+  // transition and keyframe; resolve to the shared spring curve instead.
+  --flint-sv-ease: var(--flint-ease-spring);
+  --flint-sv-ease-press: var(--flint-ease-arc);
+  --flint-sv-hover-tint: color-mix(in srgb, var(--openbitfun-color-content-primary) 3.5%, transparent);
+  --flint-sv-press-tint: color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent);
+  --flint-sv-specular: var(--flint-specular-subtle);
+  --flint-sv-fade-surface: var(--openbitfun-color-surface-scene);
 }
+
 .openbitfun-settings-scene, .openbitfun-settings-nav, .sv-token-scope {
   @include sv-tokens;
 }
+
+:root[data-openbitfun-appearance-mode='dark'],
+[data-color-scheme='dark'] {
+  .openbitfun-settings-scene, .openbitfun-settings-nav, .sv-token-scope {
+    --flint-sv-hover-tint: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+    --flint-sv-press-tint: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+    --flint-sv-specular: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 6%, transparent);
+  }
+}
+
+@media (min-resolution: 2dppx) {
+  .openbitfun-settings-scene, .openbitfun-settings-nav, .sv-token-scope {
+    --settings-hairline: 0.5px;
+  }
+}
+
+// ── Sheet: centered reading measure on wide screens, quiet scrollbar ──
+
 .sv-sheet {
+  // Inline gutter grows past a 920px reading measure so wide windows center
+  // the content while the scrollbar stays pinned to the true edge.
+  --sv-sheet-pad-block: 24px;
+  --sv-sheet-pad-inline: max(clamp(16px, 4%, 40px), calc((100% - 920px) / 2));
+
+  position: relative;
   box-sizing: border-box;
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 24px clamp(16px, 4%, 40px) 42px;
+  overscroll-behavior: contain;
+  padding: var(--sv-sheet-pad-block) var(--sv-sheet-pad-inline) 48px;
   container-type: inline-size;
   color: var(--openbitfun-color-content-primary);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent) transparent;
+
+  &:hover {
+    scrollbar-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 26%, transparent) transparent;
+  }
 }
+
+// Sticky edge fades driven by the sheet's own scroll timeline: compositor-only
+// opacity, no mask repaint, invisible whenever the sheet cannot scroll.
+@supports (animation-timeline: scroll()) {
+  .sv-sheet::before,
+  .sv-sheet::after {
+    content: '';
+    position: sticky;
+    z-index: 3;
+    display: block;
+    height: 20px;
+    // The inline gutters are empty scene; bleed slightly to cover card shadows.
+    margin-inline: -8px;
+    pointer-events: none;
+    opacity: 0;
+    animation-duration: 1ms;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(nearest block);
+  }
+
+  .sv-sheet::before {
+    inset-block-start: 0;
+    margin-block: calc(-1 * var(--sv-sheet-pad-block)) calc(var(--sv-sheet-pad-block) - 20px);
+    background: linear-gradient(to bottom, var(--flint-sv-fade-surface), transparent);
+    animation-name: sv-edge-in;
+    animation-range: 0 32px;
+  }
+
+  .sv-sheet::after {
+    inset-block-end: 0;
+    margin-block-start: -20px;
+    background: linear-gradient(to top, var(--flint-sv-fade-surface), transparent);
+    animation-name: sv-edge-out;
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
 .sv-head, .sv-caption, .sv-row, .sv-back {
   display: flex;
   align-items: center;
@@ -23,202 +110,532 @@
   justify-content: space-between;
   font-size: var(--openbitfun-type-body-sm-font-size);
 }
+
 .sv-head {
   flex-wrap: wrap;
-  margin-bottom: 22px;
+  margin-bottom: 24px;
+
   h1 {
+    margin: 0;
     font-size: var(--openbitfun-type-flow-page-title-font-size);
     font-weight: var(--openbitfun-type-flow-page-title-font-weight);
-    margin: 0;
+    line-height: var(--openbitfun-type-flow-page-title-line-height);
+    letter-spacing: var(--openbitfun-type-body-md-letter-spacing);
   }
-  p { margin: 4px 0 0; color: var(--flint-sv-muted); }
+
+  p {
+    margin: 4px 0 0;
+    max-width: 62ch;
+    color: var(--flint-sv-muted);
+    line-height: var(--openbitfun-type-body-sm-line-height);
+  }
 }
+
 @media (min-width: 761px) {
   .openbitfun-settings-modal__body .openbitfun-settings-scene [data-settings-v2-page] > .sv-head,
   .openbitfun-settings-modal__body .openbitfun-settings-scene [data-settings-v2-hub] > .sv-head {
     padding-inline-end: 66px;
   }
 }
-.sv-group { margin-bottom: 22px; }
+
+// ── Groups & cards ──
+
+.sv-group { margin-bottom: 24px; }
+
 .sv-caption {
+  min-height: 24px;
   margin: 0 4px 8px;
+
   h2 {
     margin: 0;
     font-size: var(--openbitfun-type-heading-card-font-size);
     font-weight: var(--openbitfun-type-heading-card-font-weight);
+    line-height: var(--openbitfun-type-heading-card-line-height);
   }
-  span { color: var(--flint-sv-muted); font-variant-numeric: tabular-nums; }
+
+  span {
+    color: var(--flint-sv-muted);
+    font-weight: var(--openbitfun-type-body-sm-font-weight);
+    font-variant-numeric: tabular-nums;
+  }
 }
+
 .sv-card {
   position: relative;
   isolation: isolate;
-  border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
-  border-radius: 12px;
-  background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
-  box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+  border: var(--settings-hairline) solid var(--flint-sv-line);
+  border-radius: var(--flint-sv-radius);
+  background: var(--flint-sv-surface);
+  box-shadow:
+    0 1px 2px -1px color-mix(in srgb, var(--openbitfun-color-content-on-light) 8%, transparent),
+    0 2px 8px -4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 5%, transparent),
+    var(--flint-sv-specular);
+  transition: border-color var(--flint-dur-mid) var(--flint-ease-snappy);
+
+  &:focus-within { border-color: var(--flint-hairline-elevated); }
 }
+
+:root[data-openbitfun-appearance-mode='dark'] .sv-card,
+[data-color-scheme='dark'] .sv-card {
+  border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, var(--flint-sv-line));
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 28%, transparent),
+    0 6px 16px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+    var(--flint-sv-specular);
+}
+
+// Pointer-follow light band: a 1px layer scaled to the hovered row height by
+// SettingsRowGroup, so only transform/opacity animate. The horizontal gradient
+// survives the Y-scale and keeps a faint accent bias at the leading edge.
 .sv-glide {
   position: absolute;
-  pointer-events: none;
   inset: 0 3px auto;
+  z-index: -1;
   height: 1px;
+  pointer-events: none;
   opacity: 0;
   transform-origin: top;
-  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
-  transition: transform 180ms var(--flint-sv-ease), opacity 120ms var(--flint-sv-ease);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--flint-sv-accent) 5%, var(--flint-sv-hover-tint)),
+    var(--flint-sv-hover-tint) 38%,
+    var(--flint-sv-hover-tint)
+  );
+  will-change: transform, opacity;
+  transition:
+    transform var(--flint-dur-mid) var(--flint-sv-ease),
+    opacity var(--flint-dur-fast) var(--flint-sv-ease);
 }
+
+// ── Rows ──
+
 .sv-row {
   box-sizing: border-box;
-  width: 100%;
-  min-height: 54px;
-  padding: 12px 16px;
-  text-align: start;
   position: relative;
-  &[data-width='choice'] .sv-control { width: clamp(140px, 30%, 180px); }
-  &[data-width='input'] .sv-control { width: clamp(200px, 38%, 240px); }
-  &[data-width='block'] { flex-direction: column; align-items: stretch; }
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 16px;
+  gap: 16px;
+  text-align: start;
+
+  // Wide-screen proportions: choice and input controls breathe instead of
+  // truncating; the percentage keeps them honest on mid-width modals.
+  &[data-width='choice'] .sv-control { width: clamp(180px, 34%, 280px); }
+  &[data-width='input'] .sv-control { width: clamp(240px, 44%, 400px); }
+  &[data-width='block'] { flex-direction: column; align-items: stretch; gap: 10px; }
 }
+
 .sv-row + .sv-row::before {
   content: '';
   position: absolute;
   inset: 0 16px auto;
-  border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  border-top: var(--settings-hairline) solid var(--flint-sv-line);
+  pointer-events: none;
 }
-.sv-info { min-width: 0; flex: 1; font-weight: var(--openbitfun-type-label-sm-font-weight); }
+
+.sv-info {
+  min-width: 0;
+  flex: 1;
+  font-weight: var(--openbitfun-type-label-sm-font-weight);
+  line-height: var(--openbitfun-type-body-sm-line-height);
+}
+
 .sv-desc, .sv-note {
   display: block;
   margin-top: 3px;
   font-size: var(--openbitfun-type-body-xs-font-size);
   font-weight: var(--openbitfun-type-body-xs-font-weight);
+  line-height: var(--openbitfun-type-body-xs-line-height);
   color: var(--flint-sv-muted);
   overflow-wrap: anywhere;
 }
-.sv-note { margin: 6px 4px 0; }
-.sv-control { min-width: 0; max-width: 100%; text-align: end; }
+
+.sv-note { margin: 8px 4px 0; }
+
+.sv-control {
+  min-width: 0;
+  max-width: 100%;
+  text-align: end;
+}
+
+// ── Inline save / error feedback ──
+
 .sv-saved, .sv-error {
   display: block;
-  font-size: var(--openbitfun-type-body-xs-font-size);
   margin-top: 4px;
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
   overflow-wrap: anywhere;
 }
-.sv-saved { color: var(--flint-sv-muted); animation: sv-confirm 2s var(--flint-sv-ease) both; }
-.sv-error { color: var(--flint-status-danger, var(--openbitfun-color-content-danger)); }
+
+.sv-saved {
+  color: var(--flint-sv-muted);
+  animation: sv-confirm 2s var(--flint-sv-ease) both;
+
+  &::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-inline-end: 6px;
+    vertical-align: 0.15em;
+    border-radius: 50%;
+    background: var(--openbitfun-color-status-success-emphasis);
+  }
+}
+
+.sv-error {
+  color: var(--flint-sv-danger);
+  animation: sv-rise var(--flint-dur-mid) var(--flint-sv-ease) backwards;
+}
+
 .sv-drill, .sv-back, .sv-help, .sv-error button {
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
   font-family: inherit;
-  &:focus-visible { outline: 2px solid var(--flint-sv-accent); outline-offset: -2px; }
+
+  &:focus-visible {
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+    outline-offset: calc(-1 * var(--openbitfun-focus-width));
+  }
 }
-.sv-help { vertical-align: middle; padding: 0 4px; color: var(--flint-sv-muted); }
-.sv-error button { text-decoration: underline; }
+
+.sv-help {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-inline-start: 2px;
+  padding: 2px;
+  border-radius: var(--openbitfun-radius-xs);
+  color: var(--flint-sv-muted);
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover { color: var(--openbitfun-color-content-primary); }
+}
+
+.sv-error button {
+  padding: 0;
+  margin-inline-start: 4px;
+  color: var(--flint-sv-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--flint-sv-accent) 40%, transparent);
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover { text-decoration-color: currentColor; }
+}
+
+// ── Drill rows: icon tile, status capsule, trailing chevron ──
+
 .sv-drill {
-  border-radius: 10px;
+  border-radius: var(--flint-sv-row-radius);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
+
   .sv-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  mark { color: inherit; background: color-mix(in srgb, var(--flint-sv-warm) 28%, transparent); }
+
+  mark {
+    color: inherit;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--flint-sv-warm) 28%, transparent);
+  }
+
+  > svg:last-child {
+    flex: none;
+    color: var(--openbitfun-color-content-muted);
+    transition:
+      transform var(--flint-dur-mid) var(--flint-sv-ease-press),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
+  }
+
+  // Bare count badge rendered next to the chevron.
+  > span:not([class]) {
+    flex: none;
+    color: var(--flint-sv-muted);
+    font-size: var(--openbitfun-type-meta-font-size);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &:hover > svg:last-child {
+    color: var(--openbitfun-color-content-primary);
+    transform: translate3d(2px, 0, 0);
+  }
+
+  &:hover .sv-icon {
+    background: color-mix(in srgb, var(--flint-sv-accent) 13%, transparent);
+  }
+
+  &:active {
+    background: var(--flint-sv-press-tint);
+    transition-duration: 60ms;
+
+    .sv-icon { transform: scale(var(--flint-press-scale-icon)); }
+    > svg:last-child { transform: translate3d(4px, 0, 0); }
+  }
 }
+
 .sv-icon, .sv-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
 }
-.sv-icon { flex: none; width: 32px; height: 32px; border-radius: 9px; }
-.sv-pill { border-radius: 999px; padding: 3px 8px; font-size: var(--openbitfun-type-meta-font-size); }
+
+.sv-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--flint-sv-accent);
+  background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
+  box-shadow: inset 0 0 0 var(--settings-hairline) color-mix(in srgb, var(--flint-sv-accent) 14%, transparent);
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-mid) var(--flint-sv-ease-press);
+}
+
+.sv-pill {
+  flex: none;
+  gap: 4px;
+  max-width: 14em;
+  padding: 2px 8px;
+  border-radius: var(--openbitfun-radius-pill);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--openbitfun-type-meta-font-size);
+  line-height: var(--openbitfun-type-meta-line-height);
+  font-weight: var(--openbitfun-type-label-sm-font-weight);
+  color: color-mix(in srgb, var(--flint-sv-accent) 72%, var(--openbitfun-color-content-primary));
+  background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
+  box-shadow: inset 0 0 0 var(--settings-hairline) color-mix(in srgb, var(--flint-sv-accent) 16%, transparent);
+}
+
+// ── Sub-page drill-in & back affordance ──
+
 .sv-sub {
   min-height: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
-  animation: sv-push 180ms var(--flint-sv-ease) backwards;
+  animation: sv-push 240ms var(--flint-sv-ease) backwards;
+
   > .openbitfun-config-page-layout { flex: 1; min-height: 0; }
 }
-.sv-back { align-self: flex-start; gap: 3px; margin: 16px 24px 0; padding: 4px; color: var(--flint-sv-muted); }
-.sv-back:hover { color: var(--flint-sv-accent); }
+
+.sv-back {
+  align-self: flex-start;
+  gap: 2px;
+  margin: 16px 24px 0;
+  padding: 4px 10px 4px 4px;
+  border-radius: var(--openbitfun-radius-sm);
+  color: var(--flint-sv-muted);
+  transform-origin: left center;
+  transition:
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-sv-ease-press);
+
+  > svg {
+    flex: none;
+    transition: transform var(--flint-dur-mid) var(--flint-sv-ease-press);
+  }
+
+  &:hover {
+    color: var(--openbitfun-color-content-primary);
+    background: var(--flint-sv-hover-tint);
+
+    > svg { transform: translate3d(-2px, 0, 0); }
+  }
+
+  &:active {
+    background: var(--flint-sv-press-tint);
+    transform: scale(var(--flint-press-scale));
+  }
+}
+
 /* Flat host for legacy ConfigPageSection / SettingsPage blocks inside .sv-sheet without card-in-card nesting. */
 .sv-embedded {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 24px;
   min-width: 0;
-  margin-bottom: 22px;
+  margin-bottom: 24px;
   container: config-panel / inline-size;
-  --config-page-section-gap: 22px;
+  --config-page-section-gap: 24px;
+
   .openbitfun-config-page-layout {
     height: auto;
     overflow: visible;
     background: transparent;
     scrollbar-gutter: auto;
     --config-page-content-bottom-padding: 0;
-    --config-page-section-gap: 22px;
+    --config-page-section-gap: 24px;
   }
+
   .openbitfun-config-page-layout__scroll-end-spacer { display: none; }
   .openbitfun-config-page-header { display: none; }
+
   .openbitfun-config-page-content__inner {
     padding: 0;
     max-width: none;
     margin: 0;
   }
+
   .openbitfun-config-page-section { gap: 8px; }
+
   .openbitfun-config-page-section__title {
     font-size: var(--openbitfun-type-heading-card-font-size);
     font-weight: var(--openbitfun-type-heading-card-font-weight);
   }
+
   .openbitfun-config-page-section__header { margin-inline: 4px; }
+
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
-    border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
-    border-radius: 12px;
-    background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
-    box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+    border: var(--settings-hairline) solid var(--flint-sv-line);
+    border-radius: var(--flint-sv-radius);
+    background: var(--flint-sv-surface);
     overflow: hidden;
   }
+
   .openbitfun-config-page-row { padding: 12px 16px; }
+
+  // Reuse the scene-level inset divider (SettingsScene) aligned to the 16px
+  // row padding instead of stacking a full-bleed border under it.
   .openbitfun-config-page-row + .openbitfun-config-page-row {
-    border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    border-top: 0;
+
+    &::before { inset-inline: 16px; }
   }
+
   .openbitfun-terminal-config__content,
   .openbitfun-logging-config__content {
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 24px;
   }
 }
+
 .sv-embedded-page {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 24px;
   min-width: 0;
   container: config-panel / inline-size;
-  --config-page-section-gap: 22px;
+  --config-page-section-gap: 24px;
 }
+
+// ── Search-located row highlight ──
+
 [data-sv-flash] {
   position: relative;
+
   &::after {
     content: '';
-    border-radius: 10px;
     position: absolute;
-    inset: 0;
+    inset: 2px;
+    z-index: 1;
+    border-radius: var(--flint-sv-row-radius);
     pointer-events: none;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flint-sv-accent) 42%, transparent);
-    background: color-mix(in srgb, var(--flint-sv-accent) 9%, transparent);
-    animation: sv-flash 1000ms var(--flint-sv-ease) both;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--flint-sv-accent) 46%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--flint-sv-accent) 12%, transparent);
+    background: color-mix(in srgb, var(--flint-sv-accent) 8%, transparent);
+    animation: sv-flash 1200ms var(--flint-sv-ease) both;
   }
 }
-@keyframes sv-push { from { opacity: 0; transform: translate3d(10px, 0, 0); } }
-@keyframes sv-confirm { 0%, 100% { opacity: 0; } 10%, 86% { opacity: 1; } }
-@keyframes sv-flash { 0%, 100% { opacity: 0; } 15%, 64% { opacity: 1; } }
-@container (max-width: 430px) {
-  .sv-row[data-width='input'], .sv-row[data-width='choice'] {
+
+// ── Keyframes (transform / opacity only) ──
+
+@keyframes sv-push {
+  from { opacity: 0; transform: translate3d(14px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes sv-rise {
+  from { opacity: 0; transform: translate3d(0, -2px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes sv-confirm {
+  0% { opacity: 0; transform: translate3d(0, 2px, 0); }
+  10%, 84% { opacity: 1; transform: translate3d(0, 0, 0); }
+  100% { opacity: 0; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes sv-flash {
+  0% { opacity: 0; transform: scale(0.985); }
+  14% { opacity: 1; transform: scale(1); }
+  62% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes sv-edge-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sv-edge-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+// ── Container breakpoints: wrap controls under labels instead of squeezing ──
+
+@container (max-width: 560px) {
+  .sv-row[data-width='input'] {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
+    gap: 8px;
+
     .sv-control { width: 100%; text-align: start; }
   }
 }
+
+@container (max-width: 440px) {
+  .sv-row[data-width='choice'] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+
+    .sv-control { width: 100%; text-align: start; }
+  }
+
+  .sv-row { padding-inline: 14px; }
+  .sv-row + .sv-row::before { inset-inline: 14px; }
+}
+
 @media (min-width: 761px) {
   .openbitfun-settings-modal__surface .openbitfun-settings-modal__sidebar { flex-basis: 228px; min-width: 228px; }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .sv-glide { transition: none; }
-  .sv-sub, .sv-saved, [data-sv-flash]::after { animation: none; }
+  .sv-glide,
+  .sv-card,
+  .sv-drill,
+  .sv-drill > svg:last-child,
+  .sv-icon,
+  .sv-back,
+  .sv-back > svg,
+  .sv-help,
+  .sv-error button { transition: none; }
+
+  .sv-sub,
+  .sv-saved,
+  .sv-error,
+  [data-sv-flash]::after { animation: none; }
+
+  .sv-drill:hover > svg:last-child,
+  .sv-drill:active > svg:last-child,
+  .sv-drill:active .sv-icon,
+  .sv-back:hover > svg,
+  .sv-back:active { transform: none; }
+}
+
+@media (forced-colors: active) {
+  .sv-card { border-color: CanvasText; box-shadow: none; }
+  .sv-row + .sv-row::before { border-top-color: CanvasText; }
+  .sv-glide { display: none; }
+  .sv-icon, .sv-pill { box-shadow: none; border: 1px solid CanvasText; }
+  [data-sv-flash]::after { box-shadow: inset 0 0 0 2px Highlight; background: transparent; }
 }

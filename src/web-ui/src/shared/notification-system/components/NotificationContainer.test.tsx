@@ -129,45 +129,51 @@ describe('NotificationContainer', () => {
     expect(presence?.querySelector('.notification-item')).not.toBeNull();
   });
 
-  it('starts toast expiry only when a queued notification is actually presented', () => {
+  it('presents new toasts above an open modal without inerting them and expires them normally', () => {
     vi.useFakeTimers();
     const toast = { ...notification('toast', 'Saved'), duration: 1000 };
     vi.mocked(useActiveNotifications).mockReturnValue([toast]);
-    const render = (modal: boolean) => act(() => root.render(<>
+    act(() => root.render(<>
       <NotificationContainer />
-      <Dialog open={modal} onOpenChange={() => undefined}><button>Confirm</button></Dialog>
+      <Dialog open onOpenChange={() => undefined}><button>Confirm</button></Dialog>
     </>));
-    render(true);
-    act(() => vi.advanceTimersByTime(5000));
-    expect(document.querySelector('.notification-item')).toBeNull();
-    expect(notificationService.dismiss).not.toHaveBeenCalled();
-    render(false);
-    act(() => vi.advanceTimersByTime(180));
-    expect(document.querySelector('.notification-item')).not.toBeNull();
-    act(() => vi.advanceTimersByTime(999));
+    act(() => vi.advanceTimersByTime(1));
+    const layer = document.querySelector<HTMLElement>('[data-openbitfun-inert-exempt="true"]');
+    expect(layer).not.toBeNull();
+    expect(document.querySelector('.notification-item')?.textContent).toContain('Saved');
+    expect(layer?.closest('[inert], [aria-hidden="true"]')).toBeNull();
+    act(() => vi.advanceTimersByTime(998));
     expect(notificationService.dismiss).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1));
     expect(notificationService.dismiss).toHaveBeenCalledWith(toast.id);
   });
 
-  it('preserves remaining display time while a later modal covers the toast', () => {
-    vi.useFakeTimers();
-    const toast = { ...notification('toast', 'Saved'), duration: 1000 };
+  it('keeps an existing toast interactive and dismissible without closing the underlying modal', () => {
+    const onModalChange = vi.fn();
+    const toast = { ...notification('toast', 'Saved'), closable: true, duration: 5000 };
     vi.mocked(useActiveNotifications).mockReturnValue([toast]);
+    const announcer = document.createElement('span');
+    announcer.setAttribute('data-openbitfun-inert-exempt', 'true');
+    announcer.setAttribute('aria-live', 'polite');
+    container.appendChild(announcer);
+
     const render = (modal: boolean) => act(() => root.render(<>
       <NotificationContainer />
-      <Dialog open={modal} onOpenChange={() => undefined}><button>Confirm</button></Dialog>
+      <Dialog open={modal} onOpenChange={onModalChange}><button>Confirm</button></Dialog>
     </>));
     render(false);
-    act(() => vi.advanceTimersByTime(350));
     render(true);
-    act(() => vi.advanceTimersByTime(5000));
-    expect(notificationService.dismiss).not.toHaveBeenCalled();
-    render(false);
-    act(() => vi.advanceTimersByTime(180));
-    act(() => vi.advanceTimersByTime(649));
-    expect(notificationService.dismiss).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(1));
+
+    const item = document.querySelector<HTMLElement>('.notification-item')!;
+    expect(item.closest('[inert], [aria-hidden="true"]')).toBeNull();
+    expect(announcer.closest('[inert], [aria-hidden="true"]')).toBeNull();
+    act(() => {
+      item.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    });
+    expect(onModalChange).not.toHaveBeenCalled();
+    const closeBtn = item.querySelector<HTMLButtonElement>('[data-openbitfun-part="itemClose"] button')!;
+    expect(closeBtn).not.toBeNull();
+    act(() => { closeBtn.click(); });
     expect(notificationService.dismiss).toHaveBeenCalledWith(toast.id);
   });
 

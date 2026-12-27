@@ -18,10 +18,16 @@ type AutomationTab = 'jobs' | 'quick-actions' | 'hooks';
 export default function AutomationPage({ sectionId }: SettingsPageProps) {
   const { t, i18n } = useTranslation('settings');
   const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
-  const [tab, setTab] = useState<AutomationTab>(sectionId === 'hooks' ? 'hooks' : 'jobs');
+  const initialTab: AutomationTab = sectionId === 'hooks'
+    ? 'hooks'
+    : sectionId === 'quick-actions'
+      ? 'quick-actions'
+      : 'jobs';
+  const [tab, setTab] = useState<AutomationTab>(initialTab);
 
   useEffect(() => {
     if (sectionId === 'hooks') setTab('hooks');
+    else if (sectionId === 'quick-actions') setTab('quick-actions');
   }, [sectionId]);
 
   const tabs: readonly { id: AutomationTab; label: string; icon: React.ReactNode }[] = [

@@ -3,6 +3,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 interface SettingsApplyOptions<T> {
   value: T;
   onCommit: (next: T) => Promise<unknown> | void;
+  /** Optional canonicalizer when the host clamps or normalizes a committed value. */
+  normalize?: (next: T) => T;
+}
+
+function formatApplyError(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  return typeof reason === 'string' ? reason : '';
 }
 
 interface ApplyState<T> {
@@ -13,18 +20,22 @@ interface ApplyState<T> {
 }
 
 /** One instance per setting and device activation. Only the latest request owns feedback. */
-export function useSettingsApply<T>({ value, onCommit }: SettingsApplyOptions<T>) {
+export function useSettingsApply<T>({ value, onCommit, normalize }: SettingsApplyOptions<T>) {
   const [state, setState] = useState<ApplyState<T>>({
     local: null, pending: false, saved: false, error: null,
   });
   const writer = useRef(onCommit);
+  const normalizer = useRef(normalize);
   const baseline = useRef(value);
   const sequence = useRef(0);
   const confirmed = useRef(0);
   const pending = useRef<{ next: T; result: Promise<boolean> } | null>(null);
   const failed = useRef<{ next: T } | null>(null);
 
-  useLayoutEffect(() => { writer.current = onCommit; }, [onCommit]);
+  useLayoutEffect(() => {
+    writer.current = onCommit;
+    normalizer.current = normalize;
+  }, [normalize, onCommit]);
   useLayoutEffect(() => () => {
     sequence.current++;
     pending.current = null;
@@ -57,16 +68,17 @@ export function useSettingsApply<T>({ value, onCommit }: SettingsApplyOptions<T>
     // Await even synchronous exceptions so the in-flight entry is installed first.
     const write = async () => { await writer.current(next); };
     const result = write().then(() => {
+      const committed = normalizer.current ? normalizer.current(next) : next;
       // An earlier success can still supply the rollback target for a newer
       // in-flight edit, but never replace a refresh or a settled newer result.
       if (pending.current && id > confirmed.current) {
         confirmed.current = id;
-        baseline.current = next;
+        baseline.current = committed;
       }
       if (id !== sequence.current) return false;
       pending.current = null;
-      baseline.current = next;
-      setState({ local: { value: next }, pending: false, saved: true, error: null });
+      baseline.current = committed;
+      setState({ local: { value: committed }, pending: false, saved: true, error: null });
       return true;
     }, reason => {
       if (id !== sequence.current) return false;
@@ -75,7 +87,7 @@ export function useSettingsApply<T>({ value, onCommit }: SettingsApplyOptions<T>
       failed.current = { next };
       setState({
         local: { value: baseline.current }, pending: false, saved: false,
-        error: reason instanceof Error ? reason.message : '',
+        error: formatApplyError(reason),
       });
       return false;
     });

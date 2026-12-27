@@ -154,6 +154,7 @@ describe('PermissionsPage v2', () => {
     await flush();
     expect(mocks.confirmDanger).toHaveBeenCalledTimes(1);
     expect(mocks.saveConfig).not.toHaveBeenCalled();
+    expect(mocks.notify.error).not.toHaveBeenCalled();
 
     const hooksToggle = host.querySelector<HTMLInputElement>('input[aria-label="Allow project-level hooks (global)"]')!;
     await act(async () => { hooksToggle.click(); });
@@ -188,10 +189,11 @@ describe('PermissionsPage v2', () => {
       kindSelect.querySelector<HTMLButtonElement>('[data-option="decision"]')!.click();
     });
     await flush();
-    expect(mocks.saveConfig).toHaveBeenCalled();
-    const saved = mocks.saveConfig.mock.calls[0][0] as { approval?: { strategy?: string; model_kind?: string } };
-    expect(saved.approval?.model_kind).toBe('decision');
-    expect(saved.approval?.strategy).toBe('interactive');
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
+    expect(mocks.setConfig).toHaveBeenCalledWith(
+      'tool_permissions.approval',
+      expect.objectContaining({ model_kind: 'decision', strategy: 'interactive' }),
+    );
   });
 
   it('saves global rules via rules-only path and opens decision model subpage with independent credential check', async () => {

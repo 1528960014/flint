@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Button, Input, Select, Switch } from '@openbitfun/ui';
+import { useRef, useState } from 'react';
+import { Button, Input, Select, StatusPill, Switch } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
 import { useSuperAgentStore } from '@/core/super-agent';
+import { ConfigLoadingState, ConfigRetryState } from '@/infrastructure/config/components/common';
 import { parseStrictInteger, useBlurCommitDraft } from '../../hooks/useBlurCommitDraft';
 import { useSettingsApply } from '../../hooks/useSettingsApply';
 import { settingsCopy } from '../../pages/shared/settingsCopy';
@@ -15,16 +16,27 @@ function defaultEndpoint(kind: VectorProviderKind): string {
   return 'https://api.openai.com/v1';
 }
 
+function isValidHttpUrl(value: string): boolean {
+  try { return ['http:', 'https:'].includes(new URL(value.trim()).protocol); }
+  catch { return false; }
+}
+
 /** Complete 6-field Chief vector search configuration sub-page (separate from cloud Memory embedding). */
 export function ChiefVectorSubPage() {
   const { i18n } = useTranslation('settings');
   const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
+  const overviewLoading = useSuperAgentStore(state => state.loading);
+  const overviewError = useSuperAgentStore(state => state.error);
+  const refreshOverview = useSuperAgentStore(state => state.refresh);
   const vector = useSuperAgentStore(state => state.overview?.vectorConfig);
   const updateVectorConfig = useSuperAgentStore(state => state.updateVectorConfig);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [keyState, setKeyState] = useState<{ saving: boolean; saved: boolean; error: string | null }>({
     saving: false, saved: false, error: null,
   });
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const latestVectorRef = useRef(vector);
+  latestVectorRef.current = vector;
 
   const commit = async (patch: Partial<{
     enabled: boolean;
@@ -34,15 +46,20 @@ export function ChiefVectorSubPage() {
     dimensions: number | null;
     apiKey: string | null;
   }>) => {
-    if (!vector) throw new Error(s('Vector config unavailable', '向量配置暂不可用', '向量設定暫不可用'));
-    await updateVectorConfig({
-      enabled: patch.enabled ?? vector.enabled,
-      providerKind: patch.providerKind ?? vector.providerKind,
-      endpoint: patch.endpoint ?? vector.endpoint,
-      model: patch.model ?? vector.model,
-      dimensions: patch.dimensions !== undefined ? patch.dimensions : vector.dimensions,
-      apiKey: patch.apiKey !== undefined ? patch.apiKey : null,
+    const task = saveQueueRef.current.then(async () => {
+      const current = latestVectorRef.current;
+      if (!current) throw new Error(s('Vector config unavailable', '向量配置暂不可用', '向量設定暫不可用'));
+      await updateVectorConfig({
+        enabled: patch.enabled ?? current.enabled,
+        providerKind: patch.providerKind ?? current.providerKind,
+        endpoint: patch.endpoint ?? current.endpoint,
+        model: patch.model ?? current.model,
+        dimensions: patch.dimensions !== undefined ? patch.dimensions : current.dimensions,
+        apiKey: patch.apiKey !== undefined ? patch.apiKey : null,
+      });
     });
+    saveQueueRef.current = task.catch(() => undefined);
+    await task;
   };
 
   const enabledApply = useSettingsApply<boolean>({
@@ -61,6 +78,11 @@ export function ChiefVectorSubPage() {
 
   const endpointDraft = useBlurCommitDraft({
     value: vector?.endpoint ?? '',
+    validate: text => {
+      const trimmed = text.trim();
+      if (!trimmed) return null;
+      return isValidHttpUrl(trimmed) ? null : s('URL must start with http:// or https://', '地址需以 http:// 或 https:// 开头', '位址須以 http:// 或 https:// 開頭');
+    },
     onCommit: text => commit({ endpoint: text.trim() || defaultEndpoint(providerKind) }),
   });
 
@@ -103,6 +125,17 @@ export function ChiefVectorSubPage() {
         )}
       />
       <SettingsRowGroup title={s('Retrieval service', '向量检索服务', '向量檢索服務')}>
+        {!vector && overviewLoading ? (
+          <div style={{ padding: '12px 16px' }}><ConfigLoadingState label={s('Loading vector config…', '正在加载向量配置…', '正在載入向量設定…')} rows={3} /></div>
+        ) : !vector ? (
+          <div style={{ padding: '12px 16px' }}>
+            <ConfigRetryState
+              message={overviewError || s('Vector config unavailable', '向量配置暂不可用', '向量設定暫不可用')}
+              retryLabel={s('Retry', '重试', '重試')}
+              onRetry={() => void refreshOverview()}
+            />
+          </div>
+        ) : null}
         <SettingsRow id="memory.vectorEnabled" title={s('Enable Chief vector search', '启用 Chief 向量混合检索', '啟用 Chief 向量混合檢索')}
           width="switch" feedback={enabledApply}>
           <Switch aria-label={s('Enable Chief vector search', '启用 Chief 向量混合检索', '啟用 Chief 向量混合檢索')}
@@ -141,9 +174,12 @@ export function ChiefVectorSubPage() {
         </SettingsRow>
         {providerKind === 'cloud_open_ai' && (
           <SettingsRow id="memory.vectorApiKey" title="API Key"
-            description={keyState.error ?? s('Leave blank to keep existing key.', '留空保持现有密钥不变。', '留空保留既有金鑰不變。')}
+            description={keyState.error ?? (keyState.saved ? s('Saved', '已保存', '已儲存') : s('Leave blank to keep existing key.', '留空保持现有密钥不变。', '留空保留既有金鑰不變。'))}
             width="input">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, width: '100%' }}>
+              {vector?.hasApiKey && (
+                <StatusPill tone="success">{s('Configured', '已配置', '已設定')}</StatusPill>
+              )}
               <Input size="sm" type="password" autoComplete="new-password" placeholder="sk-..."
                 value={apiKeyDraft} disabled={!vector || keyState.saving}
                 aria-label="Chief vector API Key" onChange={e => setApiKeyDraft(e.target.value)} style={{ flex: 1 }} />

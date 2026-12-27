@@ -152,6 +152,7 @@ export const GlobalPermissionRulesDialog: React.FC<GlobalPermissionRulesDialogPr
     rowAnimationsRef.current.clear();
   }, []);
 
+  const wasOpenRef = useRef(false);
   const invalidatePendingRuleWork = useCallback(() => {
     dialogSessionRef.current += 1;
     removalTimersRef.current.forEach((timer) => window.clearTimeout(timer));
@@ -162,11 +163,15 @@ export const GlobalPermissionRulesDialog: React.FC<GlobalPermissionRulesDialogPr
   }, [cancelRowAnimations]);
 
   useEffect(() => {
-    invalidatePendingRuleWork();
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
     if (!isOpen) {
+      invalidatePendingRuleWork();
       // Keep the last rendered content stable while Modal retains it for exit.
       return;
     }
+    if (!justOpened) return;
+    invalidatePendingRuleWork();
     exitingRuleIdsRef.current = new Set();
     setExitingRuleIds(new Set());
     setSavedRules(rules);
@@ -390,7 +395,7 @@ export const GlobalPermissionRulesDialog: React.FC<GlobalPermissionRulesDialogPr
 
   useSettingsDraft({
     id: 'global-permission-rules',
-    pageId: 'ai.execution',
+    pageId: 'ai.permissions',
     label: t('permissionPolicy.globalRulesDialogTitle'),
     dirty: isOpen && rulesDirty,
     saving: isSaving,

@@ -171,6 +171,14 @@ describe('useBlurCommitDraft', () => {
     expect(writer).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves string rejections from host commands', async () => {
+    const writer = vi.fn().mockRejectedValue('permission denied');
+    render(writer);
+    type('mine');
+    await act(async () => { expect(await draft.commit()).toBe(false); });
+    expect(draft.error).toBe('permission denied');
+  });
+
   it.each(['resolve', 'reject'] as const)('a slow %s cannot consume newer typing or signal safe navigation', async outcome => {
     const write = deferred();
     const writer = vi.fn(() => write.promise);

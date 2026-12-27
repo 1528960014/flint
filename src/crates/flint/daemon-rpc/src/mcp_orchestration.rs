@@ -1332,6 +1332,7 @@ pub struct DaemonMcpRuntimeAdapter {
     events: Arc<StdRwLock<Option<DaemonEventBus>>>,
     router: Arc<StdRwLock<Option<Weak<DaemonRouter>>>>,
     weixin_bridge: Arc<StdRwLock<Option<Arc<crate::weixin_bridge::DaemonWeixinBridge>>>>,
+    settings_secrets: Arc<StdRwLock<Option<Arc<crate::config_v2::SettingsSecretStore>>>>,
     runtime_handle: Arc<StdRwLock<Option<tokio::runtime::Handle>>>,
     live_bg_jobs: Arc<TokioMutex<LiveBackgroundJobs>>,
     fallback_workers: Arc<StdMutex<Vec<LocalWorkerRecord>>>,
@@ -1355,6 +1356,7 @@ impl DaemonMcpRuntimeAdapter {
             events: Arc::new(StdRwLock::new(events)),
             router: Arc::new(StdRwLock::new(None)),
             weixin_bridge: Arc::new(StdRwLock::new(None)),
+            settings_secrets: Arc::new(StdRwLock::new(None)),
             runtime_handle: Arc::new(StdRwLock::new(None)),
             live_bg_jobs: Arc::new(TokioMutex::new(LiveBackgroundJobs::default())),
             fallback_workers: Arc::new(StdMutex::new(Vec::new())),
@@ -1380,6 +1382,19 @@ impl DaemonMcpRuntimeAdapter {
         if let Ok(mut guard) = self.weixin_bridge.write() {
             *guard = Some(bridge);
         }
+    }
+
+    pub fn attach_settings_secrets(&self, secrets: Arc<crate::config_v2::SettingsSecretStore>) {
+        if let Ok(mut guard) = self.settings_secrets.write() {
+            *guard = Some(secrets);
+        }
+    }
+
+    fn settings_secrets(&self) -> Option<Arc<crate::config_v2::SettingsSecretStore>> {
+        self.settings_secrets
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     fn weixin_bridge(&self) -> Option<Arc<crate::weixin_bridge::DaemonWeixinBridge>> {
@@ -4600,6 +4615,10 @@ impl DaemonMcpOrchestrationServer {
         self.adapter.attach_weixin_bridge(bridge);
     }
 
+    pub fn attach_settings_secrets(&self, secrets: Arc<crate::config_v2::SettingsSecretStore>) {
+        self.adapter.attach_settings_secrets(secrets);
+    }
+
     pub fn attach_router(&self, router: &Arc<DaemonRouter>) {
         self.adapter.attach_router(router);
     }
@@ -4899,13 +4918,20 @@ impl DaemonMcpOrchestrationServer {
         ));
         let spark_provider: Arc<dyn ToolProvider> =
             Arc::new(SparkToolsOverlayProvider::new(wave1_provider));
-        let provider: Arc<dyn ToolProvider> = Arc::new(
-            crate::config_v2::SettingsToolsOverlayProvider::new(
+        let settings_secrets = self.adapter.settings_secrets();
+        let provider: Arc<dyn ToolProvider> = Arc::new(match settings_secrets {
+            Some(secrets) => crate::config_v2::SettingsToolsOverlayProvider::with_secrets(
+                spark_provider,
+                Arc::clone(&self.adapter.config),
+                secrets,
+                Arc::clone(&self.adapter.events),
+            ),
+            None => crate::config_v2::SettingsToolsOverlayProvider::new(
                 spark_provider,
                 Arc::clone(&self.adapter.config),
                 Arc::clone(&self.adapter.events),
             ),
-        );
+        });
         let server = Arc::new(
             McpServer::new(Arc::clone(&provider), generate_session_token())
                 .with_workspace_root(workspace_key),

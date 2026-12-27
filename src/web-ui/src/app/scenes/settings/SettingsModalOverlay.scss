@@ -14,6 +14,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
 
 .openbitfun-settings-modal {
   --settings-modal-hairline: 1px;
+  // Top-edge specular line: reads as a lit bevel on dark, a crisp paper edge on light.
+  --settings-modal-specular: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
 
   position: fixed;
   inset: 0;
@@ -22,7 +24,7 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
   align-items: center;
   justify-content: center;
   background: color-mix(in srgb, var(--openbitfun-color-overlay-scrim) 72%, transparent);
-  animation: flint-fade-in 200ms var(--flint-ease-arc) both;
+  animation: flint-fade-in 220ms var(--flint-ease-spring) both;
   // Frameless Electron titlebar drag regions must never bleed into the settings modal.
   -webkit-app-region: no-drag;
 
@@ -44,8 +46,28 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
       inset 0 var(--settings-modal-hairline) 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 88%, transparent);
     contain: layout style;
     isolation: isolate;
+    transform-origin: 50% 42%;
     will-change: opacity, transform;
-    animation: openbitfun-settings-modal-enter 260ms var(--flint-ease-arc) both;
+    animation: openbitfun-settings-modal-enter 300ms var(--flint-ease-spring) both;
+
+    // Gradient hairline that fades out toward the corners, so the top edge
+    // catches light without drawing a hard rule across the radius.
+    &::before {
+      content: '';
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline: 24px;
+      z-index: 5;
+      height: var(--settings-modal-hairline);
+      pointer-events: none;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--settings-modal-specular) 22%,
+        var(--settings-modal-specular) 78%,
+        transparent
+      );
+    }
   }
 
   &__sidebar {
@@ -154,6 +176,8 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
 // Dark theme dual-layer ambient floating shadow & specular hairline calibration
 :root[data-openbitfun-appearance-mode='dark'] .openbitfun-settings-modal,
 [data-color-scheme='dark'] .openbitfun-settings-modal {
+  --settings-modal-specular: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 16%, transparent);
+
   &__surface {
     border-color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, var(--openbitfun-color-border-subtle));
     box-shadow:
@@ -221,7 +245,7 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
 @keyframes openbitfun-settings-modal-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, -6px, 0) scale(0.98);
+    transform: translate3d(0, 10px, 0) scale(0.972);
   }
   to {
     opacity: 1;
@@ -253,6 +277,10 @@ div[data-openbitfun-overlay-layer]:has(> .openbitfun-settings-modal) {
     &__surface {
       border-color: CanvasText;
       box-shadow: none;
+    }
+
+    &__surface::before {
+      display: none;
     }
 
     &__sidebar {

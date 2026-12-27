@@ -627,7 +627,24 @@ pub struct ResolvedVoiceConfig {
     pub cloud_base_url: String,
     pub cloud_api_key: String,
     pub cloud_model_id: String,
+    pub gemini_base_url: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub gemini_model_id: Option<String>,
     pub proxy_url: Option<String>,
+    pub proxy_username: Option<String>,
+    pub proxy_password: Option<String>,
+}
+
+impl ResolvedVoiceConfig {
+    pub(crate) fn proxy_auth(&self) -> Option<(String, String)> {
+        let user = self.proxy_username.as_deref().unwrap_or("");
+        let pass = self.proxy_password.as_deref().unwrap_or("");
+        if user.is_empty() && pass.is_empty() {
+            None
+        } else {
+            Some((user.to_string(), pass.to_string()))
+        }
+    }
 }
 
 impl Default for ResolvedVoiceConfig {
@@ -640,7 +657,12 @@ impl Default for ResolvedVoiceConfig {
             cloud_base_url: "https://api.siliconflow.cn/v1".to_string(),
             cloud_api_key: String::new(),
             cloud_model_id: "FunAudioLLM/SenseVoiceSmall".to_string(),
+            gemini_base_url: None,
+            gemini_api_key: None,
+            gemini_model_id: None,
             proxy_url: None,
+            proxy_username: None,
+            proxy_password: None,
         }
     }
 }
@@ -913,7 +935,8 @@ impl DaemonVoiceInputRuntime {
             .filter(|s| !s.is_empty())
             .unwrap_or(resolved_cfg.download_source.as_str());
         let source = VoiceDownloadSource::parse(source_str);
-        let proxy_url = resolved_cfg.proxy_url;
+        let proxy_url = resolved_cfg.proxy_url.clone();
+        let proxy_auth = resolved_cfg.proxy_auth();
 
         let need_runtime = !self.is_runtime_ready();
         let total_bytes = spec.model_bytes() + if need_runtime { rt.expected_bytes } else { 0 };
@@ -943,6 +966,7 @@ impl DaemonVoiceInputRuntime {
                     rt,
                     source,
                     proxy_url,
+                    proxy_auth,
                     total_bytes,
                     cancel_token.clone(),
                     &events,
@@ -1118,11 +1142,16 @@ impl DaemonVoiceInputRuntime {
         rt: RuntimeArchiveSpec,
         source: VoiceDownloadSource,
         proxy_url: Option<String>,
+        proxy_auth: Option<(String, String)>,
         total_bytes: u64,
         cancel_token: CancellationToken,
         events: &DaemonEventBus,
     ) -> Result<(), String> {
-        let client = build_http_client(proxy_url.as_deref(), Duration::from_secs(600))?;
+        let client = build_http_client_with_auth(
+            proxy_url.as_deref(),
+            proxy_auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            Duration::from_secs(600),
+        )?;
         let mut base_completed = 0u64;
 
         // Step 1: Ensure sherpa-onnx native runtime is installed.
@@ -1448,6 +1477,7 @@ impl DaemonVoiceInputRuntime {
         vocab_terms: &[VoiceVocabTerm],
     ) -> Result<VoiceTranscribeResponse, String> {
         let voice_cfg = self.resolve_voice_config().await;
+        let proxy_auth = voice_cfg.proxy_auth();
         let provider = provider_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1460,26 +1490,42 @@ impl DaemonVoiceInputRuntime {
             .unwrap_or(voice_cfg.default_language);
 
         if provider.eq_ignore_ascii_case("gemini") {
+            let base_url = voice_cfg
+                .gemini_base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("https://generativelanguage.googleapis.com");
+            let api_key = voice_cfg
+                .gemini_api_key
+                .as_deref()
+                .unwrap_or(voice_cfg.cloud_api_key.as_str());
             let model_id = model_id_override
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
+                .or_else(|| {
+                    voice_cfg
+                        .gemini_model_id
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .unwrap_or_else(|| {
-                    if voice_cfg.cloud_model_id.trim().is_empty() {
-                        "gemini-flash-lite-latest".to_string()
+                    if voice_cfg.cloud_model_id.to_ascii_lowercase().contains("gemini") {
+                        voice_cfg.cloud_model_id.clone()
                     } else {
-                        voice_cfg.cloud_model_id
+                        "gemini-flash-lite-latest".to_string()
                     }
                 });
             return self
-                .transcribe_gemini(
+                .transcribe_gemini_with_proxy_auth(
                     wav_base64,
-                    &voice_cfg.cloud_base_url,
-                    &voice_cfg.cloud_api_key,
+                    base_url,
+                    api_key,
                     &model_id,
                     &language,
                     vocab_terms,
                     voice_cfg.proxy_url,
+                    proxy_auth,
                 )
                 .await;
         }
@@ -1491,7 +1537,7 @@ impl DaemonVoiceInputRuntime {
                 .map(str::to_string)
                 .unwrap_or(voice_cfg.cloud_model_id);
             return self
-                .transcribe_cloud_with_vocab(
+                .transcribe_cloud_with_vocab_and_auth(
                     wav_base64,
                     &voice_cfg.cloud_base_url,
                     &voice_cfg.cloud_api_key,
@@ -1499,6 +1545,7 @@ impl DaemonVoiceInputRuntime {
                     &language,
                     vocab_terms,
                     voice_cfg.proxy_url,
+                    proxy_auth,
                 )
                 .await;
         }
@@ -1663,6 +1710,24 @@ impl DaemonVoiceInputRuntime {
         vocab_terms: &[VoiceVocabTerm],
         proxy_url: Option<String>,
     ) -> Result<VoiceTranscribeResponse, String> {
+        self.transcribe_cloud_with_vocab_and_auth(
+            wav_base64, base_url, api_key, model_id, language, vocab_terms, proxy_url, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn transcribe_cloud_with_vocab_and_auth(
+        &self,
+        wav_base64: &str,
+        base_url: &str,
+        api_key: &str,
+        model_id: &str,
+        language: &str,
+        vocab_terms: &[VoiceVocabTerm],
+        proxy_url: Option<String>,
+        proxy_auth: Option<(String, String)>,
+    ) -> Result<VoiceTranscribeResponse, String> {
         let base = base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err("voice/not-ready: cloud STT base URL is empty".to_string());
@@ -1710,7 +1775,11 @@ impl DaemonVoiceInputRuntime {
             }
         }
 
-        let client = build_http_client(proxy_url.as_deref(), Duration::from_secs(45))?;
+        let client = build_http_client_with_auth(
+            proxy_url.as_deref(),
+            proxy_auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            Duration::from_secs(45),
+        )?;
         let started = Instant::now();
 
         let resp = if use_chat_audio {
@@ -1800,6 +1869,24 @@ impl DaemonVoiceInputRuntime {
         vocab_terms: &[VoiceVocabTerm],
         proxy_url: Option<String>,
     ) -> Result<VoiceTranscribeResponse, String> {
+        self.transcribe_gemini_with_proxy_auth(
+            wav_base64, base_url, api_key, model_id, language, vocab_terms, proxy_url, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn transcribe_gemini_with_proxy_auth(
+        &self,
+        wav_base64: &str,
+        base_url: &str,
+        api_key: &str,
+        model_id: &str,
+        language: &str,
+        vocab_terms: &[VoiceVocabTerm],
+        proxy_url: Option<String>,
+        proxy_auth: Option<(String, String)>,
+    ) -> Result<VoiceTranscribeResponse, String> {
         let key = api_key.trim();
         if key.is_empty() {
             return Err("voice/not-ready: Google AI Studio API key is empty".to_string());
@@ -1836,7 +1923,11 @@ impl DaemonVoiceInputRuntime {
 
         let endpoint = build_gemini_generate_url(base_url, model);
         let system_prompt = build_gemini_transcription_prompt(language, vocab_terms);
-        let client = build_http_client(proxy_url.as_deref(), Duration::from_secs(45))?;
+        let client = build_http_client_with_auth(
+            proxy_url.as_deref(),
+            proxy_auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            Duration::from_secs(45),
+        )?;
         let started = Instant::now();
 
         let use_thinking_zero = !model.to_ascii_lowercase().contains("lite");
@@ -1888,18 +1979,22 @@ impl DaemonVoiceInputRuntime {
         provider: Option<&str>,
         model_id: Option<&str>,
     ) -> VoiceCloudTestResponse {
-        let proxy = self.resolve_voice_config().await.proxy_url;
+        let cfg = self.resolve_voice_config().await;
+        let proxy = cfg.proxy_url.clone();
+        let proxy_auth = cfg.proxy_auth();
         if provider.is_some_and(|p| p.eq_ignore_ascii_case("gemini")) {
             return self
-                .test_gemini_connection(
+                .test_gemini_connection_with_auth(
                     base_url,
                     api_key,
                     model_id.unwrap_or("gemini-flash-lite-latest"),
                     proxy,
+                    proxy_auth,
                 )
                 .await;
         }
-        self.test_cloud_connection(base_url, api_key, proxy).await
+        self.test_cloud_connection_with_auth(base_url, api_key, proxy, proxy_auth)
+            .await
     }
 
     pub async fn test_gemini_connection(
@@ -1908,6 +2003,18 @@ impl DaemonVoiceInputRuntime {
         api_key: &str,
         model_id: &str,
         proxy_url: Option<String>,
+    ) -> VoiceCloudTestResponse {
+        self.test_gemini_connection_with_auth(base_url, api_key, model_id, proxy_url, None)
+            .await
+    }
+
+    async fn test_gemini_connection_with_auth(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        model_id: &str,
+        proxy_url: Option<String>,
+        proxy_auth: Option<(String, String)>,
     ) -> VoiceCloudTestResponse {
         let started = Instant::now();
         let key = api_key.trim();
@@ -1918,7 +2025,11 @@ impl DaemonVoiceInputRuntime {
                 message: "Please enter your Google AI Studio API Key first.".to_string(),
             };
         }
-        let client = match build_http_client(proxy_url.as_deref(), Duration::from_secs(12)) {
+        let client = match build_http_client_with_auth(
+            proxy_url.as_deref(),
+            proxy_auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            Duration::from_secs(12),
+        ) {
             Ok(c) => c,
             Err(e) => {
                 return VoiceCloudTestResponse {
@@ -1965,6 +2076,17 @@ impl DaemonVoiceInputRuntime {
         api_key: &str,
         proxy_url: Option<String>,
     ) -> VoiceCloudTestResponse {
+        self.test_cloud_connection_with_auth(base_url, api_key, proxy_url, None)
+            .await
+    }
+
+    async fn test_cloud_connection_with_auth(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        proxy_url: Option<String>,
+        proxy_auth: Option<(String, String)>,
+    ) -> VoiceCloudTestResponse {
         let started = Instant::now();
         let base = base_url.trim().trim_end_matches('/');
         if base.is_empty() || api_key.trim().is_empty() {
@@ -1981,7 +2103,11 @@ impl DaemonVoiceInputRuntime {
                 message: "Base URL must start with http:// or https://".to_string(),
             };
         }
-        let client = match build_http_client(proxy_url.as_deref(), Duration::from_secs(12)) {
+        let client = match build_http_client_with_auth(
+            proxy_url.as_deref(),
+            proxy_auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+            Duration::from_secs(12),
+        ) {
             Ok(c) => c,
             Err(e) => {
                 return VoiceCloudTestResponse {
@@ -2055,7 +2181,7 @@ fn parse_resolved_voice_config(root: &Value) -> ResolvedVoiceConfig {
         {
             cfg.download_source = s;
         }
-        if let Some(s) = str_field("cloud_base_url", "cloudBaseUrl") {
+        if let Some(s) = str_field("cloud_base_url", "cloudBaseUrl").filter(|s| !s.trim().is_empty()) {
             cfg.cloud_base_url = s;
         }
         if let Some(s) = str_field("cloud_api_key", "cloudApiKey") {
@@ -2063,6 +2189,15 @@ fn parse_resolved_voice_config(root: &Value) -> ResolvedVoiceConfig {
         }
         if let Some(s) = str_field("cloud_model_id", "cloudModelId") {
             cfg.cloud_model_id = s;
+        }
+        if let Some(s) = str_field("gemini_base_url", "geminiBaseUrl").filter(|s| !s.trim().is_empty()) {
+            cfg.gemini_base_url = Some(s);
+        }
+        if let Some(s) = str_field("gemini_api_key", "geminiApiKey") {
+            cfg.gemini_api_key = Some(s);
+        }
+        if let Some(s) = str_field("gemini_model_id", "geminiModelId").filter(|s| !s.trim().is_empty()) {
+            cfg.gemini_model_id = Some(s);
         }
     }
 
@@ -2077,8 +2212,20 @@ fn parse_resolved_voice_config(root: &Value) -> ResolvedVoiceConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let username = proxy
+            .get("username")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let password = proxy
+            .get("password")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if enabled {
             cfg.proxy_url = url;
+            cfg.proxy_username = username;
+            cfg.proxy_password = password;
         }
     }
 
@@ -2089,15 +2236,28 @@ pub(crate) fn build_http_client(
     proxy_url: Option<&str>,
     timeout: Duration,
 ) -> Result<reqwest::Client, String> {
+    build_http_client_with_auth(proxy_url, None, timeout)
+}
+
+pub(crate) fn build_http_client_with_auth(
+    proxy_url: Option<&str>,
+    proxy_auth: Option<(&str, &str)>,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
     ensure_rustls_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(timeout)
         .user_agent("Flint-Desktop-Voice/1.0");
-    if let Some(proxy) = proxy_url.filter(|s| !s.trim().is_empty()) {
-        if let Ok(p) = reqwest::Proxy::all(proxy) {
-            builder = builder.proxy(p);
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parsed =
+            reqwest::Proxy::all(proxy).map_err(|e| format!("Invalid proxy URL '{proxy}': {e}"))?;
+        if let Some((user, pass)) = proxy_auth {
+            if !user.is_empty() || !pass.is_empty() {
+                parsed = parsed.basic_auth(user, pass);
+            }
         }
+        builder = builder.proxy(parsed);
     }
     builder
         .build()
@@ -3532,5 +3692,40 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_resolved_voice_config_preserves_default_url_and_proxy_auth() {
+        let root = serde_json::json!({
+            "app": {
+                "ai_experience": {
+                    "voice_input": {
+                        "cloud_base_url": "   ",
+                        "cloud_api_key": "sk-voice"
+                    }
+                }
+            },
+            "ai": {
+                "proxy": {
+                    "enabled": true,
+                    "url": "http://127.0.0.1:7890",
+                    "username": "alice",
+                    "password": "secret"
+                }
+            }
+        });
+        let cfg = parse_resolved_voice_config(&root);
+        assert_eq!(cfg.cloud_base_url, "https://api.siliconflow.cn/v1");
+        assert_eq!(cfg.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(cfg.proxy_auth(), Some(("alice".to_string(), "secret".to_string())));
+
+        // Invalid proxy URL must fail loudly instead of silently bypassing the proxy.
+        let err = build_http_client_with_auth(
+            Some("://not-a-valid-proxy"),
+            Some(("alice", "secret")),
+            Duration::from_secs(5),
+        )
+        .expect_err("invalid proxy URL must return an error");
+        assert!(err.contains("Invalid proxy URL"), "unexpected error: {err}");
     }
 }

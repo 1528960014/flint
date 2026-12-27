@@ -17,7 +17,7 @@ const CHIEF_VECTOR_SUBPAGE = 'chief-vector';
 /**
  * Memory v2: long-term memory switches + drill row to the complete 6-field Chief vector sub-page.
  */
-export default function MemoryPage(_props: SettingsPageProps) {
+export default function MemoryPage({ sectionId }: SettingsPageProps) {
   const { i18n } = useTranslation('settings');
   const navLabels = labels(i18n?.language);
   const route = useRoute();
@@ -26,20 +26,6 @@ export default function MemoryPage(_props: SettingsPageProps) {
   useEffect(() => ensureSubscribed(), [ensureSubscribed]);
 
   const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
-
-  useEffect(() => {
-    if (route.subPage !== CHIEF_VECTOR_SUBPAGE) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openHome('memory', 'memory.dimensions');
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [route.subPage]);
 
   if (route.subPage === CHIEF_VECTOR_SUBPAGE) {
     return (
@@ -59,7 +45,7 @@ export default function MemoryPage(_props: SettingsPageProps) {
       data-openbitfun-scene="settings" data-openbitfun-part="content">
       <SettingsPageHeader title={navLabels.memory} />
       <div className="sv-embedded">
-        <MemorySettingsSection />
+        <MemorySettingsSection initialWorkbenchOpen={sectionId === 'memory-workbench'} />
       </div>
       <div id="settings-section-vector">
         <SettingsRowGroup title={s('Chief vector search', 'Chief 向量检索', 'Chief 向量檢索')}>

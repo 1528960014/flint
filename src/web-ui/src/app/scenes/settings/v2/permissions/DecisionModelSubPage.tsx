@@ -87,46 +87,45 @@ export function DecisionModelSubPage({
     return list;
   }, [approvalModelId, buildModelOption, defaultModels, selectable, t]);
 
+  const saveApprovalOnly = async (nextApproval: NonNullable<ToolPermissionConfig['approval']>) => {
+    const ok = await onSaveConfig({ ...config, approval: nextApproval });
+    if (!ok) {
+      throw new Error(copy.saveFailed);
+    }
+  };
+
   const kindState = useSettingsApply<'chat' | 'decision'>({
     value: modelKind === 'decision' ? 'decision' : 'chat',
     onCommit: async next => {
-      const ok = await onSaveConfig({
-        ...config,
-        approval: {
-          ...(config.approval ?? {
-            strategy: 'interactive' as const,
-            model_kind: 'chat' as const,
-            chat_model_id: approvalModelId,
-            timeout_ms: 30_000,
-            on_ask: 'user' as const,
-            on_error: 'ask' as const,
-          }),
-          model_kind: next,
-        },
+      await saveApprovalOnly({
+        ...(config.approval ?? {
+          strategy: 'interactive' as const,
+          model_kind: 'chat' as const,
+          chat_model_id: approvalModelId,
+          timeout_ms: 30_000,
+          on_ask: 'user' as const,
+          on_error: 'ask' as const,
+        }),
+        model_kind: next,
       });
-      if (!ok) throw new Error(copy.saveFailed);
     },
   });
 
   const modelState = useSettingsApply<string>({
     value: approvalModelId,
     onCommit: async next => {
-      const ok = await onSaveConfig({
-        ...config,
-        approval: {
-          ...(config.approval ?? {
-            strategy: 'interactive' as const,
-            model_kind: 'chat' as const,
-            chat_model_id: '',
-            timeout_ms: 30_000,
-            on_ask: 'user' as const,
-            on_error: 'ask' as const,
-          }),
-          model_kind: 'chat',
-          chat_model_id: next,
-        },
+      await saveApprovalOnly({
+        ...(config.approval ?? {
+          strategy: 'interactive' as const,
+          model_kind: 'chat' as const,
+          chat_model_id: '',
+          timeout_ms: 30_000,
+          on_ask: 'user' as const,
+          on_error: 'ask' as const,
+        }),
+        model_kind: 'chat',
+        chat_model_id: next,
       });
-      if (!ok) throw new Error(copy.saveFailed);
     },
   });
 
@@ -221,7 +220,7 @@ export function DecisionModelSubPage({
           </SettingsRow>
         ) : (
           <>
-            <SettingsRow id="permissions.decisionName" title={t('permissionPolicy.decisionModelName')} description={copy.endpointHint} width="input"
+            <SettingsRow id="permissions.decisionName" title={t('permissionPolicy.decisionModelName')} width="input"
               feedback={{ saved: nameDraft.saved, pending: nameDraft.pending, error: nameDraft.error, retry: nameDraft.retry }}>
               <Input {...nameDraft.inputProps} size="sm" aria-label={t('permissionPolicy.decisionModelName')} />
             </SettingsRow>

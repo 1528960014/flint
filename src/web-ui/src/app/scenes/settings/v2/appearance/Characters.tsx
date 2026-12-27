@@ -10,13 +10,14 @@ import { isComposerSubmissionPending, sessionComposerStore } from '@/flow_chat/s
 import { canRestoreQueuedMessageToComposer } from '@/flow_chat/utils/pendingQueueDraft';
 import { isSessionBindingLocked } from '@/flow_chat/utils/sessionLifecycle';
 import { compareSessionsForNavStable, sessionBelongsToWorkspaceNavRow } from '@/flow_chat/utils/sessionOrdering';
+import { FlintSkinEditor } from '@/infrastructure/config/components/FlintSkinEditor';
 import { VisualSkinConfigSection } from '@/infrastructure/config/components/VisualSkinConfigSection';
 import { useI18n } from '@/infrastructure/i18n';
 import { getActiveSurfaceScope, isSurfaceChangedError, type DeviceSurfaceId } from '@/infrastructure/peer-device/deviceSurface';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
 import { notificationService } from '@/shared/notification-system';
 import CharacterPacksSettingsSection from '../../pages/application/CharacterPacksSettingsSection';
-import { SettingsPageHeader } from '../primitives';
+import { SettingsPageHeader, SettingsRowGroup } from '../primitives';
 import { appearanceCopy } from './copy';
 
 // Prefer an existing design draft over an empty chat, even if the empty chat is active.
@@ -107,6 +108,11 @@ export function Characters() {
     <div className="flint-appearance-packs" data-testid="appearance-characters-subpage">
       <SettingsPageHeader title={copy.skinsAndPacksTitle} description={copy.skinsAndPacksDesc} />
       <VisualSkinConfigSection createAction={<CreateSkinButton />} />
+      <SettingsRowGroup title="Flint / T3 / VS Code">
+        <div style={{ padding: '12px 16px' }}>
+          <FlintSkinEditor disabled={false} />
+        </div>
+      </SettingsRowGroup>
       <CharacterPacksSettingsSection />
     </div>
   );

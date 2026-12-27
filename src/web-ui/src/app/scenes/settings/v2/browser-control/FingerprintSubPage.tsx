@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Input, Select, StatusPill, Switch, type ComboboxOption } from '@openbitfun/ui';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { BrowserEngineKind } from '@/infrastructure/api/service-api/FingerprintBrowserAPI';
 import { parseStrictInteger, useBlurCommitDraft } from '../../hooks/useBlurCommitDraft';
+import { settingsCopy } from '../../pages/shared/settingsCopy';
 import { SettingsPageHeader, SettingsRow, SettingsRowGroup } from '../primitives';
 import { browserControlCopy } from './copy';
 import { formatKernelBytes, type FingerprintBrowserController } from './useFingerprintBrowser';
@@ -32,6 +33,13 @@ export function FingerprintSubPage({ fp }: Props) {
   const { status, busy, loading, error, info, progress, isInstalling, percent, configuredEngine, fallbackActive } = fp;
 
   const [localPath, setLocalPath] = useState(status?.customExecutablePath ?? '');
+  const [localPathDirty, setLocalPathDirty] = useState(false);
+
+  useEffect(() => {
+    if (!localPathDirty && status?.customExecutablePath !== undefined) {
+      setLocalPath(status.customExecutablePath ?? '');
+    }
+  }, [localPathDirty, status?.customExecutablePath]);
   const [newName, setNewName] = useState('');
   const [newSeed, setNewSeed] = useState('');
   const [newBrand, setNewBrand] = useState('Chrome');
@@ -182,6 +190,7 @@ export function FingerprintSubPage({ fp }: Props) {
           <div className="sv-bc-empty">{copy.fpNoProfiles}</div>
         ) : profiles.map(profile => {
           const running = runningByProfile.get(profile.id);
+          const runningEndpoint = running?.cdpUrl || running?.bidiUrl || null;
           const isDefault = status?.defaultProfileId === profile.id;
           const summary = [`seed ${profile.seed}`, profile.brand, profile.platform, profile.timezone, profile.proxyServer ? 'proxy' : '']
             .filter(Boolean).join(' · ');
@@ -191,13 +200,17 @@ export function FingerprintSubPage({ fp }: Props) {
                 <div className="sv-bc-profile__title">
                   <span>{profile.name}</span>
                   {isDefault && <StatusPill tone="accent">{copy.fpDefaultBadge}</StatusPill>}
-                  {running && <StatusPill tone="success">{running.cdpPort ? `CDP :${running.cdpPort}` : 'Running'}</StatusPill>}
+                  {running && (
+                    <StatusPill tone="success">
+                      {running.cdpPort ? `CDP :${running.cdpPort}` : (running.bidiUrl ? 'BiDi' : settingsCopy(i18n?.language, 'Running', '运行中', '執行中'))}
+                    </StatusPill>
+                  )}
                 </div>
-                <div className="sv-bc-profile__desc">{running?.cdpUrl ? `${summary} · ${running.cdpUrl}` : summary}</div>
+                <div className="sv-bc-profile__desc">{runningEndpoint ? `${summary} · ${runningEndpoint}` : summary}</div>
               </div>
               <div className="sv-bc-profile__actions">
-                {running?.cdpUrl && (
-                  <Button size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(running.cdpUrl!)}>
+                {runningEndpoint && (
+                  <Button size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(runningEndpoint)}>
                     {copy.fpCopyCdp}
                   </Button>
                 )}
@@ -217,7 +230,7 @@ export function FingerprintSubPage({ fp }: Props) {
                 )}
                 {profile.id !== 'agent-default' && (
                   <Button size="sm" variant="quiet" tone="danger" disabled={busy}
-                    onClick={() => void fp.deleteProfile(profile.id)}>
+                    onClick={() => void fp.deleteProfile(profile.id, profile.name)}>
                     {copy.fpDelete}
                   </Button>
                 )}
@@ -244,9 +257,9 @@ export function FingerprintSubPage({ fp }: Props) {
         <SettingsRow id="browser.fpLocalImport" title={copy.fpLocalPath} width="input">
           <div className="sv-bc-path-input">
             <Input size="sm" aria-label={copy.fpLocalPath} value={localPath}
-              placeholder="/path/to/camoufox" onChange={e => setLocalPath(e.target.value)} />
+              placeholder="/path/to/camoufox" onChange={e => { setLocalPathDirty(true); setLocalPath(e.target.value); }} />
             <Button size="sm" variant="outline" disabled={busy || !localPath.trim()}
-              onClick={() => void fp.importLocal(localPath)}>
+              onClick={() => void fp.importLocal(localPath).then(ok => { if (ok) setLocalPathDirty(false); })}>
               {copy.fpImport}
             </Button>
           </div>

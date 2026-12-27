@@ -301,6 +301,7 @@ describe('credential status is not a missing-key default', () => {
   });
 
   it('drops stale web-search credential query/clear results after surface switch and marks error on failed clear', async () => {
+    host.confirm.mockResolvedValue(true);
     host.values.set('ai.web_search', { provider: 'tavily' });
     let finishClear!: () => void;
     host.search.mockResolvedValueOnce({ provider: 'tavily', configured: true });

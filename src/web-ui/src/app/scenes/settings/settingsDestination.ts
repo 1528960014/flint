@@ -47,7 +47,8 @@ export function resolveSettingsDestination(value: string | SettingsDestinationIn
   const sectionId = migratedSection?.sectionId ?? input.sectionId
     ?? migrated?.sectionId;
   const section = manifest.sections?.find(section => section.id === sectionId);
-  const view = manifest.views?.find(view => view.id === input.viewId);
+  const viewId = migratedSection?.viewId ?? migrated?.viewId ?? input.viewId;
+  const view = manifest.views?.find(view => view.id === viewId);
   return {
     pageId: destination.pageId,
     ...(section ? { sectionId: section.id } : {}),

@@ -775,4 +775,47 @@ describe('ConfigManager', () => {
     await expect(configManager.getOptionalConfig('app.keybindings')).resolves.toBeUndefined();
     unwatch();
   });
+
+  it('applyExternalReload isolates single-key failures without swallowing sibling notifications', async () => {
+    configApiMocks.getConfig
+      .mockResolvedValueOnce({ fontSize: 14 })
+      .mockResolvedValueOnce('dark');
+    await configManager.getConfig('editor');
+    await configManager.getConfig('appearance.theme');
+
+    const seen: Array<{ path: string; next: unknown }> = [];
+    const unsubscribe = configManager.onConfigChange((path, _old, next) => {
+      seen.push({ path, next });
+    });
+
+    configApiMocks.getConfigs.mockRejectedValueOnce(new Error('partial batch failure'));
+    configApiMocks.getConfig.mockImplementation(async (path?: string) => {
+      if (path === 'editor') throw new Error('editor unreadable');
+      if (path === 'appearance.theme') return 'light';
+      return undefined;
+    });
+
+    await configManager.applyExternalReload();
+    expect(seen).toEqual([{ path: 'appearance.theme', next: 'light' }]);
+
+    unsubscribe();
+  });
+
+  it('notifyExternalPathsChanged updates cache and emits change events for patch_config results', async () => {
+    const events: Array<{ path: string; oldVal: unknown; nextVal: unknown }> = [];
+    const unsubscribe = configManager.onConfigChange((path, oldVal, nextVal) => {
+      events.push({ path, oldVal, nextVal });
+    });
+
+    configManager.notifyExternalPathsChanged(['ai.max_rounds'], { 'ai.max_rounds': 128 });
+    configManager.notifyExternalPathsChanged(['ai.max_rounds'], { 'ai.max_rounds': 220 });
+
+    expect(configManager.getCachedConfig('ai.max_rounds')).toBe(220);
+    expect(events).toEqual([
+      { path: 'ai.max_rounds', oldVal: undefined, nextVal: 128 },
+      { path: 'ai.max_rounds', oldVal: 128, nextVal: 220 },
+    ]);
+
+    unsubscribe();
+  });
 });

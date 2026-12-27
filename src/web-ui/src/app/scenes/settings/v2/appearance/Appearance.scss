@@ -49,19 +49,24 @@
   min-inline-size: 0;
   margin: 0;
   padding: var(--openbitfun-space-2);
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: var(--settings-hairline, 1px) solid var(--openbitfun-color-border-subtle);
   border-radius: var(--openbitfun-radius-md);
   background: var(--openbitfun-color-surface-panel);
   color: var(--openbitfun-color-content-primary);
   font: inherit;
   text-align: start;
   cursor: pointer;
+  box-shadow: var(--flint-specular-subtle);
 
   &:enabled:hover { border-color: var(--openbitfun-color-accent-border); }
 
+  // Selected: accent hairline plus a soft same-hue ring, no heavier fill.
   &[aria-pressed='true'] {
     border-color: var(--openbitfun-color-accent-default);
     background: var(--openbitfun-color-accent-surface);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 14%, transparent),
+      var(--flint-specular-subtle);
   }
 
   &:focus-visible {
@@ -90,13 +95,21 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+@media (prefers-reduced-motion: no-preference) {
   .flint-appearance-tile {
-    transition: transform var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    transition:
+      transform var(--flint-dur-fast) var(--flint-ease-spring),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy);
 
-    &:enabled:hover { transform: translateY(-1px); }
-    &:enabled:active { transform: translateY(0); }
+    &:enabled:active { transform: scale(var(--flint-press-scale)); }
   }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .flint-appearance-tile:enabled:hover { transform: translate3d(0, -1px, 0); }
+  .flint-appearance-tile:enabled:hover:active { transform: scale(var(--flint-press-scale)); }
 }
 
 // Swatches override these defaults. Layout previews use the current theme.
@@ -204,22 +217,37 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
+  min-height: 28px;
+  padding: 0 11px 0 9px;
+  border-radius: var(--openbitfun-radius-pill);
   border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
-  background: var(--openbitfun-color-surface-subtle);
-  color: var(--openbitfun-color-content-secondary);
+  background: transparent;
+  color: var(--flint-sv-muted);
   font: inherit;
   font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
   cursor: pointer;
+  transition:
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-sv-ease-press);
 
-  &:hover { border-color: var(--openbitfun-color-accent-border); color: var(--openbitfun-color-content-primary); }
+  &:hover {
+    background: var(--flint-sv-hover-tint);
+    border-color: var(--flint-hairline-elevated);
+    color: var(--openbitfun-color-content-primary);
+  }
+  &:active { transform: scale(var(--flint-press-scale)); }
   &.is-selected {
-    border-color: var(--flint-sv-accent);
+    border-color: color-mix(in srgb, var(--flint-sv-accent) 40%, transparent);
     background: color-mix(in srgb, var(--flint-sv-accent) 10%, transparent);
     color: var(--openbitfun-color-content-primary);
   }
-  &:focus-visible { outline: 2px solid var(--flint-sv-accent); outline-offset: 2px; }
+  &:focus-visible {
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
+    outline-offset: 2px;
+  }
 }
 
 .flint-prism-tone__dot {
@@ -257,9 +285,9 @@
   .visual-skin-config__body,
   .openbitfun-config-page-section__body:not(.openbitfun-config-page-section__body--flush) {
     border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
-    border-radius: 12px;
-    background: var(--flint-surface-elevated, var(--openbitfun-color-surface-raised));
-    box-shadow: var(--flint-shadow-card, var(--flint-specular-subtle));
+    border-radius: var(--flint-sv-radius);
+    background: var(--flint-surface-elevated, var(--flint-sv-surface));
+    box-shadow: var(--flint-shadow-card, var(--flint-sv-specular));
     overflow: hidden;
   }
   .visual-skin-config__body { padding: 14px 16px; }
@@ -278,6 +306,17 @@
   .character-packs-settings__card {
     background: var(--openbitfun-color-surface-subtle);
     border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
-    border-radius: 10px;
+    border-radius: var(--flint-sv-row-radius);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-prism-tone { transition: none; }
+  .flint-prism-tone:active { transform: none; }
+}
+
+@media (forced-colors: active) {
+  .flint-appearance-tile { box-shadow: none; }
+  .flint-appearance-tile[aria-pressed='true'],
+  .flint-prism-tone.is-selected { border-color: Highlight; }
 }

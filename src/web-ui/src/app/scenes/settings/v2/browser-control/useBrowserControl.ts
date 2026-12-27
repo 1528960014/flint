@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI';
 import { useComputerUseEnabled } from '@/infrastructure/config/hooks/useComputerUseEnabled';
@@ -92,17 +92,32 @@ export function useBrowserControl() {
   const [inlineInfo, setInlineInfo] = useState<string | null>(null);
   const [slipwing, setSlipwing] = useState<SlipwingStatusPayload | null>(null);
   const [platform, setPlatform] = useState('');
+  const refreshSeq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeq.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!isDesktop) return;
-    setStatusLoading(true);
-    setInlineError(null);
+    const seq = ++refreshSeq.current;
+    if (mountedRef.current) {
+      setStatusLoading(true);
+      setInlineError(null);
+    }
     try {
       const res = await api.invoke<ComputerUseStatusPayload>('computer_use_get_status');
+      if (!mountedRef.current || seq !== refreshSeq.current) return;
       setPeerUnsupported(false);
       setComputerUseEnabled(res.computerUseEnabled);
       setSlipwing(res.slipwing ?? null);
     } catch (error) {
+      if (!mountedRef.current || seq !== refreshSeq.current) return;
       if (isPeerUnsupportedError(error)) {
         setPeerUnsupported(true);
       } else {
@@ -110,7 +125,7 @@ export function useBrowserControl() {
         setInlineError(formatError(error));
       }
     } finally {
-      setStatusLoading(false);
+      if (mountedRef.current && seq === refreshSeq.current) setStatusLoading(false);
     }
   }, [isDesktop, setComputerUseEnabled]);
 
@@ -239,13 +254,19 @@ export function useBrowserControl() {
     setInlineInfo(null);
     try {
       const next = await api.invoke<SlipwingStatusPayload>('slipwing_browser_disconnect');
+      if (!mountedRef.current) return;
       setSlipwing(next);
-      if (next.browserConnection?.disconnectNote) setInlineInfo(next.browserConnection.disconnectNote);
+      if (next.browserConnection?.connected) {
+        setInlineError(next.browserConnection.error || 'Browser is still connected after disconnect request.');
+      } else if (next.browserConnection?.disconnectNote) {
+        setInlineInfo(next.browserConnection.disconnectNote);
+      }
     } catch (error) {
+      if (!mountedRef.current) return;
       setInlineError(formatError(error));
       await refresh();
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }, [refresh]);
 

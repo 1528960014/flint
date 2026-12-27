@@ -72,7 +72,9 @@ export function SettingsPage({
     }
   }, [askAiPrompt]);
 
-  const defaultAskAiLabel = i18n?.language?.startsWith('zh') ? '让 AI 帮我配' : 'Configure with AI';
+  const lang = (i18n?.language ?? '').toLowerCase();
+  const isZhTw = lang.startsWith('zh-tw') || lang.startsWith('zh-hk') || lang.startsWith('zh-mo') || lang.startsWith('zh-hant');
+  const defaultAskAiLabel = isZhTw ? '讓 AI 幫我設定' : lang.startsWith('zh') ? '让 AI 帮我配' : 'Configure with AI';
   const resolvedExtra = askAiPrompt || headerExtra ? (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--openbitfun-space-2)' }}>
       {headerExtra}

@@ -253,7 +253,7 @@ class ModelConfigManager {
       // Fetch AI model configuration from the unified config manager.
       const aiModels = await configManager.getConfig<any[]>('ai.models');
       
-      if (aiModels && aiModels.length > 0) {
+      if (Array.isArray(aiModels) && aiModels.length > 0) {
         // Convert backend shape -> frontend shape.
         this.configs = aiModels.map(model => ({
           id: model.id,
@@ -282,54 +282,85 @@ class ModelConfigManager {
                 )
               ),
         }));
-      } else {
-        // No config available from backend.
+      } else if (Array.isArray(aiModels)) {
+        // Backend explicitly returned an empty list.
         this.configs = [];
       }
       
       this.notifyListeners();
     } catch (error) {
+      // Keep the last known configs on read failure so transient errors never wipe the list.
       log.error('Failed to load configs from backend', error);
-      this.configs = [];
       this.notifyListeners();
     }
   }
 
-  // New architecture: persist via the unified config manager.
-  private async saveConfigs(): Promise<void> {
+  private toBackendModelPatch(config: ModelConfig, existing?: Record<string, unknown>): Record<string, unknown> {
+    const category = resolveModelCategory(
+      config.modelName,
+      config.category,
+      config.format
+    );
+    const capabilities = config.capabilities && config.capabilities.length > 0
+      ? config.capabilities
+      : getCapabilitiesByCategory(category);
+    const preservedApiKey = config.apiKey === '[REDACTED]' && existing && typeof existing.api_key === 'string'
+      ? existing.api_key
+      : (config.apiKey !== undefined ? config.apiKey : (existing?.api_key ?? ''));
+    return {
+      ...(existing ?? {}),
+      id: config.id,
+      name: config.name,
+      model_name: config.modelName,
+      provider: config.format,
+      base_url: config.baseUrl,
+      api_key: preservedApiKey,
+      enabled: existing && typeof existing.enabled === 'boolean' ? existing.enabled : true,
+      description: config.description,
+      context_window: config.contextWindow,
+      max_tokens: config.maxTokens,
+      max_images_per_request: config.maxImagesPerRequest,
+      category,
+      capabilities,
+    };
+  }
+
+  // Persist incrementally via configManager.updateConfig so concurrent writes
+  // use expectedModels locking and backend-only fields (enabled, auth,
+  // custom_headers, custom_request_body, request_url, skip_ssl_verify,
+  // reasoning, channel_routing, metadata, recommended_for, ...) stay intact.
+  private async saveConfigs(mutation?: {
+    upsert?: ModelConfig;
+    deleteId?: string;
+    clearAll?: boolean;
+  }): Promise<void> {
     try {
-      // Convert to backend shape.
-      const backendConfigs = this.configs.map(config => ({
-        id: config.id,
-        name: config.name,
-        model_name: config.modelName,
-        provider: config.format,
-        base_url: config.baseUrl,
-        api_key: config.apiKey || '',
-        enabled: true,
-        description: config.description,
-        context_window: config.contextWindow,
-        max_tokens: config.maxTokens,
-        max_images_per_request: config.maxImagesPerRequest,
-        category: resolveModelCategory(
-          config.modelName,
-          config.category,
-          config.format
-        ),
-        capabilities: config.capabilities && config.capabilities.length > 0
-          ? config.capabilities
-          : getCapabilitiesByCategory(
-              resolveModelCategory(
-                config.modelName,
-                config.category,
-                config.format
-              )
-            ),
-      }));
-      
-      // Save to the unified config system.
-      await configManager.setConfig('ai.models', backendConfigs);
-      
+      await configManager.updateConfig<Array<Record<string, unknown>>>('ai.models', (current) => {
+        const list = Array.isArray(current) ? current : [];
+        if (mutation?.clearAll) {
+          return [];
+        }
+        if (mutation?.deleteId) {
+          return list.filter(entry => entry.id !== mutation.deleteId);
+        }
+        if (mutation?.upsert) {
+          const idx = list.findIndex(entry => entry.id === mutation.upsert!.id);
+          if (idx >= 0) {
+            const next = [...list];
+            next[idx] = this.toBackendModelPatch(mutation.upsert, list[idx]);
+            return next;
+          }
+          return [...list, this.toBackendModelPatch(mutation.upsert)];
+        }
+        const existingById = new Map<string, Record<string, unknown>>();
+        for (const entry of list) {
+          if (typeof entry?.id === 'string') existingById.set(entry.id, entry);
+        }
+        return this.configs.map(config =>
+          this.toBackendModelPatch(config, existingById.get(config.id))
+        );
+      });
+
       this.notifyListeners();
     } catch (error) {
       log.error('Failed to save configs', error);
@@ -362,7 +393,7 @@ class ModelConfigManager {
     this.configs.push(newConfig);
     
     // Persist async.
-    this.saveConfigs().catch(error => {
+    this.saveConfigs({ upsert: newConfig }).catch(error => {
       log.error('Failed to save new config', error);
     });
     
@@ -373,10 +404,11 @@ class ModelConfigManager {
     const index = this.configs.findIndex(config => config.id === id);
     if (index === -1) return false;
 
-    this.configs[index] = { ...this.configs[index], ...updates };
+    const updated = { ...this.configs[index], ...updates };
+    this.configs[index] = updated;
     
     // Persist async.
-    this.saveConfigs().catch(error => {
+    this.saveConfigs({ upsert: updated }).catch(error => {
       log.error('Failed to update config', { configId: id, error });
     });
     
@@ -389,7 +421,7 @@ class ModelConfigManager {
 
     this.configs.splice(index, 1);
     
-    this.saveConfigs().catch(error => {
+    this.saveConfigs({ deleteId: id }).catch(error => {
       log.error('Failed to delete config', { configId: id, error });
     });
     
@@ -432,7 +464,7 @@ class ModelConfigManager {
 
   resetToDefault(): void {
     this.configs = [];
-    this.saveConfigs().catch(error => {
+    this.saveConfigs({ clearAll: true }).catch(error => {
       log.error('Failed to reset configs', error);
     });
   }

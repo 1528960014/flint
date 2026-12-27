@@ -46,6 +46,7 @@ vi.mock('@/shared/notification-system', () => ({
 
 vi.mock('@/infrastructure/i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
+  i18nService: { t: (key: string) => key, formatNumber: String },
 }));
 
 vi.mock('@/features/antigravity', () => ({

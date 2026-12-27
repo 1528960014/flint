@@ -15,7 +15,7 @@ interface Props {
 export function VoiceVocabularySubPage({ voice }: Props) {
   const { i18n } = useTranslation('settings');
   const copy = mediaCopy(i18n?.language);
-  const { vocabTerms, vocabState, refreshVocabulary, scanningWorkspace, addVocab, removeVocab, scanWorkspaceTerms } = voice;
+  const { vocabTerms, vocabState, refreshVocabulary, scanningWorkspace, isWorkspaceRemote, addVocab, removeVocab, scanWorkspaceTerms } = voice;
   const [term, setTerm] = useState('');
   const [aliases, setAliases] = useState('');
   const [feedback, setFeedback] = useState<VocabFeedback | null>(null);
@@ -41,6 +41,7 @@ export function VoiceVocabularySubPage({ voice }: Props) {
     try {
       const res = await scanWorkspaceTerms();
       if (res.kind === 'no-ws') setFeedback({ tone: 'muted', text: copy.vocabNoWorkspace });
+      else if (res.kind === 'remote-ws') setFeedback({ tone: 'muted', text: 'Remote workspaces are not supported for local vocabulary scanning.' });
       else if (res.kind === 'empty') setFeedback({ tone: 'muted', text: copy.vocabNoNewTerms });
       else if (res.kind === 'all-present') setFeedback({ tone: 'muted', text: copy.vocabAllPresent });
       else setFeedback({ tone: 'ok', text: copy.vocabImported(res.count) });
@@ -61,7 +62,8 @@ export function VoiceVocabularySubPage({ voice }: Props) {
             variant="primary"
             leadingIcon={<Sparkles size={14} aria-hidden="true" />}
             loading={scanningWorkspace}
-            disabled={scanningWorkspace}
+            disabled={scanningWorkspace || isWorkspaceRemote}
+            title={isWorkspaceRemote ? 'Remote workspaces are not supported for local vocabulary scanning.' : undefined}
             onClick={() => void handleScan()}
           >
             {scanningWorkspace ? copy.vocabScanning : copy.vocabScan}
@@ -79,26 +81,28 @@ export function VoiceVocabularySubPage({ voice }: Props) {
       >
         <div className="sv-voice-vocab-add">
           <Input
+            data-settings-draft="true"
             size="sm"
             value={term}
             aria-label={copy.vocabTermPlaceholder}
             placeholder={copy.vocabTermPlaceholder}
             onChange={e => setTerm(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                 e.preventDefault();
                 void handleAdd();
               }
             }}
           />
           <Input
+            data-settings-draft="true"
             size="sm"
             value={aliases}
             aria-label={copy.vocabAliasPlaceholder}
             placeholder={copy.vocabAliasPlaceholder}
             onChange={e => setAliases(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                 e.preventDefault();
                 void handleAdd();
               }

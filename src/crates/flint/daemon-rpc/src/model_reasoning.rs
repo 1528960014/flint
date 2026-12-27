@@ -73,12 +73,74 @@ pub(crate) fn config(
     {
         reasoning["presets"] = v.clone();
     }
+    let parsed_reasoning = if disabled {
+        None
+    } else {
+        match serde_json::from_value(reasoning.clone()) {
+            Ok(parsed) => Some(parsed),
+            Err(err) => {
+                log::warn!(
+                    "Model '{}' has invalid reasoning config field(s), attempting per-field recovery: {}",
+                    model_name,
+                    err
+                );
+                let mut recovered = json!({});
+                for key in ["catalog", "default_preset", "presets"] {
+                    if let Some(val) = reasoning.get(key) {
+                        let mut probe = recovered.clone();
+                        probe[key] = val.clone();
+                        if serde_json::from_value::<openbitfun_core::service::config::types::ReasoningConfig>(probe).is_ok() {
+                            recovered[key] = val.clone();
+                        } else {
+                            log::warn!(
+                                "Model '{}' dropped invalid reasoning.{} value",
+                                model_name,
+                                key
+                            );
+                        }
+                    }
+                }
+                if recovered.as_object().is_some_and(|m| m.is_empty()) {
+                    None
+                } else {
+                    serde_json::from_value(recovered).ok()
+                }
+            }
+        }
+    };
     let number = |names: &[&str]| {
         field(raw, names)
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| *n > 0)
     };
+    let category = match raw.get("category") {
+        None | Some(Value::Null) => Default::default(),
+        Some(v) => match serde_json::from_value(v.clone()) {
+            Ok(cat) => cat,
+            Err(err) => {
+                log::warn!("Model '{}' has invalid category ({}): {}", model_name, v, err);
+                Default::default()
+            }
+        },
+    };
+    let capabilities = raw["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| match serde_json::from_value(v.clone()) {
+            Ok(cap) => Some(cap),
+            Err(err) => {
+                log::warn!(
+                    "Model '{}' skipped invalid capability ({}): {}",
+                    model_name,
+                    v,
+                    err
+                );
+                None
+            }
+        })
+        .collect();
     AIModelConfig {
         provider: provider.into(),
         model_name: model_name.into(),
@@ -93,11 +155,7 @@ pub(crate) fn config(
             "max_output_tokens",
             "maxOutputTokens",
         ]),
-        reasoning: if disabled {
-            None
-        } else {
-            serde_json::from_value(reasoning).ok()
-        },
+        reasoning: parsed_reasoning,
         supported_reasoning_efforts: if disabled { Some(vec![]) } else { efforts },
         reasoning_off_strategy: field(raw, &["reasoning_off_strategy", "reasoningOffStrategy"])
             .and_then(Value::as_str)
@@ -111,13 +169,8 @@ pub(crate) fn config(
         )
         .and_then(Value::as_str)
         .map(str::to_owned),
-        category: serde_json::from_value(raw["category"].clone()).unwrap_or_default(),
-        capabilities: raw["capabilities"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| serde_json::from_value(v.clone()).ok())
-            .collect(),
+        category,
+        capabilities,
         ..Default::default()
     }
 }

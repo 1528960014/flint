@@ -17,8 +17,9 @@ interface TimeoutRowProps {
   allowTtftZero: boolean;
   disabled: boolean;
   syncExternal: (text: string) => void;
+  clearExternalEdit: () => void;
   saveNow: () => Promise<boolean>;
-  serverError: string | null;
+  getLatestServerError: () => string | null;
 }
 
 function TimeoutRow({
@@ -30,8 +31,9 @@ function TimeoutRow({
   allowTtftZero,
   disabled,
   syncExternal,
+  clearExternalEdit,
   saveNow,
-  serverError,
+  getLatestServerError,
 }: TimeoutRowProps) {
   const { min, max } = STREAM_TIMEOUTS[field];
   const draft = useBlurCommitDraft({
@@ -44,8 +46,9 @@ function TimeoutRow({
     onCommit: async text => {
       syncExternal(text);
       const ok = await saveNow();
-      if (!ok) throw new Error(serverError ?? '');
+      if (!ok) throw new Error(getLatestServerError() ?? '');
     },
+    onCancel: clearExternalEdit,
   });
 
   return (
@@ -110,8 +113,9 @@ export function StreamTimeoutsGroup() {
               allowTtftZero={controller.allowTtftZero}
               disabled={controller.isStreamTimeoutSaving}
               syncExternal={controller.setStreamTtftTimeoutInput}
+              clearExternalEdit={() => controller.clearFieldEdit('ttft')}
               saveNow={controller.handleSaveStreamTimeouts}
-              serverError={controller.streamTimeoutSaveError}
+              getLatestServerError={controller.getLatestSaveError}
             />
             <TimeoutRow
               id="models.idle"
@@ -122,8 +126,9 @@ export function StreamTimeoutsGroup() {
               allowTtftZero={false}
               disabled={controller.isStreamTimeoutSaving}
               syncExternal={controller.setStreamIdleTimeoutInput}
+              clearExternalEdit={() => controller.clearFieldEdit('idle')}
               saveNow={controller.handleSaveStreamTimeouts}
-              serverError={controller.streamTimeoutSaveError}
+              getLatestServerError={controller.getLatestSaveError}
             />
           </>
         )}

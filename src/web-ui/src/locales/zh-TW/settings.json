@@ -2,10 +2,7 @@
   "navigation": {
     "search": {
       "placeholder": "搜尋設定…",
-      "empty": "沒有匹配的設定",
-      "pageMatches": "已定位「{{query}}」· 目前頁面命中 {{count}} 項",
-      "pageNoMatches": "目前頁面未命中「{{query}}」，可在左側選擇其他符合頁面",
-      "clearFilter": "清除篩選"
+      "empty": "沒有匹配的設定"
     },
     "categories": {
       "application": "應用程式與環境",
@@ -16,8 +13,8 @@
     },
     "pages": {
       "general": {
-        "label": "一般與網路",
-        "description": "調整介面語言、啟動、更新、通知與網路代理"
+        "label": "一般",
+        "description": "調整介面語言、啟動、更新、休眠、視窗與通知行為"
       },
       "appearance": {
         "label": "外觀",
@@ -48,20 +45,20 @@
         "description": "設定圖像生成、語音輸入（STT）與即時語音通話"
       },
       "session": {
-        "label": "工作階段與多媒體",
-        "description": "設定新工作階段預設模式、壓縮、側問、語音輸入與圖像生成"
+        "label": "工作階段",
+        "description": "設定新工作階段預設模式、自動標題、提示詞建議與側問"
       },
       "memory": {
         "label": "記憶",
         "description": "管理長期記憶、統一向量檢索設定與記憶工作台"
       },
       "execution": {
-        "label": "執行與權限",
-        "description": "管理核准權限策略、Chief 編排、預算護欄、快捷動作與 Hooks"
+        "label": "編排與執行",
+        "description": "設定 Chief 總控編排、子智慧體並行與執行預算護欄"
       },
       "browserDesktopControl": {
-        "label": "裝置與遠控",
-        "description": "設定瀏覽器與桌面操控授權、SSH 遠端主機、行動伴侶與微信連線"
+        "label": "瀏覽器與桌面控制",
+        "description": "設定連結開啟方式與桌面操控授權，引擎維運收進進階"
       },
       "automation": {
         "label": "自動化",
@@ -72,8 +69,8 @@
         "description": "選擇智能體上網查找資料時使用的搜尋服務"
       },
       "mcp": {
-        "label": "工具與擴充",
-        "description": "連線 MCP 服務、設定網頁搜尋引擎、可選模組與 Skill 市集"
+        "label": "MCP",
+        "description": "連線 MCP 服務，為智能體提供外部工具與資料來源"
       },
       "acp": {
         "label": "ACP",
@@ -96,8 +93,8 @@
         "description": "檢視、還原或永久刪除已封存的會話"
       },
       "diagnostics": {
-        "label": "用量與診斷",
-        "description": "檢視模型呼叫統計、Token 用量，調整日誌記錄與報文診斷"
+        "label": "日誌與診斷",
+        "description": "調整日誌記錄、進階報文追蹤，匯出疑難排解資訊"
       },
       "input": {
         "label": "輸入與快捷鍵",
@@ -112,16 +109,16 @@
         "description": "設定新工作階段預設核准模式與全域工具權限規則"
       },
       "workspaceGit": {
-        "label": "開發與工作區",
-        "description": "設定編輯器、終端、工作區搜尋、Git 提交署名與 Worktree 隔離"
+        "label": "工作區與 Git",
+        "description": "設定檔案排除與編碼、搜尋、Git 提交署名與 Worktree 隔離"
       },
       "externalImport": {
         "label": "外部匯入",
         "description": "匯入並管理其他 AI 應用程式中的內容"
       },
       "storage": {
-        "label": "資料與儲存",
-        "description": "管理資料目錄、快照清理、設定備份匯入重設與已封存工作階段"
+        "label": "儲存空間",
+        "description": "檢視本機資料目錄與儲存用量並清理檔案快照"
       }
     },
     "views": {
@@ -132,38 +129,23 @@
     },
     "sections": {
       "updates": "應用程式更新",
-      "proxy": "網路代理",
       "text-selection": "文字選取",
       "message-sending": "訊息傳送",
       "shortcuts": "快捷鍵",
       "session": "工作階段預設行為",
-      "voice-input": "語音輸入",
       "memory": "記憶",
       "memoryWorkbench": "記憶工作台",
-      "permissions": "權限與安全",
       "chief": "總控編排 (Chief)",
-      "automation": "排程任務與自動化",
-      "editor": "編輯器",
-      "terminal": "終端",
       "workspace-search": "工作區搜尋",
       "worktrees": "Worktrees",
       "git": "Git 提交",
-      "mcp": "MCP 服務",
-      "web-search": "網頁搜尋",
-      "modules": "模組與外掛",
-      "desktop-control": "瀏覽器與桌面控制",
-      "remote-devices": "遠端裝置與 SSH",
       "quick-actions": "快捷動作",
       "hooks": "事件 Hooks",
       "desktop-cards": "小卡片",
       "sidebar-navigation": "左側導覽列",
       "btw": "側問",
-      "storage": "儲存與快照清理",
       "backup": "設定備份與重設",
-      "external-import": "從其他 AI 應用程式匯入",
-      "archived": "已歸檔會話",
-      "usage": "調用統計",
-      "diagnostics": "日誌與診斷"
+      "external-import": "從其他 AI 應用程式匯入"
     }
   },
   "changeGuard": {
@@ -239,7 +221,7 @@
     }
   },
   "ai": {
-    "title": "AI 設置",
+    "title": "AI 設定",
     "model": {
       "title": "模型",
       "select": "選擇模型",
@@ -259,7 +241,7 @@
     },
     "agent": {
       "title": "智能體",
-      "defaultAgent": "默認智能體",
+      "defaultAgent": "預設智能體",
       "customAgents": "自定義智能體"
     }
   },
@@ -267,7 +249,7 @@
     "title": "終端",
     "shell": {
       "title": "Shell",
-      "default": "默認 Shell",
+      "default": "預設 Shell",
       "profiles": "Shell 設定"
     },
     "display": {
@@ -297,10 +279,10 @@
     "search": "搜尋快捷鍵或鍵位…",
     "apply": "應用",
     "saving": "儲存中…",
-    "reset": "重設為默認",
+    "reset": "重設為預設",
     "resetConfirmTitle": "重設所有快捷鍵？",
     "resetConfirmMessage": "所有自訂鍵位將被清除並恢復為預設快捷鍵。",
-    "clickToRecord": "點擊錄製新的快捷鍵",
+    "clickToRecord": "點選錄製新的快速鍵",
     "recording": "按下新鍵位…",
     "revertChange": "撤銷此更改",
     "noResults": "未找到匹配的快捷鍵",
@@ -343,7 +325,7 @@
         "focusMergedHint": "錄製一次修飾鍵 + 任意數字 1–3；數字 1–3 對應從左到右的場景。",
         "openSession": "開啟智能體會話",
         "openGit": "開啟 Git",
-        "openSettings": "開啟設置",
+        "openSettings": "開啟設定",
         "openTerminal": "開啟終端"
       },
       "canvas": {
@@ -412,10 +394,10 @@
     },
     "data": {
       "title": "資料",
-      "export": "導出設置",
-      "import": "匯入設置",
-      "reset": "重設所有設置",
-      "resetConfirm": "確定要重設所有設置嗎？此操作不可撤銷。"
+      "export": "匯出設定",
+      "import": "匯入設定",
+      "reset": "重設所有設定",
+      "resetConfirm": "確定要重設所有設定嗎？此操作無法復原。"
     }
   },
   "about": {
@@ -460,7 +442,7 @@
     "testSuccess": "連接成功",
     "testFailed": "連接失敗",
     "noModels": "暫無模型設定",
-    "noModelsHint": "點擊上方按鈕新增您的第一個 AI 模型",
+    "noModelsHint": "點選上方按鈕新增您的第一個 AI 模型",
     "createFirst": "建立第一個設定",
     "noMatchingModels": "沒有找到匹配的模型",
     "searchPlaceholder": "搜尋模型名稱、提供商...",
@@ -566,7 +548,7 @@
       "text_chat": "處理所有文字對話、代碼生成、工具調用等任務",
       "image_understanding": "當主模型不支持圖片輸入時，用於分析和理解圖片內容",
       "image_generation": "根據文字描述生成圖片（如 DALL-E、Stable Diffusion）",
-      "search": "實時搜尋網絡資訊，提供最新資料支持",
+      "search": "即時搜尋網路資訊，提供最新資料支援",
       "speech_recognition": "將語音轉換為文字，支持語音輸入功能（如智譜 GLM-ASR）"
     }
   },
@@ -593,14 +575,14 @@
     "askModeDesc": "只讀模式，僅回答問題"
   },
   "agenticTools": {
-    "title": "工具設置",
+    "title": "工具設定",
     "subtitle": "設定智能體工具權限和行為",
     "fileOperations": "檔案操作",
     "fileOperationsDesc": "允許 AI 讀寫檔案",
     "terminalAccess": "終端訪問",
     "terminalAccessDesc": "允許 AI 執行終端命令",
-    "webSearch": "網絡搜尋",
-    "webSearchDesc": "允許 AI 搜尋網絡資訊",
+    "webSearch": "網路搜尋",
+    "webSearchDesc": "允許 AI 搜尋網路資訊",
     "browserControl": "瀏覽器控制",
     "browserControlDesc": "允許 AI 控制瀏覽器"
   },
@@ -643,7 +625,7 @@
   "terminalConfig": {
     "title": "終端",
     "subtitle": "設定集成終端",
-    "shell": "默認 Shell",
+    "shell": "預設 Shell",
     "fontSize": "字體大小",
     "fontFamily": "字體",
     "cursorStyle": "光標樣式",
@@ -654,8 +636,8 @@
       "title": "基礎設定"
     },
     "apiNetwork": {
-      "title": "API & 網絡",
-      "subtitle": "設定和管理系統中的 AI 模型，包括 API 密鑰、默認模型等設置"
+      "title": "API & 網路",
+      "subtitle": "設定和管理系統中的 AI 模型，包括 API 金鑰、預設模型等設定"
     },
     "learning": {
       "title": "學習 & 知識",
@@ -804,7 +786,7 @@
       "addDialogTitle": "新增 SSH 遠端主機",
       "loading": "正在讀取 SSH 連線…",
       "loadFailed": "無法讀取 SSH 主機清單",
-      "empty": "尚無已儲存的 SSH 主機，點擊右上角「新增主機」即可建立。",
+      "empty": "尚無已儲存的 SSH 主機，點選右上角「新增主機」即可建立。",
       "test": "測試",
       "delete": "刪除",
       "requiredFields": "請填寫主機位址與使用者名稱",
@@ -932,12 +914,17 @@
       "disconnectFailed": "中斷微信連線失敗",
       "loading": "正在讀取微信連線狀態…",
       "loadFailed": "無法讀取微信連線狀態",
-      "emptyDesc": "尚未連線微信。點擊「微信掃碼連線」使用本人微信掃一掃即可完成直連，首則訊息自動鎖定本人身分。",
+      "emptyDesc": "尚未連線微信。點選「微信掃碼連線」使用本人微信掃一掃即可完成直連，首則訊息自動鎖定本人身分。",
       "connectionStatusLabel": "線上狀態與單主隔離",
       "ownerBoundDesc": "已鎖定本人微信（{{peer}}），陌生人訊息將被自動忽略",
       "awaitingOwnerDesc": "已登入微信，請在手機微信傳送任意一則訊息給機器人以完成本人身分鎖定與額度啟用",
       "assistantLabel": "綁定預設助理",
       "assistantDesc": "微信傳來的訊息預設路由給該助理；對話中也可傳送 /switch 助理名 隨時切換",
+      "activeSessionLabel": "目前綁定對話",
+      "activeSessionDesc": "可在左側對話列表的右鍵或「…」選單中一鍵將微信切換至任意對話",
+      "activeSessionUnbound": "尚未綁定，下一則微信訊息將自動開啟新對話",
+      "autoFollowLabel": "桌面新建對話時自動切換微信",
+      "autoFollowDesc": "開啟後，在桌面端目前微信助理工作區新建對話時，微信會自動跟進至該新對話",
       "defaultAssistantOption": "主助理（預設）",
       "proactivePushLabel": "允許助理主動推送微信",
       "proactivePushDesc": "開啟後，助理可在背景任務完成或你明確要求時主動向你傳送微信訊息或檔案",
@@ -951,21 +938,16 @@
       "qrDialogTitle": "微信掃碼連線 Flint",
       "qrGenerating": "正在取得微信登入二維碼…",
       "qrImageAlt": "微信掃碼登入二維碼",
-      "qrUnavailable": "二維碼產生失敗，請點擊下方「重新整理二維碼」重試",
+      "qrUnavailable": "二維碼產生失敗，請點選下方「重新整理二維碼」重試",
       "qrStateWait": "請開啟手機微信掃一掃上方二維碼",
-      "qrStateScanned": "已掃碼，請在手機微信上點擊確認登入",
+      "qrStateScanned": "已掃碼，請在手機微信上點選確認登入",
       "qrStateRefreshed": "原二維碼已過期並自動重新整理，請重新掃碼",
       "qrStateNeedVerify": "請在下方輸入手機微信顯示的驗證碼",
       "qrStateConfirmed": "微信連線成功，正在同步狀態…",
       "qrFailed": "微信掃碼登入失敗，請重新取得二維碼",
       "verifyPlaceholder": "輸入微信驗證碼",
       "verifySubmit": "提交驗證",
-      "refreshQr": "重新整理二維碼",
-      "activeSessionLabel": "目前綁定對話",
-      "activeSessionDesc": "可在左側對話列表的右鍵或「…」選單中一鍵將微信切換至任意對話",
-      "activeSessionUnbound": "尚未綁定，下一則微信訊息將自動開啟新對話",
-      "autoFollowLabel": "桌面新建對話時自動切換微信",
-      "autoFollowDesc": "開啟後，在桌面端目前微信助理工作區新建對話時，微信會自動跟進至該新對話"
+      "refreshQr": "重新整理二維碼"
     }
   },
   "modulesExtra": {
@@ -975,7 +957,7 @@
     "backendPluginsTitle": "後端外掛宣告（GlobalConfig.plugin）",
     "backendPluginsDesc": "管理 OpenCode / Flint 後端外掛套件宣告，無需手動修改 app.json",
     "addPluginLabel": "新增後端外掛",
-    "addPluginDesc": "填寫外掛套件名稱或本機路徑後點擊新增",
+    "addPluginDesc": "填寫外掛套件名稱或本機路徑後點選新增",
     "addPluginBtn": "新增",
     "removePluginBtn": "移除",
     "pluginExists": "該後端外掛已在清單中",

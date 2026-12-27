@@ -1,5 +1,4 @@
-import { useEffect } from 'react';
-import { Code2, Terminal } from 'lucide-react';
+import { Code2, FolderGit2, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getInteractionMotion } from '@/shared/utils/motionPreference';
 import { labels } from '../../catalog/labels';
@@ -10,35 +9,24 @@ import { useSettingsStore } from '../../settingsStore';
 import type { SettingsPageProps } from '../../settingsTypes';
 import { openHome, useRoute } from '../navigation';
 import { SettingsDrillRow, SettingsPageHeader, SettingsRowGroup, SettingsSubPage } from '../primitives';
+import WorkspaceSettingsEntry from '../workspace/WorkspaceSettingsEntry';
 
 const DEVTOOLS_TRIGGERS: Readonly<Record<string, string>> = {
   editor: 'devtools.editor',
   terminal: 'devtools.terminal',
+  workspace: 'devtools.workspace',
 };
 
-/** Developer Tools v2: clean hub with drill-in sub-pages for Editor and Terminal. */
-export default function DevToolsPage(_props: SettingsPageProps) {
+/** Developer Tools v2: clean hub with drill-in sub-pages for Editor, Terminal and Workspace. */
+export default function DevToolsPage(props: SettingsPageProps) {
   const { i18n } = useTranslation('settings');
   const navLabels = labels(i18n?.language);
   const route = useRoute();
   const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
   const editorTitle = s('Editor', '编辑器', '編輯器');
   const terminalTitle = s('Terminal', '终端', '終端機');
+  const workspaceTitle = s('Workspace & Git', '工作区与 Git', '工作區與 Git');
   const activeSubPage = route.subPage && route.subPage in DEVTOOLS_TRIGGERS ? route.subPage : undefined;
-
-  useEffect(() => {
-    if (!activeSubPage) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openHome('devtools', DEVTOOLS_TRIGGERS[activeSubPage]);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeSubPage]);
 
   if (activeSubPage === 'editor') {
     return (
@@ -62,6 +50,14 @@ export default function DevToolsPage(_props: SettingsPageProps) {
             <TerminalSettingsPage embedded />
           </div>
         </div>
+      </SettingsSubPage>
+    );
+  }
+
+  if (activeSubPage === 'workspace') {
+    return (
+      <SettingsSubPage parent={navLabels.devtools} onBack={() => openHome('devtools', 'devtools.workspace')}>
+        <WorkspaceSettingsEntry {...props} />
       </SettingsSubPage>
     );
   }
@@ -91,6 +87,17 @@ export default function DevToolsPage(_props: SettingsPageProps) {
             { pageId: 'development.terminal' },
             getInteractionMotion(),
             { subPage: 'terminal', rowId: 'devtools.terminal' },
+          )}
+        />
+        <SettingsDrillRow
+          id="devtools.workspace"
+          title={workspaceTitle}
+          summary={s('Project rules, Git worktrees and workspace search', '项目规则、Git 工作树与工作区搜索', '專案規則、Git 工作樹與工作區搜尋')}
+          icon={<FolderGit2 size={16} aria-hidden="true" />}
+          onClick={() => useSettingsStore.getState().openDestination(
+            { pageId: 'development.workspace' },
+            getInteractionMotion(),
+            { subPage: 'workspace', rowId: 'devtools.workspace' },
           )}
         />
       </SettingsRowGroup>

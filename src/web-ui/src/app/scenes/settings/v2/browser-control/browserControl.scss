@@ -35,21 +35,24 @@
 .sv-bc-notice {
   margin: 0 16px 12px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--flint-sv-row-radius);
   font-size: var(--openbitfun-type-body-xs-font-size);
-  line-height: 1.45;
-  border: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  line-height: var(--openbitfun-type-body-xs-line-height);
+  overflow-wrap: anywhere;
+  border: var(--settings-hairline) solid var(--flint-sv-line);
   background: var(--openbitfun-color-surface-subtle);
   color: var(--openbitfun-color-content-secondary);
 
   &:first-child { margin-top: 12px; }
   &--warn {
-    border-color: color-mix(in srgb, var(--flint-sv-warm) 42%, transparent);
+    border-color: color-mix(in srgb, var(--flint-sv-warm) 36%, transparent);
+    background: color-mix(in srgb, var(--flint-sv-warm) 5%, transparent);
     color: var(--openbitfun-color-content-primary);
   }
   &--err {
-    border-color: color-mix(in srgb, var(--flint-status-danger, var(--openbitfun-color-content-danger)) 42%, transparent);
-    color: var(--flint-status-danger, var(--openbitfun-color-content-danger));
+    border-color: color-mix(in srgb, var(--flint-sv-danger) 35%, transparent);
+    background: color-mix(in srgb, var(--flint-sv-danger) 5%, transparent);
+    color: var(--flint-sv-danger);
   }
 }
 
@@ -62,18 +65,19 @@
 
 .sv-bc-progress__track {
   height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+  border-radius: var(--openbitfun-radius-pill);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
   overflow: hidden;
 }
 
 .sv-bc-progress__fill {
   width: 100%;
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--openbitfun-radius-pill);
   background: var(--flint-sv-accent);
   transform-origin: left center;
-  transition: transform 180ms var(--flint-sv-ease);
+  transition: transform var(--flint-dur-mid) var(--flint-ease-snappy);
+  will-change: transform;
 }
 
 .sv-bc-progress__meta {
@@ -98,7 +102,8 @@
   content: '';
   position: absolute;
   inset: 0 16px auto;
-  border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+  border-top: var(--settings-hairline) solid var(--flint-sv-line);
+  pointer-events: none;
 }
 
 .sv-bc-profile__meta {
@@ -119,6 +124,7 @@
 .sv-bc-profile__desc {
   margin-top: 3px;
   font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
   color: var(--flint-sv-muted);
   overflow-wrap: anywhere;
 }
@@ -144,7 +150,8 @@
     content: '';
     position: absolute;
     inset: 0 16px auto;
-    border-top: var(--settings-hairline, 1px) solid var(--flint-sv-line);
+    border-top: var(--settings-hairline) solid var(--flint-sv-line);
+    pointer-events: none;
   }
 }
 
@@ -157,9 +164,11 @@
 }
 
 .sv-bc-empty {
-  padding: 18px 16px;
+  padding: 28px 16px;
   font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
   color: var(--flint-sv-muted);
+  text-align: center;
 }
 
 @container (max-width: 560px) {
@@ -180,4 +189,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sv-bc-progress__fill { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .sv-bc-notice--warn,
+  .sv-bc-notice--err { border-color: CanvasText; }
 }

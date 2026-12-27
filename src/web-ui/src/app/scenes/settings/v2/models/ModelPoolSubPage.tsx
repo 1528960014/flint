@@ -46,7 +46,7 @@ export function ModelPoolSubPage({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [providerKey, setProviderKey] = useState('all');
-  const [pendingToggle, setPendingToggle] = useState<string | null>(null);
+  const [pendingToggles, setPendingToggles] = useState<Set<string>>(() => new Set());
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -88,7 +88,9 @@ export function ModelPoolSubPage({
       copy.deleteModelMsg(refs),
       { confirmText: copy.confirmDelete },
     );
-    if (confirmed) await onDeleteModel(model.id);
+    if (!confirmed) return;
+    try { await onDeleteModel(model.id); }
+    catch { notification.error(copy.saveFailed); }
   };
 
   return (
@@ -159,13 +161,13 @@ export function ModelPoolSubPage({
                 )}
                 <IconButton size="xs" variant="quiet" tone="danger" aria-label={copy.deleteModel}
                   icon={<Trash2 size={13} />} onClick={() => void handleDelete(model)} />
-                <Switch aria-label={model.model_name} checked={model.enabled} disabled={pendingToggle === id}
+                <Switch aria-label={model.model_name} checked={model.enabled} disabled={pendingToggles.has(id)}
                   onChange={e => {
                     if (!model.id) return;
                     const checked = e.target.checked;
-                    setPendingToggle(id);
+                    setPendingToggles(prev => { const next = new Set(prev); next.add(id); return next; });
                     void onToggleEnabled(model.id, checked).catch(() => notification.error(copy.saveFailed))
-                      .finally(() => setPendingToggle(null));
+                      .finally(() => setPendingToggles(prev => { const next = new Set(prev); next.delete(id); return next; }));
                   }} />
               </div>
             </div>

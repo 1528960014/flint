@@ -13,11 +13,11 @@
   [data-segment] + [data-segment] {
     margin-block-start: 4px;
     padding-block-start: 6px;
-    border-block-start: var(--settings-hairline, 1px) solid var(--flint-hairline, var(--openbitfun-color-border-subtle));
+    border-block-start: var(--settings-hairline) solid var(--flint-hairline);
   }
 
   [data-v2-page] {
-    transition: opacity var(--flint-dur-fast) var(--flint-ease-out);
+    transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   [data-v2-page][data-dim='true'] {
@@ -36,13 +36,16 @@
     min-width: 18px;
     height: 18px;
     padding-inline: 5px;
-    border-radius: var(--openbitfun-radius-pill, 999px);
+    border-radius: var(--openbitfun-radius-pill);
     font-size: var(--openbitfun-type-meta-font-size);
     font-variant-numeric: tabular-nums;
     font-weight: var(--openbitfun-type-label-sm-font-weight);
     line-height: var(--openbitfun-type-meta-line-height);
     color: var(--openbitfun-color-content-secondary);
     background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+    transition:
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   [data-openbitfun-state='active'] .sv-count {
@@ -58,7 +61,11 @@
     overflow: hidden;
 
     > .sv-sheet {
-      padding: 8px 10px 20px;
+      // Edge fades blend into the sidebar chrome, not the scene surface.
+      --flint-sv-fade-surface: var(--openbitfun-color-surface-chrome);
+      --sv-sheet-pad-block: 8px;
+
+      padding: var(--sv-sheet-pad-block) 10px 20px;
     }
   }
 
@@ -75,7 +82,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .openbitfun-settings-nav [data-v2-page] {
+  .openbitfun-settings-nav [data-v2-page],
+  .openbitfun-settings-nav .sv-count {
     transition: none;
   }
 }

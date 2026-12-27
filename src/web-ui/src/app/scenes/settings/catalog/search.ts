@@ -88,7 +88,7 @@ export function useResults(query: string): Groups {
   const active = !!query.trim();
   useEffect(() => {
     if (!active || !i18n) return;
-    const namespaces = new Set<string>(['settings', ...SETTINGS_PAGE_MANIFESTS.flatMap(page => page.namespaces ?? [])]);
+    const namespaces = new Set<string>(['settings', 'settingsV2', ...SETTINGS_PAGE_MANIFESTS.flatMap(page => page.namespaces ?? [])]);
     const refresh = (language: string, ns: string) => {
       if (i18n.languages.includes(language) && namespaces.has(ns)) invalidate(n => n + 1);
     };
@@ -99,7 +99,7 @@ export function useResults(query: string): Groups {
   }, [active, i18n, i18n?.language]);
   const index = useMemo(() => active && i18n ? buildSettingsSearchIndex(t, i18n, {
     desktop: isDesktopRuntime(), mac: isMacOSDesktopRuntime(),
-  }) : [], [t, i18n, active, revision]);
+  }) : [], [t, i18n, i18n?.language, active, revision]);
   return useMemo(() => {
     const results = findSettingsResults(index, query);
     const groups: Groups = new Map();

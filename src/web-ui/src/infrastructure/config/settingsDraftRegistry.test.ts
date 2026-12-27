@@ -263,4 +263,30 @@ describe('settingsDraftRegistry', () => {
     )).toBe(false);
     expect(getSettingsDraftSnapshot().pendingNavigation?.resourceLabels).toEqual(['Shortcuts']);
   });
+
+  it('publishes subPage updates, preserves explicit dialog owner, and times out stuck saving drafts', async () => {
+    vi.useFakeTimers();
+    const commit = vi.fn();
+    registerSettingsDraft({
+      id: 'owned-draft',
+      pageId: 'development.workspace',
+      subPage: 'general',
+      label: 'Workspace',
+      dirty: true,
+      saving: true,
+      save: vi.fn(async () => true),
+      discard: vi.fn(),
+    });
+    updateSettingsDraft('owned-draft', { subPage: 'git' });
+    expect(getSettingsDraftSnapshot().resources[0]?.subPage).toBe('git');
+
+    expect(requestSettingsDraftExit(['owned-draft'], commit, { owner: 'workspace-dialog' })).toBe(false);
+    expect(getSettingsDraftSnapshot().pendingNavigation?.owner).toBe('workspace-dialog');
+
+    const continuation = saveAndContinueSettingsNavigation();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(continuation).resolves.toBe(true);
+    expect(commit).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
 });

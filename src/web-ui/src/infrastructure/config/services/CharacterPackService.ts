@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/infrastructure/api/service-api/ApiClient';
+import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { createLogger } from '@/shared/utils/logger';
 import {
@@ -56,6 +57,9 @@ class CharacterPackServiceImpl {
   private cachedPacks: CharacterPackDescriptor[] = listRegisteredPackDescriptors();
   private listeners = new Set<() => void>();
   private configUnsubscribe: (() => void) | null = null;
+  private assistantEpoch = 0;
+  private subagentEpoch = 0;
+  private refreshEpoch = 0;
 
   private async ensureConfigSubscribed(): Promise<void> {
     if (this.configUnsubscribe) return;
@@ -153,6 +157,10 @@ class CharacterPackServiceImpl {
   }
 
   private async refreshInternal(): Promise<void> {
+    const scope = getActiveSurfaceScope();
+    const epoch = ++this.refreshEpoch;
+    const assistantEpochAtStart = this.assistantEpoch;
+    const subagentEpochAtStart = this.subagentEpoch;
     await this.ensureConfigSubscribed();
     const [packsResult, settingsResult] = await Promise.allSettled([
       isDesktopRuntime()
@@ -160,6 +168,7 @@ class CharacterPackServiceImpl {
         : Promise.resolve<CharacterPackDescriptor[]>([]),
       getAIExperienceConfigService().then((service) => service.getSettingsAsync()),
     ]);
+    if (!scope.isCurrent() || epoch !== this.refreshEpoch) return;
 
     if (packsResult.status === 'fulfilled' && Array.isArray(packsResult.value)) {
       registerUserCharacterPacks(packsResult.value);
@@ -171,11 +180,11 @@ class CharacterPackServiceImpl {
     if (settingsResult.status === 'fulfilled') {
       const nextAssistant = settingsResult.value.assistant_character_pack?.trim();
       const nextSubagent = settingsResult.value.subagent_character_pack?.trim();
-      if (nextAssistant) {
+      if (nextAssistant && assistantEpochAtStart === this.assistantEpoch) {
         this.assistantPackId = nextAssistant;
         writeCachedPackId(ASSISTANT_PACK_CACHE_KEY, nextAssistant);
       }
-      if (nextSubagent) {
+      if (nextSubagent && subagentEpochAtStart === this.subagentEpoch) {
         this.subagentPackId = nextSubagent;
         writeCachedPackId(SUBAGENT_PACK_CACHE_KEY, nextSubagent);
       }
@@ -188,6 +197,9 @@ class CharacterPackServiceImpl {
   async setAssistantPackId(packId: string): Promise<void> {
     const trimmed = packId.trim();
     if (!trimmed) return;
+    const scope = getActiveSurfaceScope();
+    const previous = this.assistantPackId;
+    const epoch = ++this.assistantEpoch;
     this.assistantPackId = trimmed;
     writeCachedPackId(ASSISTANT_PACK_CACHE_KEY, trimmed);
     this.notify();
@@ -198,12 +210,21 @@ class CharacterPackServiceImpl {
       });
     } catch (error) {
       log.warn('Failed to persist assistant_character_pack', error);
+      if (scope.isCurrent() && epoch === this.assistantEpoch) {
+        this.assistantPackId = previous;
+        writeCachedPackId(ASSISTANT_PACK_CACHE_KEY, previous);
+        this.notify();
+      }
+      throw error;
     }
   }
 
   async setSubagentPackId(packId: string): Promise<void> {
     const trimmed = packId.trim();
     if (!trimmed) return;
+    const scope = getActiveSurfaceScope();
+    const previous = this.subagentPackId;
+    const epoch = ++this.subagentEpoch;
     this.subagentPackId = trimmed;
     writeCachedPackId(SUBAGENT_PACK_CACHE_KEY, trimmed);
     this.notify();
@@ -214,6 +235,12 @@ class CharacterPackServiceImpl {
       });
     } catch (error) {
       log.warn('Failed to persist subagent_character_pack', error);
+      if (scope.isCurrent() && epoch === this.subagentEpoch) {
+        this.subagentPackId = previous;
+        writeCachedPackId(SUBAGENT_PACK_CACHE_KEY, previous);
+        this.notify();
+      }
+      throw error;
     }
   }
 

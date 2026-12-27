@@ -34,14 +34,18 @@ function LoggingSection() {
   ]);
   const [cachedRuntime] = useState(() => loggingRuntime.peek());
   const editRevision = useRef(0);
+  const messageTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const hasLoaded = useRef(seed.loaded && cachedRuntime !== undefined);
   const [configLevel, setConfigLevel] = useState<BackendLogLevel>(seed.get<BackendLogLevel | null>('app.logging.level', null) ?? cachedRuntime?.effectiveLevel ?? 'info');
   const [includeSensitiveDiagnostics, setIncludeSensitiveDiagnostics] = useState(seed.get('app.logging.include_sensitive_diagnostics', false) ?? false);
   const [flowChatDiagnostics, setFlowChatDiagnostics] = useState(seed.get('app.logging.flow_chat_diagnostics', false) ?? false);
+  const [flowChatLoadFailed, setFlowChatLoadFailed] = useState(false);
   const [modelExchangeMode, setModelExchangeMode] = useState<'off' | 'usage_only' | 'full'>(() => {
     const raw = seed.get<{ mode?: string } | null>('app.logging.model_exchange_tracing', null)?.mode;
     return raw === 'usage_only' || raw === 'full' ? raw : 'off';
   });
+  const [traceLoadFailed, setTraceLoadFailed] = useState(false);
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeLoggingInfo | null>(cachedRuntime ?? null);
   const [loading, setLoading] = useState(!hasLoaded.current);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -68,9 +72,27 @@ function LoggingSection() {
     [t]
   );
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (messageTimerRef.current !== null) {
+        window.clearTimeout(messageTimerRef.current);
+        messageTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const showMessage = useCallback((type: 'success' | 'error' | 'info', text: string) => {
+    if (!mountedRef.current) return;
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 3000);
+    if (messageTimerRef.current !== null) {
+      window.clearTimeout(messageTimerRef.current);
+    }
+    messageTimerRef.current = window.setTimeout(() => {
+      messageTimerRef.current = null;
+      if (mountedRef.current) setMessage(null);
+    }, 3000);
   }, []);
 
   const loadData = useCallback(async () => {
@@ -79,6 +101,8 @@ function LoggingSection() {
       setLoading(!hasLoaded.current);
       setLoadFailed(false);
 
+      let nextFlowChatFailed = false;
+      let nextTraceFailed = false;
       const [
         savedLevel,
         savedIncludeSensitiveDiagnostics,
@@ -88,28 +112,40 @@ function LoggingSection() {
       ] = await Promise.all([
         configManager.getConfig<BackendLogLevel>('app.logging.level'),
         configManager.getConfig<boolean>('app.logging.include_sensitive_diagnostics'),
-        configManager.getOptionalConfig<boolean>('app.logging.flow_chat_diagnostics').catch(() => undefined),
-        configManager.getOptionalConfig<{ mode?: string }>('app.logging.model_exchange_tracing').catch(() => undefined),
+        configManager.getOptionalConfig<boolean>('app.logging.flow_chat_diagnostics').catch(() => {
+          nextFlowChatFailed = true;
+          return undefined;
+        }),
+        configManager.getOptionalConfig<{ mode?: string }>('app.logging.model_exchange_tracing').catch(() => {
+          nextTraceFailed = true;
+          return undefined;
+        }),
         loggingRuntime.read(() => configAPI.getRuntimeLoggingInfo()),
       ]);
+      if (!mountedRef.current) return;
 
       if (revision === editRevision.current) {
         setConfigLevel(savedLevel || info.effectiveLevel || 'info');
         setIncludeSensitiveDiagnostics(savedIncludeSensitiveDiagnostics ?? false);
-        if (typeof savedFlowChatDiagnostics === 'boolean') {
+        setFlowChatLoadFailed(nextFlowChatFailed);
+        if (!nextFlowChatFailed && typeof savedFlowChatDiagnostics === 'boolean') {
           setFlowChatDiagnostics(savedFlowChatDiagnostics);
         }
-        const mode = savedModelExchangeTracing?.mode;
-        setModelExchangeMode(mode === 'usage_only' || mode === 'full' ? mode : 'off');
+        setTraceLoadFailed(nextTraceFailed);
+        if (!nextTraceFailed) {
+          const mode = savedModelExchangeTracing?.mode;
+          setModelExchangeMode(mode === 'usage_only' || mode === 'full' ? mode : 'off');
+        }
       }
       setRuntimeInfo(info);
       hasLoaded.current = true;
     } catch (error) {
       log.error('Failed to load logging config', error);
+      if (!mountedRef.current) return;
       setLoadFailed(true);
       if (hasLoaded.current) setMessage({ type: 'error', text: t('logging.messages.loadFailed') });
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [t]);
 
@@ -127,19 +163,28 @@ function LoggingSection() {
 
       try {
         await configManager.setConfig('app.logging.level', nextLevel);
+      } catch (error) {
+        if (mountedRef.current) setConfigLevel(previousLevel);
+        log.error('Failed to update logging level', { nextLevel, error });
+        showMessage('error', t('logging.messages.saveFailed'));
+        if (mountedRef.current) setSaving(false);
+        return;
+      }
 
+      try {
         const info = await configAPI.getRuntimeLoggingInfo();
+        if (!mountedRef.current) return;
         setRuntimeInfo(info);
         showMessage(
           info.effectiveLevel === nextLevel ? 'success' : 'info',
           t(loggingLevelSavedMessageKey(info.effectiveLevel, nextLevel), { level: info.effectiveLevel }),
         );
       } catch (error) {
-        setConfigLevel(previousLevel);
-        log.error('Failed to update logging level', { nextLevel, error });
-        showMessage('error', t('logging.messages.saveFailed'));
+        // Primary config write already succeeded; do not roll back on refresh failure.
+        log.warn('Failed to refresh runtime logging info after save', { nextLevel, error });
+        showMessage('info', t(loggingLevelSavedMessageKey(nextLevel, nextLevel), { level: nextLevel }));
       } finally {
-        setSaving(false);
+        if (mountedRef.current) setSaving(false);
       }
     },
     [configLevel, showMessage, t]
@@ -186,16 +231,27 @@ function LoggingSection() {
 
   const handleExportDiagnostics = useCallback(async () => {
     setExportConfirmOpen(false);
+    let bundlePath: string;
     try {
       setExportingDiagnostics(true);
       const result = await configAPI.exportDiagnosticsBundle();
+      bundlePath = result.bundlePath;
       showMessage('success', t('logging.messages.diagnosticsExported'));
-      await workspaceAPI.revealInExplorer(result.bundlePath);
     } catch (error) {
       log.error('Failed to export diagnostics bundle', { error });
       showMessage('error', peerHostRefusalMessage(error, t) ?? t('logging.messages.diagnosticsExportFailed'));
+      if (mountedRef.current) setExportingDiagnostics(false);
+      return;
+    }
+
+    try {
+      await workspaceAPI.revealInExplorer(bundlePath);
+    } catch (error) {
+      // Export already succeeded; report reveal failure separately.
+      log.warn('Failed to reveal exported diagnostics bundle', { bundlePath, error });
+      showMessage('error', peerHostRefusalMessage(error, t) ?? t('logging.messages.openFailed'));
     } finally {
-      setExportingDiagnostics(false);
+      if (mountedRef.current) setExportingDiagnostics(false);
     }
   }, [showMessage, t]);
 
@@ -321,7 +377,7 @@ function LoggingSection() {
               <Select
                 size="sm"
                 value={modelExchangeMode}
-                disabled={saving}
+                disabled={saving || traceLoadFailed}
                 options={[
                   { value: 'off', label: tSettings('diagnosticsExtra.modeOff', { defaultValue: '关闭' }) },
                   { value: 'usage_only', label: tSettings('diagnosticsExtra.modeUsageOnly', { defaultValue: '仅记录用量' }) },
@@ -350,7 +406,7 @@ function LoggingSection() {
             >
               <Switch
                 checked={flowChatDiagnostics}
-                disabled={saving}
+                disabled={saving || flowChatLoadFailed}
                 onChange={(e) => {
                   const next = e.target.checked;
                   const previous = flowChatDiagnostics;

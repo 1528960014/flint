@@ -105,6 +105,7 @@ export function createWaveController({
       }
       syncKeepAlive();
       getStageRenderer().renderNowPlaying();
+      getStageRenderer().renderSidePanel(false);
       getSurfaceBridge().pushSurfaces(true);
       return { playing: state.playing, title: t.title };
     },
@@ -114,6 +115,7 @@ export function createWaveController({
         engine.setAmbienceActive(false);
         syncKeepAlive();
         getStageRenderer().renderNowPlaying();
+        getStageRenderer().renderSidePanel(false);
         getSurfaceBridge().pushSurfaces(true);
         return { playing: false, ambienceSolo: false };
       }
@@ -143,8 +145,7 @@ export function createWaveController({
     setVolume(vol) {
       if (typeof vol !== 'number' || !Number.isFinite(vol)) return { volume: state.volume };
       state.volume = engine.setVolume(vol);
-      const slider = document.getElementById('wave-volume');
-      if (slider) slider.value = String(Math.round(state.volume * 100));
+      getStageRenderer().syncVolumeVisual?.();
       scheduleSavePrefs();
       return { volume: Number(state.volume.toFixed(2)) };
     },

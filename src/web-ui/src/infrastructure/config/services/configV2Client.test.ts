@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   setConfig: vi.fn(),
   resetConfig: vi.fn(),
   clearCache: vi.fn(),
+  notifyExternalPathsChanged: vi.fn(),
 }));
 
 vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({
@@ -15,6 +16,7 @@ vi.mock('./ConfigManager', () => ({
     setConfig: mocks.setConfig,
     resetConfig: mocks.resetConfig,
     clearCache: mocks.clearCache,
+    notifyExternalPathsChanged: mocks.notifyExternalPathsChanged,
   },
 }));
 
@@ -34,7 +36,10 @@ describe('configV2Client', () => {
     const res = await patchConfigWithFallback([{ path: 'ai.max_rounds', op: 'set', value: 200 }], 2);
     expect(res).toEqual({ revision: 3, effective_values: { 'ai.max_rounds': 200 } });
     expect(mocks.setConfig).not.toHaveBeenCalled();
-    expect(mocks.clearCache).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyExternalPathsChanged).toHaveBeenCalledWith(
+      ['ai.max_rounds'],
+      { 'ai.max_rounds': 200 },
+    );
   });
 
   it('falls back to legacy setConfig/resetConfig on older hosts without patch_config', async () => {

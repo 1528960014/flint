@@ -100,8 +100,16 @@ function ProxyRows({ proxy, onSaved }: { proxy: ProxyConfig; onSaved: (value: Pr
       }
       try {
         await patchConfigWithFallback([{ path: PATH, op: 'set', value: next }]);
-      } catch {
-        // Transport errors may include the serialized credential payload.
+      } catch (error) {
+        // Transport errors may include the serialized credential payload; only expose safe conflict hints.
+        const rawCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+        const rawMsg = error instanceof Error ? error.message : '';
+        const isConflict = rawCode === 'CONFLICT'
+          || rawCode === 'revision_conflict'
+          || /revision.?conflict|stale.?revision|409/i.test(`${rawCode} ${rawMsg}`);
+        if (isConflict) {
+          throw new Error(copy('proxyConflict'));
+        }
         throw new Error(models('messages.saveFailed'));
       }
       scope.assertCurrent();

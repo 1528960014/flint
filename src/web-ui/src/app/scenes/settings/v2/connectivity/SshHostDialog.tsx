@@ -24,6 +24,9 @@ export function SshHostDialog({ close, refresh }: { close: () => void; refresh: 
     const host = draft.host.trim();
     const username = draft.username.trim();
     if (!host || !username) throw new Error(t('remoteDevices.ssh.requiredFields'));
+    if (!Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
+      throw new Error(connectivityCopy(i18n.language)('invalidPort'));
+    }
     const endpoint = { host, username, port: draft.port };
     const profiles = await sshApi.listSavedConnections();
     scope.assertCurrent();

@@ -7,6 +7,7 @@ import {
   type FingerprintBrowserStatus,
   type LaunchMode,
 } from '@/infrastructure/api/service-api/FingerprintBrowserAPI';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { createLogger } from '@/shared/utils/logger';
 
 const log = createLogger('useFingerprintBrowser');
@@ -27,21 +28,36 @@ export function useFingerprintBrowser(onStatusChanged?: () => void) {
   const [progress, setProgress] = useState<FingerprintBrowserDownloadProgress | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const localPathRef = useRef('');
+  const refreshSeq = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeq.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    const seq = ++refreshSeq.current;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const next = await fingerprintBrowserAPI.getStatus();
+      if (!mountedRef.current || seq !== refreshSeq.current) return;
       setStatus(next);
       if (next.customExecutablePath && !localPathRef.current) {
         localPathRef.current = next.customExecutablePath;
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeq.current) return;
       log.error('fingerprint_browser_get_status failed', err);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === refreshSeq.current) setLoading(false);
     }
   }, []);
 
@@ -90,10 +106,17 @@ export function useFingerprintBrowser(onStatusChanged?: () => void) {
     return next;
   }), [runAction]);
 
-  const uninstall = useCallback(() => runAction(async () => {
-    localPathRef.current = '';
-    return fingerprintBrowserAPI.uninstall(true);
-  }), [runAction]);
+  const uninstall = useCallback(async () => {
+    const confirmed = await confirmDanger(
+      'Uninstall browser kernel?',
+      'This removes the downloaded fingerprint browser kernel from this device.',
+    );
+    if (!confirmed) return false;
+    return runAction(async () => {
+      localPathRef.current = '';
+      return fingerprintBrowserAPI.uninstall(true);
+    });
+  }, [runAction]);
 
   const importLocal = useCallback((path: string) => runAction(async () => {
     if (!path.trim()) return;
@@ -120,7 +143,8 @@ export function useFingerprintBrowser(onStatusChanged?: () => void) {
   const launchProfile = useCallback((profileId: string, mode: LaunchMode) => runAction(async () => {
     const instance = await fingerprintBrowserAPI.launchProfile({ profileId, mode, headed: mode === 'login' });
     await refresh();
-    if (instance.cdpUrl) setInfo(instance.cdpUrl);
+    const endpoint = instance.cdpUrl || instance.bidiUrl;
+    if (endpoint && mountedRef.current) setInfo(endpoint);
   }), [refresh, runAction]);
 
   const stopProfile = useCallback((profileId: string) => runAction(async () => {
@@ -128,8 +152,14 @@ export function useFingerprintBrowser(onStatusChanged?: () => void) {
     await refresh();
   }), [refresh, runAction]);
 
-  const deleteProfile = useCallback((profileId: string) =>
-    runAction(() => fingerprintBrowserAPI.deleteProfile(profileId, true)), [runAction]);
+  const deleteProfile = useCallback(async (profileId: string, profileName?: string) => {
+    const confirmed = await confirmDanger(
+      `Delete profile "${profileName || profileId}"?`,
+      'This will permanently delete this browser profile and its cookies/storage.',
+    );
+    if (!confirmed) return false;
+    return runAction(() => fingerprintBrowserAPI.deleteProfile(profileId, true));
+  }, [runAction]);
 
   const openRuntimeDir = useCallback(async () => {
     try {

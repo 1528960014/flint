@@ -9,6 +9,7 @@ import {
   removeProviderModelConfigs,
 } from '@/infrastructure/config/services/modelConfigs';
 import type { AIModelConfig, DefaultModelsConfig, TaskModelsConfig } from '@/infrastructure/config/types';
+import { pruneChannelReferences } from '@/infrastructure/config/components/modelRouting';
 import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer-device/deviceSurface';
 import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { modelNameLookupKey, uniqModelNames } from '../../pages/ai/modelSettingsDraftHelpers';
@@ -150,9 +151,10 @@ export function useModelsData() {
   }, [scope]);
 
   const deleteModel = useCallback(async (modelId: string) => {
-    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => (
-      (current ?? []).filter(item => item.id !== modelId)
-    ));
+    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => {
+      const remaining = (current ?? []).filter(item => item.id !== modelId);
+      return pruneChannelReferences(remaining, new Set([modelId]));
+    });
     if (scope.isCurrent()) {
       setModels(next);
       setTestResults(prev => {
@@ -164,9 +166,11 @@ export function useModelsData() {
   }, [scope]);
 
   const deleteProvider = useCallback(async (groupKey: string) => {
-    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => (
-      removeProviderModelConfigs(current ?? [], groupKey).remaining
-    ));
+    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => {
+      const { remaining, removed } = removeProviderModelConfigs(current ?? [], groupKey);
+      const removedIds = new Set(removed.map(item => item.id).filter((id): id is string => Boolean(id)));
+      return pruneChannelReferences(remaining, removedIds);
+    });
     if (scope.isCurrent()) setModels(next);
   }, [scope]);
 
@@ -299,6 +303,13 @@ export function useModelsData() {
     if (scope.isCurrent()) setModels(next);
   }, [scope]);
 
+  const updateModel = useCallback(async (id: string, patch: Partial<AIModelConfig>) => {
+    const next = await configManager.updateConfig<AIModelConfig[]>('ai.models', current => (
+      (current ?? []).map(item => (item.id === id ? { ...item, ...patch } : item))
+    ));
+    if (scope.isCurrent()) setModels(next);
+  }, [scope]);
+
   return {
     scope,
     models,
@@ -321,5 +332,6 @@ export function useModelsData() {
     addModelsToProvider,
     addModelToProvider,
     updateProviderConnection,
+    updateModel,
   };
 }

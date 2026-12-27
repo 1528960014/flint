@@ -1,6 +1,6 @@
  
 
-import { OverlayLayer, OverlayRegion, ScrollArea, useHasModalOverlay } from '@openbitfun/ui';
+import { OverlayLayer, OverlayRegion, ScrollArea } from '@openbitfun/ui';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Notification } from '../types';
 import { useActiveNotifications } from '../hooks/useNotificationState';
@@ -20,9 +20,8 @@ const NotificationPresence: React.FC<NotificationPresenceProps> = ({ notificatio
   const [exitAccessibilityApplied, setExitAccessibilityApplied] = useState(false);
   const [interactionPaused, setInteractionPaused] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const modalOpen = useHasModalOverlay();
   const remainingDuration = useRef(notification.duration ?? 0);
-  const isPaused = isExiting || modalOpen || interactionPaused || hovered;
+  const isPaused = isExiting || interactionPaused || hovered;
 
   useEffect(() => {
     if (isPaused || remainingDuration.current <= 0) return;
@@ -145,7 +144,7 @@ export const NotificationContainer: React.FC<React.PropsWithChildren> = ({ child
           {presentedNotifications.map(notification => {
             const isExiting = !visibleIds.has(notification.id);
             return (
-              <OverlayLayer key={notification.id} passive open={!isExiting}>
+              <OverlayLayer key={notification.id} passive inertExempt open={!isExiting}>
                 <NotificationPresence notification={notification} isExiting={isExiting} />
               </OverlayLayer>
             );

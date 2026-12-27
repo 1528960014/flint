@@ -65,6 +65,7 @@ const CHAT_INPUT_DRILLS: Readonly<Record<string, string>> = {
 const DEVTOOLS_DRILLS: Readonly<Record<string, string>> = {
   editor: 'devtools.editor',
   terminal: 'devtools.terminal',
+  workspace: 'devtools.workspace',
 };
 
 /** Resolve the parent DrillRow id so returning from a sub-page restores focus cleanly. */

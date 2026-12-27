@@ -21,6 +21,7 @@ export interface OverlayLayerRegistration {
   open: boolean;
   modal: boolean;
   passive: boolean;
+  inertExempt?: boolean;
 }
 
 export interface OverlayFocusRegistration {
@@ -78,9 +79,10 @@ export class OverlayLayerStack {
     };
   }
 
-  updateLayer(id: symbol, values: Pick<OverlayLayerRegistration, "open" | "modal" | "passive">): void {
+  updateLayer(id: symbol, values: Pick<OverlayLayerRegistration, "open" | "modal" | "passive" | "inertExempt">): void {
     const layer = this.layers.get(id);
-    if (!layer || (layer.open === values.open && layer.modal === values.modal && layer.passive === values.passive)) return;
+    if (!layer || (layer.open === values.open && layer.modal === values.modal && layer.passive === values.passive
+      && Boolean(layer.inertExempt) === Boolean(values.inertExempt))) return;
     if (!layer.open && values.open) {
       layer.sequence = this.reserveSequence();
       layer.activationFocus = this.ownerDocument?.activeElement as HTMLElement | null;
@@ -117,9 +119,18 @@ export class OverlayLayerStack {
     const layer = this.layers.get(id);
     return !layer || this.ancestorsOpen(layer);
   }
-  canPresent(parentId?: symbol): boolean {
+  canPresent(parentId?: symbol, exempt = false): boolean {
+    if (exempt) return true;
     const modal = this.topModal();
     return !modal || this.isDescendant(parentId, modal.id);
+  }
+
+  private isInertExemptNode(target: Node | null): boolean {
+    if (!target) return false;
+    const layer = this.getLayerForElement(target);
+    if (layer?.inertExempt) return true;
+    const element = target.nodeType === 1 ? target as Element : target.parentElement;
+    return Boolean(element?.closest('[data-openbitfun-inert-exempt="true"]'));
   }
 
   register(descriptor: OverlayLayerDescriptor): () => void {
@@ -347,6 +358,7 @@ export class OverlayLayerStack {
     event.stopPropagation();
   };
   private handlePointerDown = (event: PointerEvent) => {
+    if (this.isInertExemptNode(event.target as Node | null)) return;
     const top = this.interactionTop(event.target as Node | null);
     this.pointerGesture = { target: event.target, top };
     const descriptor = this.topDismissible(undefined, top);
@@ -375,7 +387,8 @@ export class OverlayLayerStack {
   };
   private handleFocusIn = (event: FocusEvent) => {
     const scope = this.trappingScope(), target = event.target as Node | null;
-    if (this.redirectingFocus || !scope || !target?.nodeType || this.inFocusDomain(target, scope)) return;
+    if (this.redirectingFocus || !scope || !target?.nodeType || this.inFocusDomain(target, scope)
+      || this.isInertExemptNode(target)) return;
     this.redirectingFocus = true;
     this.focusFirst(this.topFocusScope() ?? scope);
     this.redirectingFocus = false;
@@ -385,10 +398,12 @@ export class OverlayLayerStack {
     const modal = this.topModal(), hidden = new Set<HTMLElement>();
     if (modal && this.ownerDocument?.defaultView) {
       const HTMLElementType = this.ownerDocument.defaultView.HTMLElement;
-      const allowed = this.orderedLayers().filter(layer => this.isDescendant(layer.id, modal.id)).map(layer => layer.element);
+      const allowed = this.orderedLayers()
+        .filter(layer => this.isDescendant(layer.id, modal.id) || Boolean(layer.inertExempt))
+        .map(layer => layer.element);
       const visit = (parent: Element) => Array.from(parent.children).forEach(child => {
-        if (!(child instanceof HTMLElementType) || allowed.includes(child)) return;
-        if (allowed.some(element => child.contains(element))) visit(child);
+        if (!(child instanceof HTMLElementType) || allowed.includes(child) || child.hasAttribute("data-openbitfun-inert-exempt")) return;
+        if (allowed.some(element => child.contains(element)) || child.querySelector('[data-openbitfun-inert-exempt="true"]')) visit(child);
         else hidden.add(child);
       });
       visit(this.ownerDocument.body);
@@ -408,10 +423,14 @@ export class OverlayLayerStack {
     });
   }
   private changed(): void {
-    this.orderedLayers().forEach((layer, index) => {
-      layer.element.style.zIndex = String(index + 1);
+    const ordered = this.orderedLayers();
+    let exemptRank = 0;
+    ordered.forEach((layer, index) => {
+      layer.element.style.zIndex = layer.inertExempt
+        ? String(ordered.length + 1 + (++exemptRank))
+        : String(index + 1);
       layer.element.dataset.openbitfunOverlayState = layer.open ? "open" : "exiting";
-      layer.element.hidden = !this.ancestorsOpen(layer);
+      layer.element.hidden = !layer.inertExempt && !this.ancestorsOpen(layer);
       layer.element.style.pointerEvents = layer.modal && !layer.open ? "auto" : "none";
     });
     this.reconcileInert();

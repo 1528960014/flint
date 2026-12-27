@@ -37,6 +37,9 @@ function TerminalSection() {
   const seeded = seed.get<RawTerminalConfig | null>('terminal', null);
   const [cachedRuntime] = useState(() => shellInventory.peek());
   const editRevision = useRef(0);
+  const lastSavedFontFamilyRef = useRef(seeded?.font_family ?? '');
+  const messageTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const hasLoaded = useRef(seed.loaded && cachedRuntime !== undefined);
 
   const [defaultShell, setDefaultShell] = useState<string>(seeded?.default_shell ?? '');
@@ -52,9 +55,27 @@ function TerminalSection() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (messageTimerRef.current !== null) {
+        window.clearTimeout(messageTimerRef.current);
+        messageTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const showMessage = useCallback((type: 'success' | 'error' | 'info', text: string) => {
+    if (!mountedRef.current) return;
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 3000);
+    if (messageTimerRef.current !== null) {
+      window.clearTimeout(messageTimerRef.current);
+    }
+    messageTimerRef.current = window.setTimeout(() => {
+      messageTimerRef.current = null;
+      if (mountedRef.current) setMessage(null);
+    }, 3000);
   }, []);
 
   const loadData = useCallback(async () => {
@@ -67,10 +88,13 @@ function TerminalSection() {
         configManager.getConfig<RawTerminalConfig>('terminal'),
         shellInventory.read(() => getTerminalService().getAvailableShells()),
       ]);
+      if (!mountedRef.current) return;
 
       if (revision === editRevision.current) {
+        const nextFontFamily = terminalConfig?.font_family ?? '';
+        lastSavedFontFamilyRef.current = nextFontFamily;
         setDefaultShell(terminalConfig?.default_shell || '');
-        setFontFamily(terminalConfig?.font_family ?? '');
+        setFontFamily(nextFontFamily);
         setFontSize(terminalConfig?.font_size ?? 14);
         setCursorStyle(terminalConfig?.cursor_style ?? 'block');
         setCursorBlink(terminalConfig?.cursor_blink ?? true);
@@ -81,10 +105,11 @@ function TerminalSection() {
       hasLoaded.current = true;
     } catch (error) {
       log.error('Failed to load terminal config data', error);
+      if (!mountedRef.current) return;
       setLoadFailed(true);
       if (hasLoaded.current) setMessage({ type: 'error', text: t('terminal.messages.loadFailed') });
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [t]);
 
@@ -97,13 +122,16 @@ function TerminalSection() {
     setSaving(true);
     try {
       await configManager.setConfig(`terminal.${field}`, value);
+      if (field === 'font_family') {
+        lastSavedFontFamilyRef.current = typeof value === 'string' ? value : '';
+      }
       showMessage('success', t('terminal.messages.updated'));
     } catch (error) {
       log.error('Failed to save terminal field', { field, value, error });
       showMessage('error', t('terminal.messages.saveFailed'));
-      void loadData();
+      if (mountedRef.current) void loadData();
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }, [loadData, showMessage, t]);
 
@@ -180,7 +208,12 @@ function TerminalSection() {
               disabled={saving}
               placeholder="Cascadia Code, Fira Code"
               onChange={(e) => setFontFamily(e.target.value)}
-              onBlur={() => void saveField('font_family', fontFamily.trim())}
+              onBlur={() => {
+                const next = fontFamily.trim();
+                if (next !== lastSavedFontFamilyRef.current) {
+                  void saveField('font_family', next);
+                }
+              }}
             />
           </ConfigPageRow>
 

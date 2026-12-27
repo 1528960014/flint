@@ -443,16 +443,21 @@ const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hid
     setSaving(true);
     setSaveError(null);
     try {
-      // 1. Read existing stored overrides so previous sessions' changes are not lost
+      // 1. Read existing stored overrides so previous sessions' changes are not lost.
+      // Only treat explicit missing-path errors as first use; never overwrite history on read failure.
       let existingOverrides: KeybindingOverrides = {};
       try {
         const raw = await configManager.getConfig('app.keybindings');
         existingOverrides = parseStoredKeybindings(raw);
-      } catch {
-        // First use — no stored overrides yet
+      } catch (readErr) {
+        const msg = readErr instanceof Error ? readErr.message : String(readErr);
+        if (!/Config path not found|not found/i.test(msg)) {
+          throw readErr;
+        }
       }
 
       // 2. Build overrides map from this session's pending changes
+      const isMac = typeof navigator !== 'undefined' && navigator.platform.toUpperCase().includes('MAC');
       const pendingOverrides: KeybindingOverrides = {};
       for (const [id, change] of Object.entries(pendingChanges)) {
         pendingOverrides[id] = {
@@ -460,6 +465,7 @@ const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hid
           ...(change.ctrl ? { ctrl: true } : {}),
           ...(change.shift ? { shift: true } : {}),
           ...(change.alt ? { alt: true } : {}),
+          ...(isMac ? { meta: false } : {}),
         };
       }
 
@@ -517,7 +523,7 @@ const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hid
   const formatKey = (reg: ShortcutRegistration, pending?: PendingChange): string => {
     const isMac = navigator.platform.toUpperCase().includes('MAC');
     const cfg: ShortcutConfig = pending
-      ? { ...reg.config, key: pending.key, ctrl: pending.ctrl, shift: pending.shift, alt: pending.alt }
+      ? { ...reg.config, key: pending.key, ctrl: pending.ctrl, shift: pending.shift, alt: pending.alt, ...(isMac ? { meta: false } : {}) }
       : reg.config;
     const parts: string[] = [];
     const primaryMod = isMac ? cfg.ctrl || cfg.meta : cfg.ctrl;
@@ -536,38 +542,6 @@ const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hid
       || registration.id.toLowerCase().includes(query)
       || formatKey(registration, pendingChanges[registration.id]).toLowerCase().includes(query);
   });
-
-  /** Whether the merged SceneBar row matches the current search query */
-  const mergedSceneRowVisible = useMemo(() => {
-    const hasRegs = displayRegistrations.some((r) => MERGED_SCENE_FOCUS_IDS.has(r.id));
-    if (!hasRegs) return false;
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const hay = [
-      t('keyboard.shortcuts.scene.focusMerged'),
-      t('keyboard.shortcuts.scene.focusMergedHint'),
-      t('keyboard.mergedNonUniform'),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return hay.includes(q);
-  }, [displayRegistrations, searchQuery, t]);
-
-  /** Whether the merged canvas-tab row matches the current search query */
-  const mergedTabSwitchRowVisible = useMemo(() => {
-    const hasRegs = displayRegistrations.some((r) => MERGED_TAB_SWITCH_IDS.has(r.id));
-    if (!hasRegs) return false;
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const hay = [
-      t('keyboard.shortcuts.tab.switchMerged'),
-      t('keyboard.shortcuts.tab.switchMergedHint'),
-      t('keyboard.mergedNonUniform'),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return hay.includes(q);
-  }, [displayRegistrations, searchQuery, t]);
 
   const mergedSceneKeyLabel = useMemo(() => {
     const firstId = SCENE_FOCUS_ORDER[0];
@@ -590,6 +564,42 @@ const KeyboardShortcutsSection: React.FC<KeyboardShortcutsSectionProps> = ({ hid
     const cfg = getEffectiveConfig(reg, pendingChanges[firstId]);
     return formatMergedRangeLabel(cfg, '1–9');
   }, [displayRegistrations, pendingChanges, t]);
+
+  /** Whether the merged SceneBar row matches the current search query */
+  const mergedSceneRowVisible = useMemo(() => {
+    const sceneRegs = displayRegistrations.filter((r) => MERGED_SCENE_FOCUS_IDS.has(r.id));
+    if (sceneRegs.length === 0) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      t('keyboard.shortcuts.scene.focusMerged'),
+      t('keyboard.shortcuts.scene.focusMergedHint'),
+      t('keyboard.mergedNonUniform'),
+      mergedSceneKeyLabel,
+      ...sceneRegs.map((r) => formatKey(r, pendingChanges[r.id])),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }, [displayRegistrations, formatKey, mergedSceneKeyLabel, pendingChanges, searchQuery, t]);
+
+  /** Whether the merged canvas-tab row matches the current search query */
+  const mergedTabSwitchRowVisible = useMemo(() => {
+    const tabRegs = displayRegistrations.filter((r) => MERGED_TAB_SWITCH_IDS.has(r.id));
+    if (tabRegs.length === 0) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      t('keyboard.shortcuts.tab.switchMerged'),
+      t('keyboard.shortcuts.tab.switchMergedHint'),
+      t('keyboard.mergedNonUniform'),
+      mergedTabKeyLabel,
+      ...tabRegs.map((r) => formatKey(r, pendingChanges[r.id])),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }, [displayRegistrations, formatKey, mergedTabKeyLabel, pendingChanges, searchQuery, t]);
 
   const mergedSceneConflict = useMemo(
     () => firstConflictInGroup(SCENE_FOCUS_ORDER, finalConflicts),

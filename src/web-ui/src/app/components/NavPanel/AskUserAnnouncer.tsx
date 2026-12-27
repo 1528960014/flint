@@ -90,6 +90,6 @@ export default function AskUserAnnouncer() {
   }, []);
 
   return (
-    <span ref={liveRef} role="status" aria-live="polite" className="sr-only" />
+    <span ref={liveRef} role="status" aria-live="polite" className="sr-only" data-openbitfun-inert-exempt="true" />
   );
 }

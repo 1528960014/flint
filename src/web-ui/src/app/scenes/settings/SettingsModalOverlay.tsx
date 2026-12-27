@@ -21,15 +21,18 @@ export interface SettingsModalOverlayProps {
 // The overlay stack owns nested-overlay ordering: a registered inner popup is
 // always the top dismissible, so Escape and pointer-outside reach the settings
 // surface only when nothing above it is open. Only genuinely consumed Escapes
-// (IME, modifiers, unsaved-draft guard, search-field clearing) stay local.
+// (IME, modifiers, and non-empty plain search inputs) stay local.
 function isEscapeConsumedByInnerControl(event: KeyboardEvent): boolean {
   if (event.defaultPrevented) return true;
   if (event.isComposing || event.keyCode === 229) return true;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return true;
-  if (getSettingsDraftSnapshot().pendingNavigation !== null) return true;
 
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (!target) return false;
+  // Expanded combobox/multiselect search fields let the overlay stack close the popup.
+  if (target.getAttribute('role') === 'combobox' && target.getAttribute('aria-expanded') === 'true') {
+    return false;
+  }
   const searchContainer = target.closest('[data-openbitfun-component="search-field"]');
   const isSearchField = Boolean(searchContainer) || (target instanceof HTMLInputElement && target.type === 'search');
   if (isSearchField) {
@@ -37,9 +40,6 @@ function isEscapeConsumedByInnerControl(event: KeyboardEvent): boolean {
       ? target
       : searchContainer?.querySelector<HTMLInputElement>('input');
     return Boolean(input && input.value.length > 0);
-  }
-  if (target.getAttribute('role') === 'combobox' && target.getAttribute('aria-expanded') === 'true') {
-    return true;
   }
   return false;
 }

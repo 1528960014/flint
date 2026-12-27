@@ -52,6 +52,9 @@ vi.mock('@/infrastructure/api/service-api/VoiceInputAPI', () => ({
 vi.mock('@/infrastructure/contexts/WorkspaceContext', () => ({
   useWorkspaceContext: () => ({ currentWorkspace: { rootPath: '/repo/flint' }, openedWorkspacesList: [] }),
 }));
+vi.mock('@/infrastructure/confirm-dialog', () => ({
+  confirmDanger: vi.fn(async () => true),
+}));
 vi.mock('@/infrastructure/config/components/image-generation/useImageGenerationSettings', () => ({
   useImageGenerationSettings: () => ({}),
 }));
@@ -80,10 +83,10 @@ vi.mock('@openbitfun/ui', () => {
     Button: ({ children, onClick, disabled, 'aria-pressed': pressed, 'data-testid': testId }: React.ComponentProps<'button'> & { 'data-testid'?: string }) => (
       <button type="button" data-testid={testId} disabled={disabled} aria-pressed={pressed} onClick={onClick}>{children}</button>
     ),
-    IconButton: ({ onClick, 'aria-label': label }: React.ComponentProps<'button'>) => (
-      <button type="button" aria-label={label} onClick={onClick}>x</button>
+    IconButton: ({ onClick, onMouseDown, 'aria-label': label }: React.ComponentProps<'button'>) => (
+      <button type="button" aria-label={label} onMouseDown={onMouseDown} onClick={onClick}>x</button>
     ),
-    Input: ({ size: _s, ...props }: React.ComponentProps<'input'>) => <input {...props} />,
+    Input: ({ size: _s, hideNativePasswordReveal: _h, ...props }: React.ComponentProps<'input'> & { hideNativePasswordReveal?: boolean }) => <input {...props} />,
     Select: ({ options = [], value, onValueChange, 'aria-label': label, disabled }: {
       options: Array<{ value: string; label: string }>;
       value: string;
@@ -203,7 +206,7 @@ describe('Settings v2 MediaPage redesign', () => {
     expect(host.querySelector('[data-voice-model="sensevoice-small-int8"]')?.textContent).toContain('50%');
 
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      host.querySelector<HTMLButtonElement>('[data-settings-back]')!.click();
     });
     await flush();
     expect(host.querySelector('[data-testid="media-settings-v2"]')).toBeTruthy();
@@ -268,7 +271,7 @@ describe('Settings v2 MediaPage redesign', () => {
     await flush();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('读取本地模型目录失败');
 
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-settings-back]')!.click(); });
     await flush();
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-drill="media.vocabulary"]')!.click(); });
     await flush();
@@ -297,9 +300,12 @@ describe('Settings v2 MediaPage redesign', () => {
     await flush();
     expect(mocks.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
       voice_input: expect.objectContaining({
-        cloud_base_url: 'https://proxy.example.com',
-        cloud_api_key: 'AIza-test-key',
+        gemini_base_url: 'https://proxy.example.com',
+        gemini_api_key: 'AIza-test-key',
       }),
+    }));
+    expect(mocks.saveSettings).not.toHaveBeenCalledWith(expect.objectContaining({
+      voice_input: expect.objectContaining({ cloud_api_key: 'AIza-test-key' }),
     }));
 
     const fetchBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '获取模型')!;
@@ -315,7 +321,7 @@ describe('Settings v2 MediaPage redesign', () => {
     await act(async () => { chips[0].click(); });
     await flush();
     expect(mocks.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
-      voice_input: expect.objectContaining({ cloud_model_id: 'gemini-2.5-flash' }),
+      voice_input: expect.objectContaining({ gemini_model_id: 'gemini-2.5-flash' }),
     }));
 
     mocks.listModelsByConfig.mockRejectedValueOnce(new Error('network boom'));
@@ -376,5 +382,99 @@ describe('Settings v2 MediaPage redesign', () => {
     });
     const chips = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="voice-remote-models"] button'));
     expect(chips.map(b => b.textContent)).toEqual(['qwen3-asr-flash', 'qwen-plus']);
+  });
+
+  it('uses freshly typed API key & URL immediately for fetch/test without stale blur races, keeps key across preset click, and supports reveal/clear', async () => {
+    mocks.getSettingsAsync.mockResolvedValueOnce({
+      voice_input: {
+        enabled: true,
+        provider: 'cloud',
+        model_id: 'sensevoice-small-int8',
+        default_language: 'auto',
+        max_recording_seconds: 60,
+        microphone_device_id: '',
+        download_source: 'auto',
+        shortcut_code: 'ControlRight',
+        cloud_base_url: 'https://api.siliconflow.cn/v1',
+        cloud_api_key: 'old-stale-key',
+        cloud_model_id: 'gemini-3.5-flash-lite',
+        correction_enabled: true,
+      },
+    });
+    mocks.listModelsByConfig.mockResolvedValueOnce([{ id: 'qwen3-asr-flash' }]);
+
+    await act(async () => { root.render(<MediaPage navigationRequestId={1} />); });
+    await flush();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-drill="media.voiceCloud"]')!.click(); });
+    await flush();
+
+    const setInput = (input: HTMLInputElement, val: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, val);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!;
+    const urlInput = host.querySelector<HTMLInputElement>('input[aria-label="API Base URL"]')!;
+    const modelInput = host.querySelector<HTMLInputElement>('input[aria-label="云端模型 ID"]')!;
+
+    // Toggle API key visibility
+    expect(keyInput.type).toBe('password');
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="显示密钥"]')!.click();
+    });
+    expect(keyInput.type).toBe('text');
+
+    // Type new Bailian key + custom workspace URL, then click Fetch Models immediately without blurring first
+    await act(async () => {
+      setInput(keyInput, 'sk-ws-fresh-bailian-key');
+      setInput(urlInput, 'https://llm-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+    });
+    const fetchBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '获取模型')!;
+    await act(async () => { fetchBtn.click(); });
+    await flush();
+
+    expect(mocks.listModelsByConfig).toHaveBeenCalledWith({
+      base_url: 'https://llm-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      api_key: 'sk-ws-fresh-bailian-key',
+      provider: 'openai',
+    });
+    expect(mocks.saveSettings).toHaveBeenCalledWith({
+      voice_input: expect.objectContaining({
+        cloud_api_key: 'sk-ws-fresh-bailian-key',
+        cloud_base_url: 'https://llm-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      }),
+    });
+
+    // Clicking Bailian preset updates Base URL & Model ID inputs immediately without wiping API key
+    const presetButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.sv-voice-presets button'));
+    await act(async () => { presetButtons[0].click(); });
+    await flush();
+    expect(urlInput.value).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1');
+    expect(modelInput.value).toBe('qwen3-asr-flash');
+    expect(keyInput.value).toBe('sk-ws-fresh-bailian-key');
+
+    // Test connection uses live values even before blur
+    await act(async () => {
+      setInput(urlInput, 'https://llm-live.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+    });
+    const testBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('测试连通'))!;
+    await act(async () => { testBtn.click(); });
+    await flush();
+    expect(mocks.testCloudConnection).toHaveBeenCalledWith(
+      'https://llm-live.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      'sk-ws-fresh-bailian-key',
+      { provider: 'cloud', modelId: 'qwen3-asr-flash' },
+    );
+
+    // Clear key button empties key immediately
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="清空密钥"]')!.click();
+    });
+    await flush();
+    expect(keyInput.value).toBe('');
+    expect(mocks.saveSettings).toHaveBeenCalledWith({
+      voice_input: { cloud_api_key: '' },
+    });
   });
 });

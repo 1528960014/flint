@@ -11,6 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({
   getServers: vi.fn(),
   enableServer: vi.fn(),
+  disableServer: vi.fn(),
   stopServer: vi.fn(),
   loadMCPJsonConfig: vi.fn(),
   saveMCPJsonConfig: vi.fn(),
@@ -23,11 +24,16 @@ vi.mock('@/infrastructure/api/service-api/MCPAPI', () => ({
   MCPAPI: {
     getServers: mocks.getServers,
     enableServer: mocks.enableServer,
+    disableServer: mocks.disableServer,
     stopServer: mocks.stopServer,
     startServer: vi.fn(),
     restartServer: vi.fn(),
     deleteServer: vi.fn(),
     startRemoteOAuth: vi.fn(),
+    getRemoteOAuthSession: vi.fn(async () => null),
+    cancelRemoteOAuth: vi.fn(),
+    updateRemoteAuth: vi.fn(),
+    clearRemoteAuth: vi.fn(),
     loadMCPJsonConfig: mocks.loadMCPJsonConfig,
     saveMCPJsonConfig: mocks.saveMCPJsonConfig,
     listResources: mocks.listResources,
@@ -119,6 +125,7 @@ describe('Tools v2 (ToolsHubPage + McpSubPage)', () => {
     useSettingsStore.setState({ activePageId: 'tools.mcp', location: {} });
     mocks.getServers.mockResolvedValue(SAMPLE_SERVERS);
     mocks.enableServer.mockResolvedValue(undefined);
+    mocks.disableServer.mockResolvedValue(undefined);
     mocks.stopServer.mockResolvedValue(undefined);
     mocks.loadMCPJsonConfig.mockResolvedValue({ jsonConfig: '{"mcpServers":{}}', fingerprint: 'fp1' });
     mocks.listResources.mockResolvedValue([{ uri: 'file://a' }]);
@@ -166,7 +173,7 @@ describe('Tools v2 (ToolsHubPage + McpSubPage)', () => {
     expect(host.querySelector('[data-settings-v2-subpage="mcp:docs"]')).toBeTruthy();
 
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      host.querySelector<HTMLButtonElement>('[data-settings-back]')!.click();
     });
     await flush();
     expect(host.querySelector('[data-testid="mcp-settings-v2"]')).toBeTruthy();
@@ -182,5 +189,15 @@ describe('Tools v2 (ToolsHubPage + McpSubPage)', () => {
     await flush();
     expect(host.querySelector('[role="alert"]')).toBeTruthy();
     expect(host.querySelector('[data-testid="mcp-config-dialog"]')).toBeNull();
+  });
+
+  it('persists enabled=false via disableServer when toggling an enabled server off', async () => {
+    await act(async () => { root.render(<McpSubPage />); });
+    await flush();
+    const toggle = host.querySelector<HTMLInputElement>('input[role="switch"][aria-label="Filesystem"]')!;
+    expect(toggle.checked).toBe(true);
+    await act(async () => { toggle.click(); });
+    await flush();
+    expect(mocks.disableServer).toHaveBeenCalledWith('fs');
   });
 });

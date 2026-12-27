@@ -27,6 +27,7 @@ const state = {
   sidebarOn: true,
   accent: AMBIENT_TRACKS[0].accent,
   accentSoft: AMBIENT_TRACKS[0].accent,
+  accentGlow: AMBIENT_TRACKS[0].accent,
   folders: [],
   localTracks: [],
   streams: [],
@@ -85,12 +86,23 @@ function scheduleSavePrefs() {
 function applyAccentVars() {
   document.documentElement.style.setProperty('--wave-accent', state.accent);
   document.documentElement.style.setProperty('--wave-accent-soft', state.accentSoft);
+  document.documentElement.style.setProperty('--wave-glow', state.accentGlow || state.accent);
 }
 
 const engine = createAudioEngine({
   onTimeUpdate: (cur, dur) => {
     state.currentTime = cur;
-    if (dur > 0) state.duration = dur;
+    if (dur > 0) {
+      state.duration = dur;
+      // 首次播放本地音频拿到真实解码时长后自动回填持久化，彻底消除列表 --:--
+      const curTrack = state.localTracks.find((t) => t.id === state.currentTrackId);
+      const rounded = Math.round(dur);
+      if (curTrack && (!curTrack.duration || curTrack.duration <= 0) && rounded > 0) {
+        curTrack.duration = rounded;
+        window.app?.call?.('wave.updateDuration', { trackId: curTrack.id, duration: rounded }).catch(() => {});
+        stageRenderer.renderSidePanel(false);
+      }
+    }
     stageRenderer.syncLyricsAndTime();
   },
   onEnded: () => {
@@ -109,15 +121,17 @@ const engine = createAudioEngine({
 
 async function loadTrackExtras(track) {
   if (track.coverUrl) {
-    const palette = await extractCoverAccent(track.coverUrl, '#6da8ff');
+    const palette = await extractCoverAccent(track.coverUrl, '#7aa7e8');
     if (state.currentTrackId === track.id) {
       state.accent = palette.accent;
       state.accentSoft = palette.soft;
+      state.accentGlow = palette.glow || palette.accent;
       applyAccentVars();
     }
   } else {
-    state.accent = track.accent || '#6da8ff';
-    state.accentSoft = track.accent || '#6da8ff';
+    state.accent = track.accent || '#7aa7e8';
+    state.accentSoft = track.accent || '#7aa7e8';
+    state.accentGlow = track.accent || '#7aa7e8';
     applyAccentVars();
   }
 
@@ -195,14 +209,19 @@ function restartRenderLoop() {
   }
   const tick = () => {
     const audible = state.playing || state.ambienceSolo;
-    animPhase += audible ? 0.055 : 0.012;
+    animPhase += audible ? 0.048 : 0.012;
     const spec = engine.sampleSpectrum(audible);
     state.lastSpectrum = spec;
     const canvas = document.getElementById('wave-spectrum-canvas');
     if (canvas && state.stageTab === 'wave') {
       renderSpectrumCanvas(canvas, {
-        bars: spec.bars, peaks: spec.peaks, accent: state.accent,
-        accentSoft: state.accentSoft, mode: state.visualMode, phase: animPhase,
+        bars: spec.bars,
+        peaks: spec.peaks,
+        accent: state.accent,
+        accentSoft: state.accentSoft,
+        mode: state.visualMode,
+        phase: animPhase,
+        playing: audible,
       });
     }
     if (audible) surfaceBridge.pushSurfaces(false);
@@ -242,8 +261,7 @@ function applySnapshot(snap) {
       state.currentTrackId = snap.prefs.lastTrackId;
     }
   }
-  const slider = document.getElementById('wave-volume');
-  if (slider) slider.value = String(Math.round(state.volume * 100));
+  stageRenderer.syncVolumeVisual();
   stageRenderer.renderNowPlaying();
   stageRenderer.renderSidePanel(true);
   void loadTrackExtras(getCurrentTrack());
@@ -255,6 +273,7 @@ async function boot() {
     state, controller, applySnapshot, selectTrack, getCurrentTrack,
     renderNowPlaying: stageRenderer.renderNowPlaying,
     renderSidePanel: stageRenderer.renderSidePanel,
+    syncVolumeVisual: stageRenderer.syncVolumeVisual,
     drawProgressWave: stageRenderer.drawProgressWave,
     scheduleSavePrefs,
   });

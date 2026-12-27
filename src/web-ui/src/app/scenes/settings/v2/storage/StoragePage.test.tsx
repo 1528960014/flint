@@ -136,7 +136,7 @@ describe('Settings v2 StoragePage redesign', () => {
     expect(host.querySelector('.sv-card .openbitfun-config-page-section')).toBeNull();
     expect(host.querySelectorAll('h1')).toHaveLength(1);
 
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-settings-back]')!.click(); });
     await flush();
     expect(host.querySelector('[data-testid="storage-settings-v2"]')).toBeTruthy();
 

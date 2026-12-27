@@ -24,14 +24,25 @@ export function findActiveLyricIndex(lines, currentSec) {
 export function renderLyricsPanel(container, { lines, activeIdx, onSeek }) {
   if (!container) return;
   if (!Array.isArray(lines) || lines.length === 0) {
-    container.dataset.trackSig = '';
-    container.innerHTML = `<div class="wave-lyrics-empty">${tr('noLyrics')}</div>`;
+    if (container.dataset.trackSig !== '__empty__') {
+      container.dataset.trackSig = '__empty__';
+      container.dataset.activeIdx = '-2';
+      container.innerHTML = `
+        <div class="wave-lyrics-empty">
+          <div class="wave-lyrics-empty-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </div>
+          <p>${escapeHtml(tr('noLyrics'))}</p>
+        </div>
+      `;
+    }
     return;
   }
 
   const sig = `${lines.length}:${lines[0]?.text || ''}`;
   if (container.dataset.trackSig !== sig) {
     container.dataset.trackSig = sig;
+    container.dataset.activeIdx = '-2';
     container.innerHTML = lines
       .map(
         (line, idx) =>

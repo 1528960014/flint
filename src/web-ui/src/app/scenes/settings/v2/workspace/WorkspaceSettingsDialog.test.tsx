@@ -180,4 +180,28 @@ describe('WorkspaceSettingsDialog & Entry', () => {
     expect(projectBranch).toContain('data-testid="nav-workspace-menu-settings"');
     expect(projectBranch).toContain('<WorkspaceSettingsDialog');
   });
+
+  it('does not reopen a closed dialog or reset tab when workspace object reference refreshes with same id', async () => {
+    mocks.workspace = { id: 'w1', name: 'Flint', rootPath: '/repo/flint' };
+    await act(async () => { root.render(<WorkspaceSettingsEntry sectionId="git" navigationRequestId={1} />); });
+    await flush();
+    expect(host.querySelector('[role="dialog"]')).toBeTruthy();
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="dialog-dismiss"]')!.click(); });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    // Background refresh returns a new object reference for the same workspace id.
+    mocks.workspace = { id: 'w1', name: 'Flint (refreshed)', rootPath: '/repo/flint' };
+    await act(async () => { root.render(<WorkspaceSettingsEntry sectionId="git" navigationRequestId={1} />); });
+    await flush();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('uses distinct pendingNavigation ownership so SettingsScene does not render a duplicate ConfirmDialog', () => {
+    const sceneSource = readFileSync(
+      resolve(process.cwd(), 'src/app/scenes/settings/SettingsScene.tsx'),
+      'utf8',
+    );
+    expect(sceneSource).toContain("pendingNavigation !== null && pendingNavigation.owner !== 'workspace-dialog'");
+  });
 });

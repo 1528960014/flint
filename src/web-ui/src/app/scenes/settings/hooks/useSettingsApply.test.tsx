@@ -127,13 +127,29 @@ describe('useSettingsApply', () => {
     expect(setting.value).toBe('initial');
   });
 
-  it('handles a non-Error synchronous throw without leaking details or losing a falsy retry value', async () => {
-    const writer = vi.fn().mockImplementationOnce(() => { throw 'private detail'; });
+  it('preserves string rejections from host commands without losing a falsy retry value', async () => {
+    const writer = vi.fn().mockImplementationOnce(() => { throw 'host rejected'; });
     render(writer);
     await act(async () => { expect(await setting.apply('')).toBe(false); });
-    expect(setting).toMatchObject({ value: 'initial', error: '', saved: false, pending: false });
+    expect(setting).toMatchObject({ value: 'initial', error: 'host rejected', saved: false, pending: false });
     await act(async () => { setting.retry(); });
     expect(writer).toHaveBeenNthCalledWith(2, '');
     expect(setting).toMatchObject({ value: '', error: null, saved: true });
   });
+
+  it('syncs optimistic state to normalized value when host clamps back', async () => {
+    const writer = vi.fn(async () => undefined);
+    act(() => root.render(
+      <React.StrictMode>
+        <ProbeWrapper value="16" onCommit={writer} normalize={v => String(Math.min(16, Number(v)))} />
+      </React.StrictMode>,
+    ));
+    await act(async () => { expect(await setting.apply('32')).toBe(true); });
+    expect(setting).toMatchObject({ value: '16', saved: true, error: null });
+  });
 });
+
+function ProbeWrapper(props: { value: string; onCommit: Writer; normalize?: (next: string) => string }) {
+  setting = useSettingsApply(props);
+  return null;
+}

@@ -3,6 +3,7 @@ import { Check, Image, Palette, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { useVisualSkin, type VisualSkinCatalogEntry } from '@/infrastructure/visual-skin';
 import { decodeSkinDataUrl } from '@/infrastructure/visual-skin/archive';
 import { ConfigPageSection } from './common';
@@ -105,6 +106,17 @@ export function VisualSkinConfigSection({ createAction }: { createAction?: React
     finally { setBusy(false); }
   }
 
+  async function confirmRemove(id: IDBValidKey, name: string) {
+    if (disabled) return;
+    const confirmed = await confirmDanger(
+      t('skin.remove'),
+      `${t('skin.remove')}: ${name}`,
+      { confirmText: t('skin.remove') },
+    );
+    if (!confirmed) return;
+    await handleAction(() => remove(id));
+  }
+
   return (
     <ConfigPageSection
       className="visual-skin-config"
@@ -158,7 +170,7 @@ export function VisualSkinConfigSection({ createAction }: { createAction?: React
             <strong>{t('skin.invalidRecord', { key: String(record.key) })}</strong>
             <p role="status">{record.error}</p>
             <Button size="sm" variant="quiet" tone="danger" disabled={disabled}
-              onClick={() => void handleAction(() => remove(record.key))}>
+              onClick={() => void confirmRemove(record.key, String(record.key))}>
               {t('skin.remove')}
             </Button>
           </article>
@@ -236,7 +248,7 @@ export function VisualSkinConfigSection({ createAction }: { createAction?: React
                       icon={<Trash2 size={15} aria-hidden="true" />}
                       disabled={disabled}
                       data-testid={`visual-skin-remove-${entry.id}`}
-                      onClick={() => void handleAction(() => remove(entry.id))}
+                      onClick={() => void confirmRemove(entry.id, entry.name)}
                     />
                   </div>
                 </article>

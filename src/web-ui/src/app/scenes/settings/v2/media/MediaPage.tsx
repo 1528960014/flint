@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { BookA, Cloud, Cpu, Plus } from 'lucide-react';
 import { Button, Input, Select, Switch } from '@openbitfun/ui';
 import { useTranslation } from 'react-i18next';
@@ -30,6 +30,7 @@ import {
   useVoiceSettings,
   type VoiceProvider,
 } from './useVoiceSettings';
+import { readProviderVoiceFields } from './voiceHelpers';
 import { VoiceCloudSubPage } from './VoiceCloudSubPage';
 import { VoiceModelsSubPage } from './VoiceModelsSubPage';
 import { VoiceVocabularySubPage } from './VoiceVocabularySubPage';
@@ -66,20 +67,6 @@ export default function MediaPage(_props: SettingsPageProps) {
   const [shortcutError, setShortcutError] = useState<string | null>(null);
 
   const activeSubPage = route.subPage && route.subPage in SUBPAGE_TRIGGERS ? route.subPage : undefined;
-
-  useEffect(() => {
-    if (!activeSubPage) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-settings-draft="true"], [role="dialog"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openHome('media', SUBPAGE_TRIGGERS[activeSubPage]);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [activeSubPage]);
 
   const enabledApply = useSettingsApply<boolean>({ value: config.enabled, onCommit: next => voice.updateConfig({ enabled: next }) });
   const engineApply = useSettingsApply<VoiceProvider>({ value: activeProvider, onCommit: next => voice.switchProvider(next) });
@@ -136,8 +123,9 @@ export default function MediaPage(_props: SettingsPageProps) {
           ? copy.statusVerifying(modelProgressPercent(selectedLocalModel))
           : copy.statusNotDownloaded;
 
-  const hasCloudKey = Boolean(config.cloud_api_key.trim());
-  const cloudSummary = [config.cloud_model_id.trim(), shortEndpoint(config.cloud_base_url)]
+  const cloudFields = readProviderVoiceFields(config, activeProvider === 'gemini');
+  const hasCloudKey = Boolean(cloudFields.apiKey.trim());
+  const cloudSummary = [cloudFields.modelId.trim(), shortEndpoint(cloudFields.baseUrl)]
     .filter(Boolean).join(' · ') || copy.statusUnconfigured;
 
   return (
@@ -192,7 +180,7 @@ export default function MediaPage(_props: SettingsPageProps) {
                     summary={cloudSummary}
                     status={activeProvider === 'gemini'
                       ? (hasCloudKey ? copy.statusKeyConfigured : copy.statusKeyMissing)
-                      : (hasCloudKey && config.cloud_base_url.trim() ? copy.statusConfigured : copy.statusUnconfigured)}
+                      : (hasCloudKey && cloudFields.baseUrl.trim() ? copy.statusConfigured : copy.statusUnconfigured)}
                     onClick={() => openSubPage('voice-cloud')}
                   />
                 )}
@@ -236,12 +224,12 @@ export default function MediaPage(_props: SettingsPageProps) {
             />
           </SettingsRow>
 
-          <SettingsRow id="media.shortcut" title={copy.shortcut} description={shortcutError ?? copy.shortcutDesc} width="choice">
+          <SettingsRow id="media.shortcut" title={copy.shortcut} description={voice.shortcutCaptureHint ?? copy.shortcutDesc} width="choice">
             <div className="sv-voice-inline">
               <Button
                 size="sm"
                 variant={voice.capturingShortcut ? 'primary' : 'outline'}
-                onClick={() => { setShortcutError(null); voice.setCapturingShortcut(v => !v); }}
+                onClick={() => { setShortcutError(null); voice.setShortcutCaptureError(null); voice.setCapturingShortcut(v => !v); }}
               >
                 {voice.capturingShortcut
                   ? copy.shortcutCapture
@@ -250,13 +238,14 @@ export default function MediaPage(_props: SettingsPageProps) {
               {config.shortcut_code && (
                 <Button size="sm" variant="quiet" onClick={() => {
                   setShortcutError(null);
+                  voice.setShortcutCaptureError(null);
                   void voice.updateConfig({ shortcut_code: '' }).catch(() => setShortcutError(copy.shortcutSaveFailed));
                 }}>
                   {copy.shortcutDisable}
                 </Button>
               )}
             </div>
-            {shortcutError && <div className="sv-error" role="alert">{shortcutError}</div>}
+            {(shortcutError || voice.shortcutCaptureError) && <div className="sv-error" role="alert">{shortcutError ?? voice.shortcutCaptureError}</div>}
           </SettingsRow>
 
           <SettingsRow id="media.maxSeconds" title={copy.maxSeconds} description={copy.maxSecondsDesc} width="input"

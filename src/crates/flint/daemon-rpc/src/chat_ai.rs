@@ -2302,6 +2302,102 @@ impl ChatAiStore {
         Self::new(base_dir, config_store, sessions_store)
     }
 
+    pub(crate) fn credentials_path(&self) -> PathBuf {
+        self.data_dir().join("credentials.json")
+    }
+
+    pub(crate) async fn decision_model_secret_configured(&self) -> bool {
+        let guard = self.state.lock().await;
+        guard
+            .credentials
+            .decision_model_secret
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+    }
+
+    pub(crate) async fn set_decision_model_secret(&self, secret: String) -> Result<(), String> {
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            return Err("Missing non-empty 'secret' parameter".to_string());
+        }
+        {
+            let mut guard = self.state.lock().await;
+            guard.credentials.decision_model_secret = Some(trimmed.to_string());
+        }
+        self.persist_state_json("credentials.json", "credentials", |s| {
+            to_json(&s.credentials, "credentials")
+        })
+        .await
+    }
+
+    pub(crate) async fn clear_decision_model_secret(&self) -> Result<(), String> {
+        {
+            let mut guard = self.state.lock().await;
+            guard.credentials.decision_model_secret = None;
+        }
+        self.persist_state_json("credentials.json", "credentials", |s| {
+            to_json(&s.credentials, "credentials")
+        })
+        .await
+    }
+
+    pub(crate) async fn web_search_secret_configured(&self, provider: &str) -> bool {
+        let key = provider.trim().to_ascii_lowercase();
+        let guard = self.state.lock().await;
+        guard
+            .credentials
+            .web_search
+            .get(&key)
+            .is_some_and(|v| !v.trim().is_empty())
+    }
+
+    pub(crate) async fn any_web_search_secret_configured(&self) -> bool {
+        let guard = self.state.lock().await;
+        guard
+            .credentials
+            .web_search
+            .values()
+            .any(|v| !v.trim().is_empty())
+    }
+
+    pub(crate) async fn set_web_search_secret(
+        &self,
+        provider: &str,
+        secret: String,
+    ) -> Result<(), String> {
+        let key = provider.trim().to_ascii_lowercase();
+        let trimmed = secret.trim();
+        if key.is_empty() {
+            return Err("Missing 'provider' parameter".to_string());
+        }
+        if trimmed.is_empty() {
+            return Err("Missing non-empty 'secret' parameter".to_string());
+        }
+        {
+            let mut guard = self.state.lock().await;
+            guard.credentials.web_search.insert(key, trimmed.to_string());
+        }
+        self.persist_state_json("credentials.json", "credentials", |s| {
+            to_json(&s.credentials, "credentials")
+        })
+        .await
+    }
+
+    pub(crate) async fn clear_web_search_secret(&self, provider: &str) -> Result<(), String> {
+        let key = provider.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return Err("Missing 'provider' parameter".to_string());
+        }
+        {
+            let mut guard = self.state.lock().await;
+            guard.credentials.web_search.remove(&key);
+        }
+        self.persist_state_json("credentials.json", "credentials", |s| {
+            to_json(&s.credentials, "credentials")
+        })
+        .await
+    }
+
     fn data_dir(&self) -> PathBuf {
         self.base_dir.join("chat_ai")
     }
@@ -3584,12 +3680,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                 let provider = get_non_empty_str(req, &["provider"])
                     .ok_or_else(|| "Missing 'provider' parameter".to_string())?
                     .to_ascii_lowercase();
-                let guard = store.state.lock().await;
-                let configured = guard
-                    .credentials
-                    .web_search
-                    .get(&provider)
-                    .is_some_and(|v| !v.trim().is_empty());
+                let configured = store.web_search_secret_configured(&provider).await;
                 Ok(json!({ "provider": provider, "configured": configured }))
             }
         });
@@ -3607,14 +3698,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                 let secret = get_non_empty_str(req, &["secret", "apiKey", "api_key"])
                     .ok_or_else(|| "Missing non-empty 'secret' parameter".to_string())?
                     .to_string();
-                let mut guard = store.state.lock().await;
-                guard.credentials.web_search.insert(provider.clone(), secret);
-                drop(guard);
-                store
-                    .persist_state_json("credentials.json", "credentials", |s| {
-                        to_json(&s.credentials, "credentials")
-                    })
-                    .await?;
+                store.set_web_search_secret(&provider, secret).await?;
                 Ok(json!({ "provider": provider, "configured": true }))
             }
         });
@@ -3629,14 +3713,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                 let provider = get_non_empty_str(req, &["provider"])
                     .ok_or_else(|| "Missing 'provider' parameter".to_string())?
                     .to_ascii_lowercase();
-                let mut guard = store.state.lock().await;
-                guard.credentials.web_search.remove(&provider);
-                drop(guard);
-                store
-                    .persist_state_json("credentials.json", "credentials", |s| {
-                        to_json(&s.credentials, "credentials")
-                    })
-                    .await?;
+                store.clear_web_search_secret(&provider).await?;
                 Ok(json!({ "provider": provider, "configured": false }))
             }
         });
@@ -3648,12 +3725,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
         router.register("get_decision_model_credential_status", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let guard = store.state.lock().await;
-                let configured = guard
-                    .credentials
-                    .decision_model_secret
-                    .as_deref()
-                    .is_some_and(|v| !v.trim().is_empty());
+                let configured = store.decision_model_secret_configured().await;
                 Ok(json!({ "configured": configured }))
             }
         });
@@ -3668,14 +3740,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
                 let secret = get_non_empty_str(req, &["secret", "apiKey", "api_key"])
                     .ok_or_else(|| "Missing non-empty 'secret' parameter".to_string())?
                     .to_string();
-                let mut guard = store.state.lock().await;
-                guard.credentials.decision_model_secret = Some(secret);
-                drop(guard);
-                store
-                    .persist_state_json("credentials.json", "credentials", |s| {
-                        to_json(&s.credentials, "credentials")
-                    })
-                    .await?;
+                store.set_decision_model_secret(secret).await?;
                 Ok(json!({ "configured": true }))
             }
         });
@@ -3686,14 +3751,7 @@ fn register_credentials_and_auth_commands(router: &mut DaemonRouter, store: Arc<
         router.register("clear_decision_model_credential", move |_params, _events| {
             let store = Arc::clone(&store);
             async move {
-                let mut guard = store.state.lock().await;
-                guard.credentials.decision_model_secret = None;
-                drop(guard);
-                store
-                    .persist_state_json("credentials.json", "credentials", |s| {
-                        to_json(&s.credentials, "credentials")
-                    })
-                    .await?;
+                store.clear_decision_model_secret().await?;
                 Ok(json!({ "configured": false }))
             }
         });

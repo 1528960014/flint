@@ -6,6 +6,7 @@ import { isDesktopRuntime } from '@/infrastructure/runtime';
 import { getInteractionMotion } from '@/shared/utils/motionPreference';
 import { labels } from '../catalog/labels';
 import { openChatWithSettingsPrompt } from '../pages/shared/SettingsPage';
+import { settingsCopy } from '../pages/shared/settingsCopy';
 import { useSettingsStore } from '../settingsStore';
 import type { SettingsPageProps, SettingsSectionId } from '../settingsTypes';
 import Appearance from './appearance/Appearance';
@@ -23,7 +24,7 @@ export default function AppearancePage(_props: SettingsPageProps) {
   const { i18n } = useI18n('settings/appearance');
   const copy = labels(i18n.language);
   const route = useRoute();
-  const isZh = i18n.language?.startsWith('zh') ?? true;
+  const s = (en: string, cn: string, tw: string) => settingsCopy(i18n.language, en, cn, tw);
 
   const open = useCallback((id: string) => {
     const meta = SUBPAGE_META[id];
@@ -53,9 +54,11 @@ export default function AppearancePage(_props: SettingsPageProps) {
     );
   }
 
-  const askAiPrompt = isZh
-    ? '帮我调整一下界面外观，比如切换主题或调整全局字号。'
-    : 'Help me adjust the app appearance, such as switching themes or changing the UI font size.';
+  const askAiPrompt = s(
+    'Help me adjust the app appearance, such as switching themes or changing the UI font size.',
+    '帮我调整一下界面外观，比如切换主题或调整全局字号。',
+    '幫我調整一下介面外觀，例如切換主題或調整全域字型大小。',
+  );
 
   return (
     <div className="sv-sheet" data-settings-v2-page="appearance">
@@ -70,7 +73,7 @@ export default function AppearancePage(_props: SettingsPageProps) {
             onClick={() => openChatWithSettingsPrompt(askAiPrompt)}
           >
             <Sparkles size={14} aria-hidden="true" />
-            <span>{isZh ? '让 AI 帮我配' : 'Configure with AI'}</span>
+            <span>{s('Configure with AI', '让 AI 帮我配', '讓 AI 幫我設定')}</span>
           </Button>
         )}
       />

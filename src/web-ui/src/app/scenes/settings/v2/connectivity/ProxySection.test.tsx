@@ -22,8 +22,8 @@ vi.mock('@/infrastructure/api/service-api/ConfigV2API', () => ({
 }));
 vi.mock('@/shared/notification-system', () => ({ useNotification: () => notify }));
 vi.mock('@/infrastructure/peer-device/deviceSurface', () => {
-  const scope = { isCurrent: () => true, assertCurrent: () => undefined };
-  return { getActiveSurfaceScope: () => scope };
+  const scope = { epoch: 1, isCurrent: () => true, assertCurrent: () => undefined };
+  return { getActiveSurfaceScope: () => scope, onSurfaceActivated: () => () => undefined };
 });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en-US' } }) }));
 vi.mock('@/infrastructure/i18n', () => ({

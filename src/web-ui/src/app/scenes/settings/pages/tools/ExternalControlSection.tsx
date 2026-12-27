@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Input, MultiSelect, Switch } from '@openbitfun/ui';
 import { ConfigPageRow, ConfigPageSection } from '@/infrastructure/config/components/common';
+import { confirmDanger } from '@/infrastructure/confirm-dialog';
 import { desktopControllerSettings, type ControllerRequest, type DesktopControllerSettings } from '@/infrastructure/api/service-api/DesktopExternalControlAPI';
 import { useI18n } from '@/infrastructure/i18n';
+import { useNotification } from '@/shared/notification-system';
+import { copyTextToClipboard } from '@/shared/utils/textSelection';
+import { settingsCopy } from '../shared/settingsCopy';
 
 export default function ExternalControlSection() {
-  const { t } = useI18n('settings/runtime');
+  const { t, i18n } = useI18n('settings/runtime');
+  const s = (en: string, cn: string, tw: string) => settingsCopy(i18n?.language, en, cn, tw);
+  const notification = useNotification();
   const [settings, setSettings] = useState<DesktopControllerSettings>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,6 +41,26 @@ export default function ExternalControlSection() {
     } finally {
       if (activeRequest.current === requestId) setBusy(false);
     }
+  }
+
+  async function handleRevoke(grantId: string, grantName: string) {
+    const confirmed = await confirmDanger(
+      s('Revoke access token?', '撤销访问令牌？', '撤銷存取權杖？'),
+      s(
+        `Revoke "${grantName}"? External clients using this token will lose access immediately.`,
+        `确认撤销「${grantName}」？使用该令牌的外部客户端将立即失去访问权限。`,
+        `確認撤銷「${grantName}」？使用該權杖的外部用戶端將立即失去存取權限。`,
+      ),
+      { confirmText: t('externalControl.revoke'), cancelText: s('Cancel', '取消', '取消') },
+    );
+    if (!confirmed) return;
+    await run({ operation: 'revoke', id: grantId });
+  }
+
+  async function handleCopyToken(token: string) {
+    const ok = await copyTextToClipboard(token);
+    if (ok) notification.success(s('Token copied', '已复制令牌', '已複製權杖'));
+    else notification.error(s('Copy failed', '复制失败', '複製失敗'));
   }
 
   useEffect(() => {
@@ -71,12 +97,17 @@ export default function ExternalControlSection() {
           onClick={() => void run({ operation: 'issue', name, workspaceIds, origin: origin.trim() || undefined })}>{t('externalControl.issue')}</Button>
       </ConfigPageRow>
       {settings.token && <ConfigPageRow label={t('externalControl.token')} description={t('externalControl.tokenHint')}>
-        <Input size="sm" aria-label={t('externalControl.token')} value={settings.token} readOnly onFocus={e => e.target.select()} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
+          <Input size="sm" aria-label={t('externalControl.token')} value={settings.token} readOnly onFocus={e => e.target.select()} style={{ flex: 1 }} />
+          <Button size="sm" variant="outline" onClick={() => void handleCopyToken(settings.token!)}>
+            {s('Copy', '复制', '複製')}
+          </Button>
+        </div>
       </ConfigPageRow>}
     </>}
     {settings?.grants.map(grant => <ConfigPageRow key={grant.id} label={grant.name}
       description={grant.workspaceIds.map(id => settings.workspaces.find(w => w.id === id)?.name ?? id).join(', ')}>
-      <Button size="sm" disabled={busy} onClick={() => void run({ operation: 'revoke', id: grant.id })}>{t('externalControl.revoke')}</Button>
+      <Button size="sm" variant="outline" tone="danger" disabled={busy} onClick={() => void handleRevoke(grant.id, grant.name)}>{t('externalControl.revoke')}</Button>
     </ConfigPageRow>)}
   </ConfigPageSection>;
 }

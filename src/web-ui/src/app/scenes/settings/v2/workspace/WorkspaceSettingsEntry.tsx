@@ -21,13 +21,15 @@ export default function WorkspaceSettingsEntry({ sectionId, navigationRequestId 
   const { i18n } = useTranslation('settings');
   const copy = workspaceCopy(i18n?.language);
   const { workspace } = useCurrentWorkspace();
-  const [open, setOpen] = useState(Boolean(workspace));
+  const workspaceKey = workspace?.id ?? workspace?.rootPath ?? '';
+  const hasWorkspace = Boolean(workspaceKey);
+  const [open, setOpen] = useState(hasWorkspace);
   const [targetTab, setTargetTab] = useState<WorkspaceSettingsTab>(() => tabForSection(sectionId));
 
   useEffect(() => {
     setTargetTab(tabForSection(sectionId));
-    setOpen(Boolean(workspace));
-  }, [navigationRequestId, sectionId, workspace]);
+    setOpen(hasWorkspace);
+  }, [hasWorkspace, navigationRequestId, sectionId, workspaceKey]);
 
   return (
     <div className="sv-sheet" data-settings-v2-page="workspace" data-testid="workspace-settings-v2"

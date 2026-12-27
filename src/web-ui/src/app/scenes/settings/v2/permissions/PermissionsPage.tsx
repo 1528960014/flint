@@ -106,13 +106,20 @@ export default function PermissionsPage(_props: SettingsPageProps) {
 
   useEffect(() => { if (!seed.loaded) void load(); }, [load, seed.loaded]);
 
-  const saveConfig = useCallback(async (next: ToolPermissionConfig, target: 'settings' | 'rules' = 'settings') => {
+  const saveConfig = useCallback(async (next: ToolPermissionConfig, target: 'settings' | 'rules' | 'approval' = 'settings') => {
     if (savingRef.current) return false;
     savingRef.current = true;
     try {
       if (target === 'rules') {
         await configManager.setConfig('tool_permissions.policy.rules', next.policy.rules);
         setSnapshot(prev => ({ ...prev, config: next }));
+        globalEventBus.emit('permission:config:updated', next);
+      } else if (target === 'approval') {
+        await configManager.setConfig('tool_permissions.approval', next.approval);
+        setSnapshot(prev => ({
+          ...prev,
+          config: { ...prev.config, approval: next.approval },
+        }));
         globalEventBus.emit('permission:config:updated', next);
       } else {
         await permissionConfigService.saveConfig(next);
@@ -125,24 +132,30 @@ export default function PermissionsPage(_props: SettingsPageProps) {
     } finally {
       savingRef.current = false;
     }
-  }, [copy.saveFailed, copy.saved]);
+  }, [copy.saveFailed]);
 
   const modeApply = useSettingsApply<string>({
     value: snapshot.mode === 'unset' || snapshot.mode === 'unrecognized' ? '' : snapshot.mode,
     onCommit: async next => {
       if (next !== 'ask' && next !== 'auto' && next !== 'full_access') return;
-      if (next === 'full_access') {
-        const confirmed = await confirmDanger(
-          t('permissionPolicy.fullAccessWarningTitle'),
-          t('permissionPolicy.fullAccessWarningMessage'),
-          { confirmText: t('permissionPolicy.fullAccessConfirm'), cancelText: t('permissionPolicy.cancel') },
-        );
-        if (!confirmed) throw new Error('');
-      }
       const ok = await saveConfig(buildModeUpdate(snapshot.config, next as ToolPermissionMode));
       if (!ok) throw new Error(copy.saveFailed);
     },
   });
+
+  const handleModeChange = async (next: string) => {
+    if (next !== 'ask' && next !== 'auto' && next !== 'full_access') return;
+    if (next === modeApply.value) return;
+    if (next === 'full_access') {
+      const confirmed = await confirmDanger(
+        t('permissionPolicy.fullAccessWarningTitle'),
+        t('permissionPolicy.fullAccessWarningMessage'),
+        { confirmText: t('permissionPolicy.fullAccessConfirm'), cancelText: t('permissionPolicy.cancel') },
+      );
+      if (!confirmed) return;
+    }
+    await modeApply.apply(next);
+  };
 
   const showApply = useSettingsApply<boolean>({
     value: showControl,
@@ -156,10 +169,6 @@ export default function PermissionsPage(_props: SettingsPageProps) {
     value: Boolean(hooksCfg?.project_hooks_enabled),
     onCommit: async next => {
       if (hooksLoadFailed) throw new Error(copy.hooksReadFailed);
-      if (next) {
-        const confirmed = await confirmDanger(copy.projectHooksConfirmTitle, copy.projectHooksConfirmMsg, { confirmText: copy.enable });
-        if (!confirmed) throw new Error('');
-      }
       const latest = await configManager.getOptionalConfig<Record<string, unknown>>(HOOKS_CONFIG_PATH);
       if (latest !== null && latest !== undefined && typeof latest !== 'object') {
         setHooksLoadFailed(true);
@@ -177,6 +186,15 @@ export default function PermissionsPage(_props: SettingsPageProps) {
       setHooksLoadFailed(false);
     },
   });
+
+  const handleHooksChange = async (next: boolean) => {
+    if (hooksLoadFailed) return;
+    if (next) {
+      const confirmed = await confirmDanger(copy.projectHooksConfirmTitle, copy.projectHooksConfirmMsg, { confirmText: copy.enable });
+      if (!confirmed) return;
+    }
+    await hooksApply.apply(next);
+  };
 
   const openDecisionSubPage = () => {
     useSettingsStore.getState().openDestination(
@@ -197,7 +215,7 @@ export default function PermissionsPage(_props: SettingsPageProps) {
             defaultModels={defaults}
             decisionName={decisionName}
             decisionEndpoint={decisionEndpoint}
-            onSaveConfig={next => saveConfig(next)}
+            onSaveConfig={next => saveConfig(next, 'approval')}
             onDecisionChange={patch => {
               if (patch.name !== undefined) setDecisionName(patch.name);
               if (patch.endpoint !== undefined) setDecisionEndpoint(patch.endpoint);
@@ -233,7 +251,7 @@ export default function PermissionsPage(_props: SettingsPageProps) {
                   { value: 'auto', label: t('permissionPolicy.autoApprove') },
                   { value: 'full_access', label: t('permissionPolicy.fullAccess') },
                 ]}
-                onValueChange={val => void modeApply.apply(String(val))}
+                onValueChange={val => void handleModeChange(String(val))}
               />
             </SettingsRow>
             <SettingsRow id="permissions.showInChat" title={t('permissionPolicy.showInChatInput')}
@@ -245,7 +263,7 @@ export default function PermissionsPage(_props: SettingsPageProps) {
               description={hooksLoadFailed ? copy.hooksReadFailed : copy.projectHooksDesc} width="switch" feedback={hooksApply}>
               <Switch aria-label={copy.projectHooks} checked={hooksApply.value}
                 disabled={hooksApply.pending || hooksLoadFailed || hooksCfg === null}
-                onChange={e => void hooksApply.apply(e.target.checked)} />
+                onChange={e => void handleHooksChange(e.target.checked)} />
             </SettingsRow>
           </SettingsRowGroup>
 

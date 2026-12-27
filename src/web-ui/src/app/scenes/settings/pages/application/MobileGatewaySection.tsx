@@ -41,6 +41,7 @@ import {
   ConfigRetryState,
 } from '@/infrastructure/config/components/common';
 import { confirmDanger } from '@/infrastructure/confirm-dialog';
+import { useSettingsDraft } from '@/infrastructure/config/settingsDraftRegistry';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNotification } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
@@ -146,6 +147,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
   const configDirtyRef = useRef(false);
   const qrOpenRef = useRef(false);
   const baselineDeviceIdsRef = useRef<Set<string>>(new Set());
+  const loadRequestSeqRef = useRef(0);
   const qrRequestSeqRef = useRef(0);
   const applyIncomingStatusRef = useRef<(next: MobileGatewayStatus, forceDraftSync?: boolean) => void>(() => {});
   const loadStatusRef = useRef<(isManualRefresh?: boolean) => Promise<void>>(async () => {});
@@ -198,6 +200,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
   }, [notification, syncDraftFromStatus, t]);
 
   const loadStatus = useCallback(async (isManualRefresh = false) => {
+    const reqSeq = ++loadRequestSeqRef.current;
     if (isManualRefresh) {
       setRefreshing(true);
     } else {
@@ -205,7 +208,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
     }
     try {
       const result = await mobileGatewayAPI.getStatus();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== loadRequestSeqRef.current) return;
       if (result.state === 'unavailable') {
         setStatus(null);
         setLoadState('unavailable');
@@ -216,7 +219,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
       }
     } catch (error) {
       log.warn('Failed to fetch mobile gateway status', error);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || reqSeq !== loadRequestSeqRef.current) return;
       if (isManualRefresh) {
         notification.error(
           error instanceof Error
@@ -227,7 +230,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
         setLoadState('error');
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && reqSeq === loadRequestSeqRef.current) {
         setRefreshing(false);
       }
     }
@@ -252,15 +255,18 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
     };
   }, []);
 
-  // Countdown timer while pairing QR dialog is open
+  // Countdown timer anchored monotonically when the QR payload arrives so clock skew cannot jump it.
   useEffect(() => {
     if (!qrOpen || !qrResult) {
       setRemainingSecs(0);
       return;
     }
+    const anchorMonoMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const initialRemaining = Math.max(0, qrResult.expiresAt - Math.floor(Date.now() / 1000));
     const updateRemaining = () => {
-      const nowSecs = Math.floor(Date.now() / 1000);
-      setRemainingSecs(Math.max(0, qrResult.expiresAt - nowSecs));
+      const nowMonoMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsedSecs = Math.max(0, (nowMonoMs - anchorMonoMs) / 1000);
+      setRemainingSecs(Math.max(0, Math.round(initialRemaining - elapsedSecs)));
     };
     updateRemaining();
     const timer = window.setInterval(updateRemaining, 1000);
@@ -301,7 +307,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
     }
   }, [applyIncomingStatus, notification, t]);
 
-  const handleSaveConfig = useCallback(async () => {
+  const handleSaveConfig = useCallback(async (): Promise<boolean> => {
     const trimmedRelay = draftRelayUrl.trim();
     if (!validateRelayUrl(trimmedRelay)) {
       notification.warning(
@@ -309,7 +315,7 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
           defaultValue: 'Relay 地址需以 wss://、ws://、https:// 或 http:// 开头',
         }),
       );
-      return;
+      return false;
     }
     const normalizedPort = Number.isFinite(draftLanPort)
       ? Math.max(0, Math.min(65535, Math.round(draftLanPort)))
@@ -323,11 +329,12 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
         hostName: trimmedHostName,
         relayUrl: trimmedRelay ? trimmedRelay : null,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return false;
       applyIncomingStatus(next, true);
       notification.success(
         t('remoteDevices.mobileGateway.configSaved', { defaultValue: '已保存手机伴侣网关配置' }),
       );
+      return true;
     } catch (error) {
       log.error('Failed to save mobile gateway config', error);
       notification.error(
@@ -335,12 +342,30 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
           ? error.message
           : t('remoteDevices.mobileGateway.configSaveFailed', { defaultValue: '保存网关配置失败' }),
       );
+      return false;
     } finally {
       if (mountedRef.current) {
         setSavingConfig(false);
       }
     }
   }, [applyIncomingStatus, draftHostName, draftLanPort, draftRelayUrl, notification, t]);
+
+  const discardConfigDraft = useCallback(() => {
+    if (status) {
+      syncDraftFromStatus(status, true);
+    }
+  }, [status, syncDraftFromStatus]);
+
+  useSettingsDraft({
+    id: 'mobile-gateway-config',
+    pageId: 'application.network',
+    label: t('remoteDevices.companion.title', { defaultValue: '手机伴侣与多设备互联' }),
+    dirty: configDirty,
+    saving: savingConfig,
+    save: handleSaveConfig,
+    discard: discardConfigDraft,
+    enabled: loadState === 'available' && status !== null,
+  });
 
   const generatePairingQr = useCallback(async (ensureEnabled: boolean) => {
     const reqSeq = ++qrRequestSeqRef.current;
@@ -433,6 +458,11 @@ export const MobileGatewaySection: React.FC<MobileGatewaySectionProps> = ({
   }, [notification, t]);
 
   const handleDisconnectAll = useCallback(async () => {
+    const confirmed = await confirmDanger(
+      t('remoteDevices.mobileGateway.disconnectAllTitle', { defaultValue: '断开全部已连接手机？' }),
+      t('remoteDevices.mobileGateway.disconnectAllConfirm', { defaultValue: '当前所有在线手机会话将立即断开，需重新连接（不会移除已保存的信任配对）。' }),
+    );
+    if (!confirmed || !mountedRef.current) return;
     setDisconnectingAll(true);
     try {
       const res = await mobileGatewayAPI.disconnectAll();
