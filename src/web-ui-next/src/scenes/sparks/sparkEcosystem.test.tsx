@@ -510,6 +510,14 @@ describe('marketplace receipts and per-server MCP discovery', () => {
       expect(copy.targetLocation('User')).toContain('User');
       expect(copy.installMissingCount(2)).toContain('2');
       expect(copy.subTabInstalled(4)).toContain('4');
+      expect(copy.installSelectedCount(3)).toContain('3');
+      expect(copy.packProgress(1, 5)).toContain('1');
+      expect(copy.backToPrevSkill('Clock')).toContain('Clock');
+      expect(copy.categoryRankBadge(2)).toContain('2');
+      expect(copy.featuredRankBadge(4)).toContain('4');
+      expect(copy.resultsHeading('18')).toContain('18');
+      expect(copy.subCategoryCount(6)).toContain('6');
+      expect(copy.featuredCountBadge(9)).toContain('9');
     }
   });
   it('does not confuse a real source named all with the all-sources control', async () => {
@@ -777,5 +785,175 @@ describe('marketplace receipts and per-server MCP discovery', () => {
     expect(filterGroup?.textContent).toContain('Hub One');
     expect(filterGroup?.textContent).toContain('skills.sh');
     expect(filterGroup?.textContent).toContain('Hub Two');
+  });
+  it('supports Skill Store v2 channels, sub-category drill-down, full-width detail navigation stack, selective pack install, and hide-installed filter', async () => {
+    const skills = [1, 2, 3, 4].map(n => ({
+      installId: `skillhub:https://skill.kejike.top#acme--skill-${n}`,
+      name: `skill-${n}`,
+      description: `Skill ${n} description`,
+      oneLiner: `技能 ${n} 一句话简介`,
+      author: 'acme',
+      stars: 5000 - n * 500,
+      featured: n <= 2,
+      globalRank: n,
+      categoryRank: n,
+      primaryCategory: 'frontend-design',
+      primaryCategoryName: '前端与 UI 设计',
+      subCategory: 'smp_frontend',
+      subCategoryName: '前端工程',
+      source: 'https://skill.kejike.top',
+      marketName: 'Kejike Skill 库',
+      sourceId: 'kejike-skill',
+    }));
+    const installedIds: string[] = [];
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (method, params) => {
+      if (method === 'get_skill_market_categories') {
+        return {
+          stats: { total: 11718, featured: 306, primaryCategories: 10, subCategories: 44 },
+          categories: [{
+            code: 'frontend-design',
+            name: '前端与 UI 设计',
+            color: '#7ef2ff',
+            desc: 'React / Vue / CSS / UI 系统',
+            count: 1106,
+            featuredCount: 5,
+            subCategories: [
+              { code: 'smp_frontend', name: '前端工程', count: 357 },
+              { code: 'smp_design', name: 'UI 设计系统', count: 210 },
+            ],
+            topSkills: [
+              { slug: 'acme--skill-1', displayName: 'skill-1', oneLiner: '技能 1 简介', stars: 4500, globalRank: 1, categoryRank: 1, featured: true },
+            ],
+          }],
+          hotTags: [{ tag: '前端美化', count: 2215 }],
+        };
+      }
+      if (method === 'get_skill_market_collections') {
+        return {
+          collections: [{
+            id: 'fe-pack',
+            name: '前端精工套件',
+            badge: '前端必装',
+            color: '#7ef2ff',
+            desc: '覆盖前端开发与组件设计',
+            count: 2,
+            skills: [
+              { slug: 'acme--skill-1', displayName: 'skill-1', oneLiner: '技能 1 简介', stars: 4500 },
+              { slug: 'acme--skill-2', displayName: 'skill-2', oneLiner: '技能 2 简介', stars: 4000 },
+            ],
+          }],
+        };
+      }
+      if (method === 'get_skill_market_detail') {
+        const req = (params as { request?: { installId?: string } })?.request;
+        if (req?.installId?.endsWith('#acme--skill-2')) {
+          return {
+            slug: 'acme--skill-2',
+            displayName: 'skill-2',
+            author: 'acme',
+            stars: 4000,
+            globalRank: 2,
+            primaryCategory: 'frontend-design',
+            primaryCategoryName: '前端与 UI 设计',
+            oneLiner: '技能 2 详情简介',
+            guide: { whenToUse: ['需要技能 2 时'], samplePrompt: '请使用 skill-2' },
+            relatedSkills: [],
+          };
+        }
+        return {
+          slug: 'acme--skill-1',
+          displayName: 'skill-1',
+          author: 'acme',
+          stars: 4500,
+          globalRank: 1,
+          categoryRank: 1,
+          primaryCategory: 'frontend-design',
+          primaryCategoryName: '前端与 UI 设计',
+          oneLiner: '技能 1 详情简介',
+          guide: {
+            whenToUse: ['构建现代前端界面时'],
+            highlights: ['支持暗黑模式与高刷屏'],
+            quickStart: ['一键安装后直接对话触发'],
+            samplePrompt: '请用 skill-1 设计一个商店界面。',
+          },
+          relatedSkills: [{ slug: 'acme--skill-2', displayName: 'skill-2', stars: 4000, oneLiner: '技能 2' }],
+        };
+      }
+      if (method === 'download_skill_market') {
+        const req = (params as { request?: { packageId?: string; level?: string } })?.request;
+        if (req?.packageId) installedIds.push(req.packageId);
+        return { package: req?.packageId, level: req?.level ?? 'user', installedSkills: ['ok'] };
+      }
+      return { skills, sourceErrors: [], total: 4, page: 0, hasMore: false };
+    });
+
+    await render(
+      <SkillMarketPanel
+        scope={{ workspaceId: 'ws' }}
+        inventory={{ safeRemoval: true, skills: [{ ...record, level: 'user', installationId: skills[0]!.installId }] }}
+        onChanged={async () => {}}
+      />,
+    );
+
+    // 1. Discover home renders Top Podium, 10 Domains map & Starter Packs
+    expect(el.textContent).toContain('全站热榜 Top 速览');
+    expect(el.textContent).toContain('10 大领域能力地图');
+    expect(el.textContent).toContain('前端精工套件');
+
+    // 2. Toggle "仅看未装" hides already-installed skill-1 from catalog
+    const hideInstalledBtn = el.querySelector<HTMLButtonElement>('button[role="switch"]');
+    expect(hideInstalledBtn).not.toBeNull();
+    await act(async () => { hideInstalledBtn!.click(); });
+    expect(el.querySelector(`[data-market-item="${skills[0]!.installId}"]`)).toBeNull();
+    expect(el.querySelector(`[data-market-item="${skills[1]!.installId}"]`)).not.toBeNull();
+    await act(async () => { hideInstalledBtn!.click(); });
+
+    const clickContaining = (label: string) => act(async () => {
+      const btn = [...el.querySelectorAll('button')].find(b => b.textContent?.includes(label));
+      if (!btn) throw new Error('Missing button containing: ' + label);
+      btn.click();
+    });
+
+    // 3. Rankings Arena + Category Leaders (zero extra RPCs)
+    await clickContaining('排行榜专场');
+    expect(el.querySelector('[data-testid="rankings-arena-view"]')).not.toBeNull();
+    const callsBeforeLeaders = invoke.mock.calls.length;
+    await clickContaining('各领域冠军');
+    expect(invoke.mock.calls.length).toBe(callsBeforeLeaders);
+    expect(el.textContent).toContain('skill-1');
+
+    // 4. Category Hub + 44 Sub-Categories drill-down forwards subCategory to RPC
+    await clickContaining('前端与 UI 设计');
+    expect(el.querySelector('[data-testid="category-hub-view"]')).not.toBeNull();
+    await clickContaining('前端工程');
+    expect(invoke.mock.calls.some(c =>
+      c[0] === 'list_skill_market' &&
+      (c[1] as { request?: { category?: string; subCategory?: string } })?.request?.category === 'frontend-design' &&
+      (c[1] as { request?: { subCategory?: string } })?.request?.subCategory === 'smp_frontend',
+    )).toBe(true);
+
+    // 5. Independent Full-Width Detail View + Related Skill Navigation Stack + Back
+    await clickContaining('使用介绍');
+    expect(el.querySelector('[data-testid="skill-detail-page"]')).not.toBeNull();
+    expect(el.textContent).toContain('构建现代前端界面时');
+    await clickContaining('skill-2');
+    expect(el.textContent).toContain('需要技能 2 时');
+    expect(el.textContent).toContain('返回 skill-1');
+    await clickContaining('返回 skill-1');
+    expect(el.textContent).toContain('构建现代前端界面时');
+    await clickContaining('返回列表');
+    expect(el.querySelector('[data-testid="skill-detail-page"]')).toBeNull();
+
+    // 6. Starter Packs Workbench selective checkbox install (only skill-2 is missing; skill-1 already installed)
+    await clickContaining('装机必备包');
+    expect(el.querySelector('[data-testid="starter-packs-view"]')).not.toBeNull();
+    expect(el.textContent).toContain('一键安装未装技能 (1)');
+    const checkbox2 = el.querySelector<HTMLButtonElement>('button[role="checkbox"][aria-label="skill-2"]');
+    expect(checkbox2?.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { checkbox2!.click(); });
+    expect(el.textContent).toContain('安装选中技能 (0)');
+    await act(async () => { checkbox2!.click(); });
+    await clickContaining('一键安装未装技能 (1)');
+    expect(installedIds).toEqual([skills[1]!.installId]);
   });
 });

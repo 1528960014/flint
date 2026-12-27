@@ -116,6 +116,8 @@ pub struct SkillMarketItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_category_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_category_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_case_tags: Option<Vec<String>>,
@@ -629,6 +631,7 @@ async fn fetch_market_source(
                         rank_tier: item.rank_tier,
                         primary_category: item.primary_category,
                         primary_category_name: item.primary_category_name,
+                        sub_category: item.sub_category,
                         sub_category_name: item.sub_category_name,
                         use_case_tags: item.use_case_tags,
                         install_cmd: item.install_cmd,
@@ -725,6 +728,7 @@ async fn fetch_skills_sh_market(
             rank_tier: None,
             primary_category: None,
             primary_category_name: None,
+            sub_category: None,
             sub_category_name: None,
             use_case_tags: None,
             install_cmd: None,
