@@ -25,6 +25,8 @@ pub struct SkillHubClient {
 pub struct SkillHubFilter {
     #[serde(default)]
     pub category: Option<String>,
+    #[serde(default, alias = "sub_category")]
+    pub sub_category: Option<String>,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -86,6 +88,8 @@ pub struct SearchItem {
     pub primary_category: Option<String>,
     #[serde(default, alias = "primary_category_name")]
     pub primary_category_name: Option<String>,
+    #[serde(default, alias = "sub_category")]
+    pub sub_category: Option<String>,
     #[serde(default, alias = "sub_category_name")]
     pub sub_category_name: Option<String>,
     #[serde(default, alias = "use_case_tags")]
@@ -113,6 +117,33 @@ pub struct CategoriesStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubCategoryEntry {
+    pub code: String,
+    pub name: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryTopSkill {
+    pub slug: String,
+    #[serde(alias = "display_name", alias = "name")]
+    pub display_name: String,
+    #[serde(default, alias = "one_liner", skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, alias = "global_rank", skip_serializing_if = "Option::is_none")]
+    pub global_rank: Option<u32>,
+    #[serde(default, alias = "category_rank", skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CategoryEntry {
     pub code: String,
     pub name: String,
@@ -130,6 +161,10 @@ pub struct CategoryEntry {
     pub featured_count: Option<u64>,
     #[serde(default, alias = "static_count", skip_serializing_if = "Option::is_none")]
     pub static_count: Option<u64>,
+    #[serde(default, alias = "top_skills", skip_serializing_if = "Option::is_none")]
+    pub top_skills: Option<Vec<CategoryTopSkill>>,
+    #[serde(default, alias = "sub_categories", skip_serializing_if = "Option::is_none")]
+    pub sub_categories: Option<Vec<SubCategoryEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +570,11 @@ impl SkillHubClient {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "all");
+        let sub_cat = filter
+            .sub_category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
         let tag = filter
             .tag
             .as_deref()
@@ -550,7 +590,12 @@ impl SkillHubClient {
 
         let use_rankings = include_rich
             && trimmed.is_empty()
-            && (cat.is_some() || tag.is_some() || sort.is_some() || featured_only || page > 0);
+            && (cat.is_some()
+                || sub_cat.is_some()
+                || tag.is_some()
+                || sort.is_some()
+                || featured_only
+                || page > 0);
 
         let response = if use_rankings {
             let board = if featured_only {
@@ -570,6 +615,9 @@ impl SkillHubClient {
             if let Some(c) = cat {
                 params.push(("category", c.into()));
             }
+            if let Some(sc) = sub_cat {
+                params.push(("subCategory", sc.into()));
+            }
             if let Some(t) = tag {
                 params.push(("tag", t.into()));
             }
@@ -585,6 +633,9 @@ impl SkillHubClient {
             }
             if let Some(c) = cat {
                 params.push(("category", c.into()));
+            }
+            if let Some(sc) = sub_cat {
+                params.push(("subCategory", sc.into()));
             }
             if let Some(t) = tag {
                 params.push(("tag", t.into()));
@@ -612,7 +663,15 @@ impl SkillHubClient {
 
     pub async fn fetch_categories(&self) -> Result<CategoriesResponse, String> {
         let response = self.get("api/v1/categories", &[]).await?;
-        search_payload(response).await
+        let payload: CategoriesResponse = search_payload(response).await?;
+        for category in &payload.categories {
+            if let Some(top_skills) = &category.top_skills {
+                for skill in top_skills {
+                    validate_slug(&skill.slug)?;
+                }
+            }
+        }
+        Ok(payload)
     }
 
     pub async fn fetch_collections(&self) -> Result<CollectionsResponse, String> {
@@ -1228,6 +1287,7 @@ mod tests {
                 20,
                 &SkillHubFilter {
                     category: Some("backend-arch".into()),
+                    sub_category: Some("smp_backend".into()),
                     sort: Some("stars".into()),
                     tag: Some("api".into()),
                     featured: Some(false),
@@ -1249,6 +1309,7 @@ mod tests {
                 "found",
                 20,
                 &SkillHubFilter {
+                    sub_category: Some("smp_backend".into()),
                     featured: Some(true),
                     ..Default::default()
                 },
@@ -1260,21 +1321,23 @@ mod tests {
 
         let captured = requests.lock().unwrap();
         assert!(captured[0].starts_with(
-            "GET /hub/api/v1/rankings?board=stars&limit=20&page=1&category=backend-arch&tag=api "
+            "GET /hub/api/v1/rankings?board=stars&limit=20&page=1&category=backend-arch&subCategory=smp_backend&tag=api "
         ));
         assert!(captured[1].starts_with(
-            "GET /hub/api/v1/search?q=found&limit=20&page=0&rich=1&featured=1 "
+            "GET /hub/api/v1/search?q=found&limit=20&page=0&rich=1&subCategory=smp_backend&featured=1 "
         ));
     }
 
     #[tokio::test]
     async fn categories_collections_and_detail_enforce_size_limit_schema_and_slug_validation() {
-        let categories_ok = br#"{"stats":{"total":10,"featured":2,"primaryCategories":10},"categories":[{"code":"backend-arch","name":"Backend","count":5}],"hotTags":[{"tag":"api","count":3}]}"#;
+        let categories_ok = br#"{"stats":{"total":10,"featured":2,"primaryCategories":10,"subCategories":44},"categories":[{"code":"backend-arch","name":"Backend","count":5,"subCategories":[{"code":"smp_backend","name":"Backend API","count":3}],"topSkills":[{"slug":"team--top","displayName":"Top","stars":999,"globalRank":1,"categoryRank":1,"featured":true}]}],"hotTags":[{"tag":"api","count":3}]}"#;
+        let categories_bad_top_slug = br#"{"stats":{"total":10},"categories":[{"code":"backend-arch","name":"Backend","count":5,"topSkills":[{"slug":"../evil","displayName":"Evil"}]}],"hotTags":[]}"#;
         let collections_bad_slug = br#"{"collections":[{"id":"starter","name":"Starter","count":1,"skills":[{"slug":"../evil","displayName":"Bad"}]}]}"#;
         let detail_bad_related = br#"{"slug":"team--ok","displayName":"OK","relatedSkills":[{"slug":"team--..","displayName":"Traversal"}]}"#;
         let detail_ok = br#"{"slug":"team--ok","displayName":"OK","guide":{"whenToUse":["Now"],"samplePrompt":"Try it"},"relatedSkills":[{"slug":"team--peer","displayName":"Peer"}]}"#;
         let (url, _) = server(vec![
             (200, vec![], categories_ok.to_vec()),
+            (200, vec![], categories_bad_top_slug.to_vec()),
             (200, vec![], br#"{"wrong":true}"#.to_vec()),
             (200, vec![], vec![b' '; MAX_SEARCH_BYTES + 1]),
             (200, vec![], collections_bad_slug.to_vec()),
@@ -1286,7 +1349,10 @@ mod tests {
 
         let cats = client.fetch_categories().await.unwrap();
         assert_eq!(cats.categories.len(), 1);
+        assert_eq!(cats.categories[0].sub_categories.as_ref().unwrap().len(), 1);
+        assert_eq!(cats.categories[0].top_skills.as_ref().unwrap()[0].slug, "team--top");
         assert_eq!(cats.hot_tags.len(), 1);
+        assert!(client.fetch_categories().await.is_err());
         assert!(client.fetch_categories().await.is_err());
         assert!(client
             .fetch_categories()

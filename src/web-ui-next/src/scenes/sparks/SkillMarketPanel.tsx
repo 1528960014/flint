@@ -1,28 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Bookmark,
-  BookOpen,
-  ExternalLink,
-  Flame,
-  Package,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Star,
-  X,
-} from 'lucide-react';
 import type { WorkspaceScopeInput } from '@/domains/stores/orchestrationStore';
 import { useSettingsConfigStore } from '@/domains/stores/settingsConfigStore';
-import { Badge, Button, Card, Input, NativeSelect, Progress, ToggleGroup, ToggleGroupItem } from '@/ui';
+import { Button, Card, Progress } from '@/ui';
 import {
   fetchMarketCategories,
   fetchMarketCollections,
   fetchMarketDetail,
-  formatStars,
   installSkill,
   qualifiedId,
   readFavoriteSkillItems,
-  safeMarketUrl,
   searchMarket,
   writeFavoriteSkillItems,
   type InstallLevel,
@@ -37,8 +23,24 @@ import {
   type MarketSource,
 } from './skillMarket';
 import { hotTermsByLocale, marketCopy } from './skillMarketCopy';
-import { SkillMarketCollectionDialog, collectionSkillToMarketItem } from './SkillMarketCollectionDialog';
-import { SkillMarketDetailDialog, rankBadgeClass } from './SkillMarketDetailDialog';
+import { MarketSidebarRail } from './market/components/MarketSidebarRail';
+import { MarketTopBar } from './market/components/MarketTopBar';
+import { SkillCard } from './market/components/SkillCard';
+import { SkillDetailPageView } from './market/components/SkillDetailPageView';
+import { CategoryHubView } from './market/views/CategoryHubView';
+import { DiscoverHomeView } from './market/views/DiscoverHomeView';
+import { RankingsArenaView } from './market/views/RankingsArenaView';
+import { StarterPacksView } from './market/views/StarterPacksView';
+import {
+  ALL_CATEGORIES,
+  ALL_SOURCES,
+  ALL_SUB_CATEGORIES,
+  itemSourceLabel,
+  relatedSkillToMarketItem,
+  type MarketChannel,
+  type PackItemStatus,
+  type RankingsSubTab,
+} from './market/types';
 
 interface Props {
   scope: WorkspaceScopeInput;
@@ -46,20 +48,13 @@ interface Props {
   onChanged: () => Promise<void>;
 }
 
-// Base UI auto-generates an id for an empty toggle value. Give every option
-// a non-empty UI key, never a sentinel that could also be a configured id.
-const ALL = '';
-const ALL_CATEGORIES = 'all';
 const SEARCH_DEBOUNCE_MS = 320;
-const toggleKey = (id: string) => `market:${id}`;
-const FAV_TOGGLE_KEY = 'board:favorites';
 
 function sourceOptions(rows: MarketResults): MarketSource[] {
   const names = new Map<string, string>();
   for (const source of rows.sources ?? []) {
     if (source.id.trim()) names.set(source.id.trim(), source.name.trim() || source.id);
   }
-  // Older hosts only attach ids to individual results. A display name is not an id.
   for (const item of rows.skills) {
     const id = item.sourceId?.trim();
     if (id && !names.has(id)) names.set(id, item.marketName?.trim() || item.source || id);
@@ -77,45 +72,44 @@ function mergeSources(prev: MarketSource[], next: MarketSource[]): MarketSource[
   return Array.from(merged.values());
 }
 
-function itemSourceLabel(item: MarketItem): string {
-  return item.marketName?.trim() || item.source;
-}
-
-function baseInstallIdOf(item: MarketItem): string | null {
-  const idx = item.installId.indexOf('#');
-  return idx > 0 ? item.installId.slice(0, idx + 1) : null;
-}
-
 export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   const locale = useSettingsConfigStore(s => s.locale);
   const copy = marketCopy[locale];
   const hotTerms = hotTermsByLocale[locale];
 
+  const [channel, setChannel] = useState<MarketChannel>('discover');
+  const [rankingsSubTab, setRankingsSubTab] = useState<RankingsSubTab>('hot');
   const [query, setQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [board, setBoard] = useState<MarketBoard>('hot');
   const [featuredOnly, setFeaturedOnly] = useState(false);
+  const [hideInstalled, setHideInstalled] = useState(false);
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
+  const [subCategory, setSubCategory] = useState<string>(ALL_SUB_CATEGORIES);
   const [tag, setTag] = useState<string>('');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [favorites, setFavorites] = useState<MarketItem[]>(() => readFavoriteSkillItems());
   const [categoriesMeta, setCategoriesMeta] = useState<MarketCategoriesResponse | null>(null);
   const [collections, setCollections] = useState<MarketCollection[]>([]);
-  const [activeCollection, setActiveCollection] = useState<MarketCollection | null>(null);
+  const [activeCollectionId, setActiveCollectionId] = useState<string>('');
+  const [packItemStatuses, setPackItemStatuses] = useState<Record<string, PackItemStatus>>({});
   const [batchInstalling, setBatchInstalling] = useState(false);
   const [results, setResults] = useState<MarketResults | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sources, setSources] = useState<MarketSource[]>([]);
-  const [selectedSource, setSelectedSource] = useState(ALL);
+  const [selectedSource, setSelectedSource] = useState(ALL_SOURCES);
   const [searching, setSearching] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
   const [level, setLevel] = useState<InstallLevel>('user');
   const [installing, setInstalling] = useState('');
   const [notice, setNotice] = useState('');
   const [batchNotice, setBatchNotice] = useState('');
-  const [error, setError] = useState<'installFailed' | 'refreshFailed' | 'timeout' | 'invalidReceipt' | null>(null);
+  const [error, setError] = useState<
+    'installFailed' | 'refreshFailed' | 'timeout' | 'invalidReceipt' | null
+  >(null);
   const [uncertain, setUncertain] = useState(false);
-  const [activeItem, setActiveItem] = useState<MarketItem | null>(null);
+
+  // Full-width Detail View navigation stack
+  const [detailStack, setDetailStack] = useState<MarketItem[]>([]);
   const [activeDetail, setActiveDetail] = useState<MarketSkillDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
@@ -128,10 +122,15 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   const metaSourceRef = useRef<string | null>(null);
   const collectionsSourceRef = useRef<string | null>(null);
   const sourceKinds = useRef<Map<string, 'skillhub' | 'other'>>(new Map());
-  const requestedSource = useRef(ALL);
+  const requestedSource = useRef(ALL_SOURCES);
   const firstMountRef = useRef(true);
   const alive = useRef(true);
   const composing = useRef(false);
+
+  const favoritesOnly = channel === 'favorites';
+  const activeItem = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
+  const previousItem = detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+  const busy = !!installing || batchInstalling;
 
   const loadSkillhubMetadata = useCallback(
     (sourceId: string, force = false, signal?: AbortSignal) => {
@@ -153,7 +152,10 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
             if (metaFetchInFlight.current === sourceId) metaFetchInFlight.current = null;
           });
       }
-      if ((force || collectionsSourceRef.current !== sourceId) && collectionsFetchInFlight.current !== sourceId) {
+      if (
+        (force || collectionsSourceRef.current !== sourceId) &&
+        collectionsFetchInFlight.current !== sourceId
+      ) {
         collectionsFetchInFlight.current = sourceId;
         void fetchMarketCollections(target, signal)
           .then(res => {
@@ -167,7 +169,9 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
             }
           })
           .finally(() => {
-            if (collectionsFetchInFlight.current === sourceId) collectionsFetchInFlight.current = null;
+            if (collectionsFetchInFlight.current === sourceId) {
+              collectionsFetchInFlight.current = null;
+            }
           });
       }
     },
@@ -181,6 +185,7 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
         sourceId?: string;
         nextBoard?: MarketBoard;
         nextCat?: string;
+        nextSubCat?: string;
         nextTag?: string;
         nextFeatured?: boolean;
         nextPage?: number;
@@ -191,12 +196,13 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
       const targetSource = opts?.sourceId ?? selectedSource;
       const targetBoard = opts?.nextBoard ?? board;
       const targetCat = opts?.nextCat ?? category;
+      const targetSubCat = opts?.nextSubCat ?? subCategory;
       const targetTag = opts?.nextTag ?? tag;
       const targetFeatured = opts?.nextFeatured ?? (featuredOnly || targetBoard === 'featured');
       const targetPage = opts?.nextPage ?? 0;
       const append = opts?.append === true;
       const isKnownOtherSource =
-        targetSource !== ALL && sourceKinds.current.get(targetSource) === 'other';
+        targetSource !== ALL_SOURCES && sourceKinds.current.get(targetSource) === 'other';
 
       request.current?.abort();
       const controller = new AbortController();
@@ -218,6 +224,7 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
             ? {}
             : {
                 category: targetCat,
+                subCategory: targetSubCat !== ALL_SUB_CATEGORIES ? targetSubCat : undefined,
                 sort: targetBoard,
                 tag: targetTag,
                 featured: targetFeatured ? true : undefined,
@@ -229,7 +236,10 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
         for (const item of rows.skills) {
           const sid = item.sourceId?.trim();
           if (sid) {
-            sourceKinds.current.set(sid, item.installId.startsWith('skillhub:') ? 'skillhub' : 'other');
+            sourceKinds.current.set(
+              sid,
+              item.installId.startsWith('skillhub:') ? 'skillhub' : 'other',
+            );
           }
         }
         setSubmittedQuery(trimmed);
@@ -264,12 +274,19 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
         }
       }
     },
-    [board, category, featuredOnly, loadSkillhubMetadata, selectedSource, tag],
+    [board, category, featuredOnly, loadSkillhubMetadata, selectedSource, subCategory, tag],
   );
 
   useEffect(() => {
     alive.current = true;
-    void runSearch('', { sourceId: ALL, nextBoard: 'hot', nextCat: ALL_CATEGORIES, nextTag: '', nextFeatured: false });
+    void runSearch('', {
+      sourceId: ALL_SOURCES,
+      nextBoard: 'hot',
+      nextCat: ALL_CATEGORIES,
+      nextSubCat: ALL_SUB_CATEGORIES,
+      nextTag: '',
+      nextFeatured: false,
+    });
     return () => {
       alive.current = false;
       if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
@@ -290,7 +307,10 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     const trimmed = query.trim();
     if (trimmed === submittedQuery) return;
     debounceTimer.current = window.setTimeout(() => {
-      if (!composing.current) void runSearch(query);
+      if (!composing.current) {
+        if (channel === 'packs') setChannel('discover');
+        void runSearch(query);
+      }
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
@@ -298,38 +318,7 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, favoritesOnly]);
 
-  const chooseSource = (next: string) => {
-    if (next === selectedSource) return;
-    if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-    setSelectedSource(next);
-    setFavoritesOnly(false);
-    // Leaving a scoped, in-flight, or failed view must not replay draft or submitted terms to another provider.
-    const mustClearQuery = Boolean(selectedSource || searching || searchFailed);
-    const nextQuery = mustClearQuery ? '' : query;
-    if (mustClearQuery) {
-      setQuery('');
-      setSubmittedQuery('');
-    }
-    const nextIsOther = next !== ALL && sourceKinds.current.get(next) === 'other';
-    if (nextIsOther) {
-      setBoard('hot');
-      setFeaturedOnly(false);
-      setCategory(ALL_CATEGORIES);
-      setTag('');
-      void runSearch(nextQuery, {
-        sourceId: next,
-        nextBoard: 'hot',
-        nextCat: ALL_CATEGORIES,
-        nextTag: '',
-        nextFeatured: false,
-      });
-    } else {
-      void runSearch(nextQuery, { sourceId: next });
-    }
-  };
-
-  const openDetail = useCallback(async (item: MarketItem) => {
-    setActiveItem(item);
+  const loadDetailForItem = useCallback(async (item: MarketItem) => {
     setActiveDetail(null);
     setDetailError(false);
     detailReq.current?.abort();
@@ -353,13 +342,73 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     }
   }, []);
 
-  const closeDetail = useCallback(() => {
+  const openDetail = useCallback(
+    (item: MarketItem, push = false) => {
+      setDetailStack(prev => (push ? [...prev, item] : [item]));
+      void loadDetailForItem(item);
+    },
+    [loadDetailForItem],
+  );
+
+  const popDetail = useCallback(() => {
     detailReq.current?.abort();
-    setActiveItem(null);
+    setDetailStack(prev => {
+      if (prev.length <= 1) {
+        setActiveDetail(null);
+        setDetailError(false);
+        setDetailLoading(false);
+        return [];
+      }
+      const nextStack = prev.slice(0, -1);
+      const nextTop = nextStack[nextStack.length - 1];
+      if (nextTop) void loadDetailForItem(nextTop);
+      return nextStack;
+    });
+  }, [loadDetailForItem]);
+
+  const closeAllDetails = useCallback(() => {
+    detailReq.current?.abort();
+    setDetailStack([]);
     setActiveDetail(null);
     setDetailError(false);
     setDetailLoading(false);
   }, []);
+
+  const chooseSource = (next: string) => {
+    if (next === selectedSource) return;
+    if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+    closeAllDetails();
+    setSelectedSource(next);
+    if (channel === 'favorites' || channel === 'packs') setChannel('discover');
+    // Leaving a scoped, in-flight, or failed view must not replay draft or submitted terms to another provider.
+    const mustClearQuery = Boolean(selectedSource || searching || searchFailed);
+    const nextQuery = mustClearQuery ? '' : query;
+    if (mustClearQuery) {
+      setQuery('');
+      setSubmittedQuery('');
+    }
+    const nextIsOther = next !== ALL_SOURCES && sourceKinds.current.get(next) === 'other';
+    if (nextIsOther) {
+      setChannel('discover');
+      setBoard('hot');
+      setRankingsSubTab('hot');
+      setFeaturedOnly(false);
+      setHideInstalled(false);
+      setCategory(ALL_CATEGORIES);
+      setSubCategory(ALL_SUB_CATEGORIES);
+      setTag('');
+      void runSearch(nextQuery, {
+        sourceId: next,
+        nextBoard: 'hot',
+        nextCat: ALL_CATEGORIES,
+        nextSubCat: ALL_SUB_CATEGORIES,
+        nextTag: '',
+        nextFeatured: false,
+      });
+    } else {
+      void runSearch(nextQuery, { sourceId: next });
+    }
+  };
 
   const toggleFavorite = useCallback((item: MarketItem) => {
     setFavorites(prev => {
@@ -380,25 +429,40 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   const hasActiveFilter =
     Boolean(query.trim()) ||
     category !== ALL_CATEGORIES ||
+    subCategory !== ALL_SUB_CATEGORIES ||
     Boolean(tag) ||
     featuredOnly ||
+    hideInstalled ||
     board === 'featured' ||
     favoritesOnly;
 
   const activeSourceIsSkillhub = useMemo(() => {
-    if (selectedSource !== ALL) {
+    if (selectedSource !== ALL_SOURCES) {
       if (results?.skills.some(s => s.installId.startsWith('skillhub:'))) return true;
       return sourceKinds.current.get(selectedSource) === 'skillhub';
     }
     if (results?.skills.some(s => s.installId.startsWith('skillhub:'))) return true;
-    return hasActiveFilter && categoriesMeta !== null && metaSourceRef.current === ALL;
+    return hasActiveFilter && categoriesMeta !== null && metaSourceRef.current === ALL_SOURCES;
   }, [categoriesMeta, hasActiveFilter, results, selectedSource]);
 
+  const isInstalledAt = useCallback(
+    (item: MarketItem, targetLevel: InstallLevel) =>
+      inventory?.skills.some(
+        s => s.level === targetLevel && s.installationId === item.installId,
+      ) ?? false,
+    [inventory],
+  );
+
   const visibleSkills = useMemo(() => {
+    let base: MarketItem[];
     if (favoritesOnly) {
       const q = query.trim().toLowerCase();
-      return favorites.filter(item => {
-        if (category !== ALL_CATEGORIES && item.primaryCategory && item.primaryCategory !== category) {
+      base = favorites.filter(item => {
+        if (
+          category !== ALL_CATEGORIES &&
+          item.primaryCategory &&
+          item.primaryCategory !== category
+        ) {
           return false;
         }
         if (tag && item.useCaseTags && !item.useCaseTags.includes(tag)) {
@@ -412,16 +476,30 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           (item.author ?? '').toLowerCase().includes(q)
         );
       });
+    } else if (!results) {
+      base = [];
+    } else {
+      base = results.skills.filter(
+        item => !selectedSource || item.sourceId?.trim() === selectedSource,
+      );
     }
-    if (!results) return [];
-    return results.skills.filter(item => !selectedSource || item.sourceId?.trim() === selectedSource);
-  }, [category, favorites, favoritesOnly, query, results, selectedSource, tag]);
-
-  const isInstalledAt = useCallback(
-    (item: MarketItem, targetLevel: InstallLevel) =>
-      inventory?.skills.some(s => s.level === targetLevel && s.installationId === item.installId) ?? false,
-    [inventory],
-  );
+    if (hideInstalled && inventory && !favoritesOnly) {
+      return base.filter(item => !isInstalledAt(item, level));
+    }
+    return base;
+  }, [
+    category,
+    favorites,
+    favoritesOnly,
+    hideInstalled,
+    inventory,
+    isInstalledAt,
+    level,
+    query,
+    results,
+    selectedSource,
+    tag,
+  ]);
 
   const hasProject = !!(scope.workspaceId || scope.workspacePath);
   const otherLevel: InstallLevel = level === 'user' ? 'project' : 'user';
@@ -444,41 +522,44 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
       const timedOut = /time.?out|timed out|超时|逾時/i.test(String(err));
       const invalidReceipt = err instanceof Error && err.name === 'InvalidSkillReceipt';
       setUncertain(acknowledged || timedOut || invalidReceipt);
-      setError(acknowledged ? 'refreshFailed' : timedOut ? 'timeout' : invalidReceipt ? 'invalidReceipt' : 'installFailed');
+      setError(
+        acknowledged
+          ? 'refreshFailed'
+          : timedOut
+            ? 'timeout'
+            : invalidReceipt
+              ? 'invalidReceipt'
+              : 'installFailed',
+      );
       return false;
     } finally {
       if (alive.current) setInstalling('');
     }
   };
 
-  const installCollectionMissing = async (col: MarketCollection) => {
-    if (uncertain || !skillhubAnchor || !inventory) return;
-    const prefix = baseInstallIdOf(skillhubAnchor);
-    if (!prefix) return;
-    const targets = col.skills
-      .map(s =>
-        collectionSkillToMarketItem(
-          s,
-          prefix,
-          itemSourceLabel(skillhubAnchor),
-          skillhubAnchor.sourceId,
-        ),
-      )
-      .filter(it => !isInstalledAt(it, level) && qualifiedId(it.installId));
-    if (!targets.length) return;
+  const installPackSelected = async (col: MarketCollection, targets: MarketItem[]) => {
+    if (uncertain || !inventory || !targets.length) return;
     setBatchInstalling(true);
     setError(null);
     setNotice('');
     setBatchNotice('');
+    setPackItemStatuses({});
     let okCount = 0;
     let failed = false;
     try {
       for (const it of targets) {
         if (!alive.current) break;
+        setPackItemStatuses(prev => ({ ...prev, [it.installId]: 'installing' }));
         const ok = await install(it, false);
         if (!ok) {
+          if (alive.current) {
+            setPackItemStatuses(prev => ({ ...prev, [it.installId]: 'failed' }));
+          }
           failed = true;
           break;
+        }
+        if (alive.current) {
+          setPackItemStatuses(prev => ({ ...prev, [it.installId]: 'done' }));
         }
         okCount += 1;
       }
@@ -501,429 +582,165 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     }
   };
 
+  const selectChannel = (nextChannel: MarketChannel) => {
+    closeAllDetails();
+    setChannel(nextChannel);
+    if (nextChannel === 'discover') {
+      if (category !== ALL_CATEGORIES || subCategory !== ALL_SUB_CATEGORIES) {
+        setCategory(ALL_CATEGORIES);
+        setSubCategory(ALL_SUB_CATEGORIES);
+        void runSearch(query, { nextCat: ALL_CATEGORIES, nextSubCat: ALL_SUB_CATEGORIES });
+      }
+    } else if (nextChannel === 'rankings') {
+      const nextTab: RankingsSubTab =
+        board === 'featured' ? 'featured' : board === 'stars' ? 'stars' : 'hot';
+      setRankingsSubTab(nextTab);
+      if (category !== ALL_CATEGORIES || subCategory !== ALL_SUB_CATEGORIES) {
+        setCategory(ALL_CATEGORIES);
+        setSubCategory(ALL_SUB_CATEGORIES);
+        void runSearch(query, {
+          nextBoard: board,
+          nextCat: ALL_CATEGORIES,
+          nextSubCat: ALL_SUB_CATEGORIES,
+        });
+      }
+    } else if (nextChannel === 'packs' && !activeCollectionId && collections[0]) {
+      setActiveCollectionId(collections[0].id);
+    }
+  };
+
+  const selectBoard = (b: MarketBoard) => {
+    closeAllDetails();
+    const nextFeat =
+      b === 'featured' ? true : featuredOnly && b !== 'hot' ? featuredOnly : false;
+    setBoard(b);
+    setFeaturedOnly(nextFeat);
+    if (b === 'hot' || b === 'featured' || b === 'stars') {
+      setRankingsSubTab(b);
+    }
+    if (channel === 'favorites' || channel === 'packs') {
+      setChannel('rankings');
+    } else if (channel === 'discover' && b !== 'hot') {
+      setChannel('rankings');
+    }
+    void runSearch(query, { nextBoard: b, nextFeatured: nextFeat });
+  };
+
+  const selectRankingsSubTab = (tab: RankingsSubTab) => {
+    setRankingsSubTab(tab);
+    if (tab === 'leaders') return;
+    const nextFeat =
+      tab === 'featured' ? true : featuredOnly && tab !== 'hot' ? featuredOnly : false;
+    setBoard(tab);
+    setFeaturedOnly(nextFeat);
+    void runSearch(query, { nextBoard: tab, nextFeatured: nextFeat });
+  };
+
+  const selectCategory = (code: string, subCode?: string) => {
+    closeAllDetails();
+    const nextSub = subCode ?? ALL_SUB_CATEGORIES;
+    if (code === ALL_CATEGORIES) {
+      setCategory(ALL_CATEGORIES);
+      setSubCategory(ALL_SUB_CATEGORIES);
+      setChannel('discover');
+      if (!favoritesOnly) {
+        void runSearch(query, { nextCat: ALL_CATEGORIES, nextSubCat: ALL_SUB_CATEGORIES });
+      }
+      return;
+    }
+    setCategory(code);
+    setSubCategory(nextSub);
+    setChannel('category');
+    void runSearch(query, { nextCat: code, nextSubCat: nextSub });
+  };
+
+  const selectSubCategory = (subCode: string) => {
+    setSubCategory(subCode);
+    void runSearch(query, { nextSubCat: subCode });
+  };
+
+  const selectTag = (nextTag: string) => {
+    closeAllDetails();
+    setTag(nextTag);
+    if (channel === 'packs') setChannel('discover');
+    if (!favoritesOnly) void runSearch(query, { nextTag });
+  };
+
   const resetAllFilters = () => {
     if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+    closeAllDetails();
     setQuery('');
     setSubmittedQuery('');
     setBoard('hot');
+    setRankingsSubTab('hot');
     setFeaturedOnly(false);
+    setHideInstalled(false);
     setCategory(ALL_CATEGORIES);
+    setSubCategory(ALL_SUB_CATEGORIES);
     setTag('');
-    setFavoritesOnly(false);
-    setSelectedSource(ALL);
-    void runSearch('', { sourceId: ALL, nextBoard: 'hot', nextCat: ALL_CATEGORIES, nextTag: '', nextFeatured: false });
+    setChannel('discover');
+    setSelectedSource(ALL_SOURCES);
+    void runSearch('', {
+      sourceId: ALL_SOURCES,
+      nextBoard: 'hot',
+      nextCat: ALL_CATEGORIES,
+      nextSubCat: ALL_SUB_CATEGORIES,
+      nextTag: '',
+      nextFeatured: false,
+    });
   };
 
   const openRelated = (rel: MarketRelatedSkill) => {
     if (!activeItem) return;
-    const prefix = baseInstallIdOf(activeItem);
-    if (!prefix || !qualifiedId(`${prefix}${rel.slug}`)) return;
-    const synthetic: MarketItem = {
-      installId: `${prefix}${rel.slug}`,
-      name: rel.displayName,
-      source: activeItem.source,
-      description: rel.oneLiner ?? '',
-      oneLiner: rel.oneLiner,
-      author: rel.author,
-      stars: rel.stars,
-      categoryRank: rel.categoryRank,
-      primaryCategoryName: rel.primaryCategoryName,
-      marketName: activeItem.marketName,
-      sourceId: activeItem.sourceId,
-    };
-    void openDetail(synthetic);
+    const synthetic = relatedSkillToMarketItem(rel, activeItem);
+    if (!synthetic || !qualifiedId(synthetic.installId)) return;
+    openDetail(synthetic, true);
   };
 
-  const boardOptions: Array<{ id: MarketBoard; label: string; icon: typeof Flame }> = [
-    { id: 'hot', label: copy.boardHot, icon: Flame },
-    { id: 'featured', label: copy.boardFeatured, icon: Sparkles },
-    { id: 'stars', label: copy.boardStars, icon: Star },
-  ];
-
+  const categories = categoriesMeta?.categories ?? [];
+  const hotTags = categoriesMeta?.hotTags ?? [];
   const totalCount = activeSourceIsSkillhub ? categoriesMeta?.stats?.total : undefined;
   const featuredCount = activeSourceIsSkillhub ? categoriesMeta?.stats?.featured : undefined;
   const isSearchMode = Boolean(submittedQuery.trim());
-  const showCollectionsStrip =
-    !hasActiveFilter &&
-    board === 'hot' &&
-    activeSourceIsSkillhub &&
-    collections.length > 0 &&
-    Boolean(skillhubAnchor);
+  const currentCategoryObj =
+    category === ALL_CATEGORIES ? null : categories.find(c => c.code === category) ?? null;
   const currentCategoryLabel =
-    category === ALL_CATEGORIES
+    category === ALL_CATEGORIES ? '' : currentCategoryObj?.name ?? category;
+  const currentSubCategoryLabel =
+    subCategory === ALL_SUB_CATEGORIES
       ? ''
-      : categoriesMeta?.categories.find(c => c.code === category)?.name ?? category;
-  const canLoadMore = !favoritesOnly && Boolean(results?.hasMore) && activeSourceIsSkillhub;
+      : currentCategoryObj?.subCategories?.find(sc => sc.code === subCategory)?.name ?? subCategory;
+  const canLoadMore =
+    !favoritesOnly &&
+    channel !== 'packs' &&
+    !(channel === 'rankings' && rankingsSubTab === 'leaders') &&
+    Boolean(results?.hasMore) &&
+    activeSourceIsSkillhub;
   const activeInstalled = activeItem ? isInstalledAt(activeItem, level) : false;
+  const activeOtherInstalled = activeItem ? !activeInstalled && isInstalledAt(activeItem, otherLevel) : false;
   const activeFav = activeItem ? favoriteIds.has(activeItem.installId) : false;
 
-  return (
-    <Card render={<section />} variant="outlined" className="space-y-3 p-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold">{copy.title}</h2>
-          {totalCount ? (
-            <Badge className="text-[11px] tabular-nums">
-              {copy.skillsSummary(totalCount.toLocaleString())}
-            </Badge>
-          ) : null}
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={searching || loadingMore || !!installing || batchInstalling}
-          onClick={() => void runSearch(query, { sourceId: selectedSource, retryMeta: activeSourceIsSkillhub })}
-          aria-label={copy.refreshLabel}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${searching ? 'animate-spin' : ''}`} />
-          {copy.refresh}
-        </Button>
-      </div>
-
-      {/* Row 1: Board Tabs + Favorites + Independent Featured Toggle + Sources */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(activeSourceIsSkillhub || favorites.length > 0) && (
-          <ToggleGroup
-            aria-label={copy.boardsLabel}
-            value={[favoritesOnly ? FAV_TOGGLE_KEY : board]}
-            className="flex-wrap"
-            disabled={!!installing || batchInstalling}
-            onValueChange={([next]) => {
-              if (!next) return;
-              if (next === FAV_TOGGLE_KEY) {
-                setFavoritesOnly(true);
-                return;
-              }
-              const b = next as MarketBoard;
-              setFavoritesOnly(false);
-              setBoard(b);
-              const nextFeat = b === 'featured' ? true : featuredOnly && b !== 'hot' ? featuredOnly : false;
-              setFeaturedOnly(nextFeat);
-              void runSearch(query, { nextBoard: b, nextFeatured: nextFeat });
-            }}
-          >
-            {activeSourceIsSkillhub && boardOptions.map(opt => {
-              const Icon = opt.icon;
-              return (
-                <ToggleGroupItem key={opt.id} value={opt.id} className="gap-1 text-xs">
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{opt.label}</span>
-                  {opt.id === 'featured' && featuredCount ? (
-                    <span className="ml-0.5 text-[10px] opacity-70 tabular-nums">
-                      {featuredCount}
-                    </span>
-                  ) : null}
-                </ToggleGroupItem>
-              );
-            })}
-            {favorites.length > 0 && (
-              <ToggleGroupItem value={FAV_TOGGLE_KEY} className="gap-1 text-xs">
-                <Bookmark className="h-3.5 w-3.5" />
-                <span>{copy.boardFavorites}</span>
-                <span className="ml-0.5 text-[10px] opacity-70 tabular-nums">
-                  {favorites.length}
-                </span>
-              </ToggleGroupItem>
-            )}
-          </ToggleGroup>
-        )}
-
-        {activeSourceIsSkillhub && isSearchMode && !favoritesOnly && board !== 'featured' && (
-          <button
-            type="button"
-            disabled={!!installing || batchInstalling}
-            onClick={() => {
-              const nextFeat = !featuredOnly;
-              setFeaturedOnly(nextFeat);
-              void runSearch(query, { nextFeatured: nextFeat });
-            }}
-            className={`flint-focus inline-flex h-7 items-center gap-1 rounded-full border-[length:var(--flint-hairline)] px-2.5 text-xs font-medium transition-colors ${
-              featuredOnly
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:border-amber-400/50 dark:text-amber-300'
-                : 'border-border bg-surface-elevated text-text-muted hover:text-text'
-            }`}
-          >
-            <Sparkles className="h-3 w-3" />
-            <span>{copy.featuredOnly}</span>
-          </button>
-        )}
-
-        {(sources.length > 0 || selectedSource) && !favoritesOnly && (
-          <ToggleGroup
-            aria-label={copy.filter}
-            value={[toggleKey(selectedSource)]}
-            className="flex-wrap"
-            disabled={!!installing || batchInstalling}
-            onValueChange={([next]) => {
-              if (next === toggleKey(ALL)) chooseSource(ALL);
-              else {
-                const source = sources.find(s => toggleKey(s.id) === next);
-                if (source) chooseSource(source.id);
-              }
-            }}
-          >
-            <ToggleGroupItem value={toggleKey(ALL)} className="text-xs">
-              {copy.all}
-            </ToggleGroupItem>
-            {sources.map(src => (
-              <ToggleGroupItem key={src.id} value={toggleKey(src.id)} className="text-xs">
-                {src.name}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        )}
-      </div>
-
-      {/* Row 2: Search + Install Scope */}
-      <form
-        className="flex flex-wrap items-center gap-2"
-        onSubmit={e => {
-          e.preventDefault();
-          if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-          if (!installing && !batchInstalling && !composing.current) {
-            setFavoritesOnly(false);
-            void runSearch(query, { sourceId: selectedSource });
-          }
-        }}
-      >
-        <div className="relative min-w-0 flex-1 basis-44">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
-          <Input
-            className="w-full pr-7 pl-8"
-            aria-label={copy.keywords}
-            value={query}
-            onCompositionStart={() => {
-              composing.current = true;
-              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-            }}
-            onCompositionEnd={e => {
-              composing.current = false;
-              const nextValue = e.currentTarget.value;
-              if (nextValue !== query) setQuery(nextValue);
-              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-              if (!favoritesOnly && nextValue.trim() !== submittedQuery) {
-                debounceTimer.current = window.setTimeout(() => {
-                  if (!composing.current) void runSearch(nextValue);
-                }, SEARCH_DEBOUNCE_MS);
-              }
-            }}
-            onChange={e => setQuery(e.target.value)}
-            placeholder={copy.placeholder}
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label={copy.clearSearch}
-              onClick={() => {
-                if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-                setQuery('');
-                if (!favoritesOnly) void runSearch('', { sourceId: selectedSource });
-              }}
-              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-        <NativeSelect
-          className="text-xs"
-          aria-label={copy.location}
-          value={level}
-          disabled={!!installing || batchInstalling}
-          onChange={e => setLevel(e.target.value as InstallLevel)}
-        >
-          <option value="user">{copy.user}</option>
-          <option value="project" disabled={!hasProject}>
-            {copy.project}
-          </option>
-        </NativeSelect>
-        <Button type="submit" size="sm" disabled={!!installing || batchInstalling}>
-          {searching ? copy.searching : copy.search}
-        </Button>
-      </form>
-
-      {/* Compact Hot Search Chips */}
-      {!query.trim() && !favoritesOnly && activeSourceIsSkillhub && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="text-text-muted">{copy.hotSearchLabel}</span>
-          {hotTerms.map(term => (
-            <button
-              key={term}
-              type="button"
-              onClick={() => {
-                if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
-                setQuery(term);
-                void runSearch(term, { sourceId: selectedSource });
-              }}
-              className="rounded-md border border-border/70 bg-surface-elevated/60 px-2 py-0.5 text-text-muted transition-colors hover:border-primary/40 hover:text-primary"
-            >
-              {term}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Row 3: Primary Categories Strip */}
-      {activeSourceIsSkillhub && categoriesMeta && categoriesMeta.categories.length > 0 && (
-        <div aria-label={copy.categoriesLabel} className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => {
-              setCategory(ALL_CATEGORIES);
-              if (!favoritesOnly) void runSearch(query, { nextCat: ALL_CATEGORIES });
-            }}
-            className={`flint-focus inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border-[length:var(--flint-hairline)] px-2.5 text-xs font-medium transition-colors ${
-              category === ALL_CATEGORIES
-                ? 'border-primary/60 bg-primary/15 text-primary'
-                : 'border-border bg-surface-elevated text-text-muted hover:border-control-hover hover:text-text'
-            }`}
-          >
-            <span>{copy.allCategories}</span>
-            {totalCount ? (
-              <span className="text-[10px] opacity-70 tabular-nums">
-                {totalCount.toLocaleString()}
-              </span>
-            ) : null}
-          </button>
-          {categoriesMeta.categories.map(cat => {
-            const active = category === cat.code;
-            return (
-              <button
-                key={cat.code}
-                type="button"
-                title={cat.desc || cat.enName || cat.name}
-                onClick={() => {
-                  const nextCat = active ? ALL_CATEGORIES : cat.code;
-                  setCategory(nextCat);
-                  if (!favoritesOnly) void runSearch(query, { nextCat });
-                }}
-                className={`flint-focus inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border-[length:var(--flint-hairline)] px-2.5 text-xs font-medium transition-colors ${
-                  active
-                    ? 'border-primary/60 bg-primary/15 text-primary'
-                    : 'border-border bg-surface-elevated text-text-muted hover:border-control-hover hover:text-text'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: cat.color || '#8ac5c0' }}
-                />
-                <span>{cat.name}</span>
-                <span className="text-[10px] opacity-70 tabular-nums">{cat.count}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Row 4: Scene Tag Quick Filters */}
-      {activeSourceIsSkillhub && categoriesMeta && categoriesMeta.hotTags.length > 0 && (
-        <div aria-label={copy.sceneTagsLabel} className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <span className="shrink-0 text-[11px] text-text-muted">{copy.sceneLabel}</span>
-          {categoriesMeta.hotTags.slice(0, 12).map(t => {
-            const active = tag === t.tag;
-            return (
-              <button
-                key={t.tag}
-                type="button"
-                onClick={() => {
-                  const nextTag = active ? '' : t.tag;
-                  setTag(nextTag);
-                  if (!favoritesOnly) void runSearch(query, { nextTag });
-                }}
-                className={`flint-focus inline-flex h-6 shrink-0 items-center gap-1 rounded-md border-[length:var(--flint-hairline)] px-2 text-[11px] transition-colors ${
-                  active
-                    ? 'border-primary/60 bg-primary/15 text-primary'
-                    : 'border-border/70 bg-transparent text-text-muted hover:border-control-hover hover:text-text'
-                }`}
-              >
-                <span>{t.tag}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Active Filter Summary Bar */}
-      {(favoritesOnly || (activeSourceIsSkillhub && hasActiveFilter)) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-surface-elevated/50 px-3 py-1.5 text-[11px] text-text-muted">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span>{copy.activeFilterLabel}</span>
-            {favoritesOnly && <Badge className="text-[10px]">{copy.myFavorites}</Badge>}
-            {query.trim() && <Badge className="text-[10px]">{copy.keywordLabel(query.trim())}</Badge>}
-            {currentCategoryLabel && <Badge className="text-[10px]">{currentCategoryLabel}</Badge>}
-            {tag && <Badge className="text-[10px]">#{tag}</Badge>}
-            {(featuredOnly || board === 'featured') && (
-              <Badge className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300">
-                {copy.onlyFeatured}
-              </Badge>
-            )}
-            {!favoritesOnly && typeof results?.total === 'number' && (
-              <span className="tabular-nums">{copy.matchedCount(results.total.toLocaleString())}</span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={resetAllFilters}
-            className="font-medium text-primary hover:underline"
-          >
-            {copy.resetFilters}
-          </button>
-        </div>
-      )}
-
-      {/* Curated Starter Packs (Unfiltered Discovery Home Only) */}
-      {showCollectionsStrip && (
-        <div className="space-y-2 pt-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-text-muted">
-            <Package className="h-3.5 w-3.5 text-primary" />
-            <span>{copy.starterPacksHeading}</span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {collections.slice(0, 6).map(col => (
-              <button
-                key={col.id}
-                type="button"
-                onClick={() => setActiveCollection(col)}
-                className="flint-focus group flex flex-col gap-1 rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface-elevated/60 p-2.5 text-left transition-colors hover:border-primary/50"
-              >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: col.color || '#8ac5c0' }}
-                    />
-                    <span className="truncate text-xs font-semibold text-text group-hover:text-primary">
-                      {col.name}
-                    </span>
-                  </div>
-                  <span className="shrink-0 font-mono text-[10px] text-text-muted tabular-nums">
-                    {copy.itemCount(col.count)}
-                  </span>
-                </div>
-                {col.desc && (
-                  <p className="line-clamp-1 text-[11px] text-text-muted">{col.desc}</p>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
+  const statusBanners = (
+    <>
       {results?.sourceErrors.map((err, i) => {
-        // Only show configured labels, never raw host errors, URLs or response bodies.
         const source = sources.find(s => err.startsWith(`${s.name}:`));
         return (
           <p key={i} role="status" className="text-xs text-warning">
-            {source && `${source.name}: `}{copy.sourceFailed}
+            {source && `${source.name}: `}
+            {copy.sourceFailed}
           </p>
         );
       })}
-      {searchFailed && <p role="alert" className="text-xs text-danger">{copy.searchFailed}</p>}
-      {error && <p role="alert" className="text-xs text-danger">{copy[error]}</p>}
+      {searchFailed && (
+        <p role="alert" className="text-xs text-danger">
+          {copy.searchFailed}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-danger">
+          {copy[error]}
+        </p>
+      )}
       {uncertain && (
         <Button
           size="sm"
@@ -945,227 +762,338 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           <span>{copy.waiting}</span>
         </div>
       )}
-      {notice && <p role="status" className="text-xs text-success">{copy.received(notice)}</p>}
-      {batchNotice && <p role="status" className="text-xs text-success">{batchNotice}</p>}
-      {!searching && (favoritesOnly ? visibleSkills.length === 0 : results && !results.sourceErrors.length && visibleSkills.length === 0) && (
-        <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-text-muted">
-          {favoritesOnly ? copy.emptyFavorites : activeSourceIsSkillhub ? copy.emptyFiltered : copy.empty}
-        </div>
+      {notice && (
+        <p role="status" className="text-xs text-success">
+          {copy.received(notice)}
+        </p>
       )}
-
-      {/* Ranked Skill Card Grid */}
-      {visibleSkills.length > 0 && (
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-          {visibleSkills.map((item, idx) => {
-            const installed = isInstalledAt(item, level);
-            const otherInstalled = !installed && isInstalledAt(item, otherLevel);
-            const fav = favoriteIds.has(item.installId);
-            const valid = qualifiedId(item.installId);
-            const detailUrl = safeMarketUrl(item.url, item.installId);
-            const sourceLabel = itemSourceLabel(item);
-            const displayRank = item.boardRank ?? item.categoryRank ?? item.globalRank ?? idx + 1;
-            const summaryText = item.oneLiner || item.description;
-            const stars = item.stars ?? item.installs ?? 0;
-            return (
-              <article
-                key={item.installId}
-                data-market-item={valid ? item.installId : undefined}
-                className="flex flex-col justify-between gap-2.5 rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface-elevated/60 p-3 transition-colors duration-[var(--flint-duration-fast)] hover:border-control-hover"
-              >
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex items-start justify-between gap-2" title={valid ? item.installId : undefined}>
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      {activeSourceIsSkillhub && (
-                        isSearchMode && item.globalRank ? (
-                          <span className="inline-flex h-5 shrink-0 items-center rounded border border-border bg-surface px-1.5 font-mono text-[10px] font-medium text-text-muted tabular-nums">
-                            {copy.globalRankBadge(item.globalRank)}
-                          </span>
-                        ) : (
-                          <span
-                            className={`inline-flex h-5 shrink-0 items-center rounded border px-1.5 font-mono text-[10px] font-semibold tabular-nums ${rankBadgeClass(displayRank)}`}
-                          >
-                            #{displayRank}
-                          </span>
-                        )
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void openDetail(item)}
-                        className="truncate text-left text-sm font-semibold hover:text-primary"
-                      >
-                        {item.name}
-                      </button>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {item.featured && (
-                        <Badge className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:border-amber-400/40 dark:text-amber-300">
-                          {copy.featuredBadge}
-                        </Badge>
-                      )}
-                      {stars > 0 && (
-                        <span className="inline-flex items-center rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted tabular-nums">
-                          ★ {formatStars(stars)}
-                        </span>
-                      )}
-                      <Badge className="text-[10px]">{sourceLabel}</Badge>
-                    </div>
-                  </div>
-
-                  {(item.author || item.primaryCategoryName) && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
-                      {item.author && <span className="font-mono">{item.author}</span>}
-                      {item.author && item.primaryCategoryName && <span>·</span>}
-                      {item.primaryCategoryName && (
-                        <span className="text-primary">{item.primaryCategoryName}</span>
-                      )}
-                    </div>
-                  )}
-
-                  {summaryText ? (
-                    <p className="line-clamp-2 break-words text-xs leading-relaxed text-text-muted">
-                      {summaryText}
-                    </p>
-                  ) : null}
-
-                  {item.useCaseTags && item.useCaseTags.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {item.useCaseTags.slice(0, 3).map(tg => (
-                        <span
-                          key={tg}
-                          className="rounded border border-border/70 bg-surface px-1.5 py-0.5 text-[10px] text-text-muted"
-                        >
-                          {tg}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t-[length:var(--flint-hairline)] border-border/70 pt-2">
-                  <div className="flex items-center gap-1">
-                    {item.installId.startsWith('skillhub:') && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 gap-1 px-2 text-xs"
-                        onClick={() => void openDetail(item)}
-                      >
-                        <BookOpen className="h-3.5 w-3.5" />
-                        {copy.useGuide}
-                      </Button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={fav ? copy.unfavoriteLabel(item.name) : copy.favoriteLabel(item.name)}
-                      title={fav ? copy.unfavoriteTitle : copy.favoriteTitle}
-                      onClick={() => toggleFavorite(item)}
-                      className={`flint-focus inline-flex h-7 w-7 items-center justify-center rounded-md border-[length:var(--flint-hairline)] transition-colors ${
-                        fav
-                          ? 'border-amber-500/45 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                          : 'border-transparent text-text-muted hover:border-border hover:text-text'
-                      }`}
-                    >
-                      <Bookmark className={`h-3.5 w-3.5 ${fav ? 'fill-current' : ''}`} />
-                    </button>
-                    {detailUrl && (
-                      <a
-                        href={detailUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={copy.detailLabel(item.name)}
-                        className="flint-focus inline-flex h-7 items-center gap-1 rounded-md border-[length:var(--flint-hairline)] border-control-edge bg-surface-elevated px-2 text-label font-medium text-text-muted transition-colors duration-[var(--flint-duration-fast)] hover:border-control-hover hover:text-text"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                        <span>{copy.details}</span>
-                      </a>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {otherInstalled && (
-                      <span className="text-[10px] text-text-muted">
-                        {otherLevel === 'user' ? copy.userInstalled : copy.projectInstalled}
-                      </span>
-                    )}
-                    <Button
-                      size="sm"
-                      disabled={!inventory || installed || !!installing || batchInstalling || uncertain || !valid || (level === 'project' && !hasProject)}
-                      onClick={() => void install(item)}
-                    >
-                      {installed ? copy.installed : !inventory ? copy.unverified : copy.install}
-                    </Button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+      {batchNotice && (
+        <p role="status" className="text-xs text-success">
+          {batchNotice}
+        </p>
       )}
+    </>
+  );
 
-      {/* Load More Pagination (works for ALL and single SkillHub source) */}
-      {canLoadMore && results && (
-        <div className="flex items-center justify-center pt-1">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={loadingMore || searching}
-            onClick={() =>
-              void runSearch(query, {
-                sourceId: selectedSource,
-                nextPage: (results.page ?? 0) + 1,
-                append: true,
-              })
+  // Independent Full-Width Detail View
+  if (activeItem) {
+    return (
+      <Card render={<section />} variant="outlined" className="space-y-3 p-4 lg:p-5">
+        {statusBanners}
+        <SkillDetailPageView
+          copy={copy}
+          activeItem={activeItem}
+          previousItemName={previousItem?.name}
+          activeDetail={activeDetail}
+          detailLoading={detailLoading}
+          detailError={detailError}
+          inventory={inventory}
+          level={level}
+          hasProject={hasProject}
+          installed={activeInstalled}
+          otherInstalled={activeOtherInstalled}
+          otherLevel={otherLevel}
+          busy={busy}
+          uncertain={uncertain}
+          favorited={activeFav}
+          sourceLabel={itemSourceLabel(activeItem)}
+          onBack={popDetail}
+          onSelectLevel={setLevel}
+          onSelectCategory={activeSourceIsSkillhub ? code => selectCategory(code) : undefined}
+          onSelectTag={activeSourceIsSkillhub ? selectTag : undefined}
+          onToggleFavorite={toggleFavorite}
+          onInstall={item => void install(item)}
+          onOpenRelated={openRelated}
+        />
+      </Card>
+    );
+  }
+
+  const showEmpty =
+    !searching &&
+    channel !== 'packs' &&
+    !(channel === 'rankings' && rankingsSubTab === 'leaders') &&
+    (favoritesOnly
+      ? visibleSkills.length === 0
+      : Boolean(results && !results.sourceErrors.length && visibleSkills.length === 0));
+
+  return (
+    <Card render={<section />} variant="outlined" className="p-4 lg:p-5">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+        {/* Left Navigation Rail */}
+        <MarketSidebarRail
+          copy={copy}
+          channel={channel}
+          activeCategory={category}
+          activeSourceIsSkillhub={activeSourceIsSkillhub}
+          categories={categories}
+          totalCount={totalCount}
+          collectionsCount={collections.length}
+          favoritesCount={favorites.length}
+          disabled={busy}
+          onSelectChannel={selectChannel}
+          onSelectCategory={code => selectCategory(code)}
+        />
+
+        {/* Right Main Storefront Canvas */}
+        <div className="min-w-0 flex-1 space-y-4">
+          <MarketTopBar
+            copy={copy}
+            hotTerms={hotTerms}
+            query={query}
+            submittedQuery={submittedQuery}
+            board={board}
+            featuredOnly={featuredOnly}
+            hideInstalled={hideInstalled}
+            favoritesOnly={favoritesOnly}
+            favoritesCount={favorites.length}
+            activeSourceIsSkillhub={activeSourceIsSkillhub}
+            sources={sources}
+            selectedSource={selectedSource}
+            level={level}
+            hasProject={hasProject}
+            totalCount={totalCount}
+            featuredCount={featuredCount}
+            currentCategoryLabel={currentCategoryLabel}
+            currentSubCategoryLabel={currentSubCategoryLabel}
+            tag={tag}
+            hasActiveFilter={hasActiveFilter}
+            matchedTotal={results?.total}
+            searching={searching}
+            loadingMore={loadingMore}
+            busy={busy}
+            composingRef={composing}
+            onQueryChange={setQuery}
+            onCompositionStart={() => {
+              composing.current = true;
+              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+            }}
+            onCompositionEnd={nextValue => {
+              composing.current = false;
+              if (nextValue !== query) setQuery(nextValue);
+              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+              if (!favoritesOnly && nextValue.trim() !== submittedQuery) {
+                debounceTimer.current = window.setTimeout(() => {
+                  if (!composing.current) {
+                    if (channel === 'packs') setChannel('discover');
+                    void runSearch(nextValue);
+                  }
+                }, SEARCH_DEBOUNCE_MS);
+              }
+            }}
+            onClearQuery={() => {
+              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+              setQuery('');
+              if (!favoritesOnly) void runSearch('', { sourceId: selectedSource });
+            }}
+            onSubmitSearch={() => {
+              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+              if (channel === 'favorites' || channel === 'packs') setChannel('discover');
+              void runSearch(query, { sourceId: selectedSource });
+            }}
+            onSelectHotTerm={term => {
+              if (debounceTimer.current !== null) window.clearTimeout(debounceTimer.current);
+              setQuery(term);
+              if (channel === 'favorites' || channel === 'packs') setChannel('discover');
+              void runSearch(term, { sourceId: selectedSource });
+            }}
+            onSelectLevel={setLevel}
+            onSelectBoard={selectBoard}
+            onSelectFavoritesBoard={() => setChannel('favorites')}
+            onToggleFeaturedOnly={() => {
+              const nextFeat = !featuredOnly;
+              setFeaturedOnly(nextFeat);
+              void runSearch(query, { nextFeatured: nextFeat });
+            }}
+            onToggleHideInstalled={() => setHideInstalled(prev => !prev)}
+            onChooseSource={chooseSource}
+            onRefresh={() =>
+              void runSearch(query, { sourceId: selectedSource, retryMeta: activeSourceIsSkillhub })
             }
-          >
-            {loadingMore
-              ? copy.loadingMore
-              : copy.loadMoreProgress(
-                  results.skills.length.toLocaleString(),
-                  results.total ? results.total.toLocaleString() : undefined,
-                )}
-          </Button>
+            onResetFilters={resetAllFilters}
+          />
+
+          {statusBanners}
+
+          {showEmpty && (
+            <div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-text-muted">
+              {favoritesOnly
+                ? copy.emptyFavorites
+                : activeSourceIsSkillhub
+                  ? copy.emptyFiltered
+                  : copy.empty}
+            </div>
+          )}
+
+          {/* Active Channel View */}
+          {channel === 'discover' && (
+            <DiscoverHomeView
+              copy={copy}
+              activeSourceIsSkillhub={activeSourceIsSkillhub}
+              hasActiveFilter={hasActiveFilter}
+              isSearchMode={isSearchMode}
+              boardIsHot={board === 'hot'}
+              categories={categories}
+              hotTags={hotTags}
+              activeTag={tag}
+              collections={collections}
+              skillhubAnchor={skillhubAnchor}
+              visibleSkills={visibleSkills}
+              inventory={inventory}
+              level={level}
+              otherLevel={otherLevel}
+              hasProject={hasProject}
+              favoriteIds={favoriteIds}
+              busy={busy}
+              uncertain={uncertain}
+              isInstalledAt={isInstalledAt}
+              onSelectTag={selectTag}
+              onSelectCategory={selectCategory}
+              onOpenRankings={() => selectChannel('rankings')}
+              onOpenPack={id => {
+                setActiveCollectionId(id);
+                setChannel('packs');
+              }}
+              onOpenAllPacks={() => selectChannel('packs')}
+              onOpenDetail={item => openDetail(item)}
+              onToggleFavorite={toggleFavorite}
+              onInstall={item => void install(item)}
+            />
+          )}
+
+          {channel === 'rankings' && (
+            <RankingsArenaView
+              copy={copy}
+              subTab={rankingsSubTab}
+              categories={categories}
+              hotTags={hotTags}
+              activeTag={tag}
+              skillhubAnchor={skillhubAnchor}
+              visibleSkills={visibleSkills}
+              inventory={inventory}
+              level={level}
+              otherLevel={otherLevel}
+              hasProject={hasProject}
+              favoriteIds={favoriteIds}
+              busy={busy}
+              uncertain={uncertain}
+              isSearchMode={isSearchMode}
+              isInstalledAt={isInstalledAt}
+              onSelectSubTab={selectRankingsSubTab}
+              onSelectTag={selectTag}
+              onSelectCategory={code => selectCategory(code)}
+              onOpenDetail={item => openDetail(item)}
+              onToggleFavorite={toggleFavorite}
+              onInstall={item => void install(item)}
+            />
+          )}
+
+          {channel === 'category' && (
+            <CategoryHubView
+              copy={copy}
+              category={currentCategoryObj}
+              activeSubCategory={subCategory}
+              hotTags={hotTags}
+              activeTag={tag}
+              skillhubAnchor={skillhubAnchor}
+              visibleSkills={visibleSkills}
+              inventory={inventory}
+              level={level}
+              otherLevel={otherLevel}
+              hasProject={hasProject}
+              favoriteIds={favoriteIds}
+              busy={busy}
+              uncertain={uncertain}
+              isSearchMode={isSearchMode}
+              isInstalledAt={isInstalledAt}
+              onSelectSubCategory={selectSubCategory}
+              onSelectTag={selectTag}
+              onOpenDetail={item => openDetail(item)}
+              onToggleFavorite={toggleFavorite}
+              onInstall={item => void install(item)}
+            />
+          )}
+
+          {channel === 'packs' && (
+            <StarterPacksView
+              copy={copy}
+              collections={collections}
+              activeCollectionId={activeCollectionId}
+              skillhubAnchor={skillhubAnchor}
+              inventory={inventory}
+              level={level}
+              hasProject={hasProject}
+              busy={busy}
+              batchInstalling={batchInstalling}
+              uncertain={uncertain}
+              itemStatuses={packItemStatuses}
+              isInstalledAt={isInstalledAt}
+              onSelectCollection={setActiveCollectionId}
+              onOpenDetail={item => openDetail(item)}
+              onInstallItem={item => void install(item)}
+              onInstallSelected={(col, items) => void installPackSelected(col, items)}
+            />
+          )}
+
+          {channel === 'favorites' && visibleSkills.length > 0 && (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {visibleSkills.map((item, idx) => {
+                const installed = isInstalledAt(item, level);
+                const otherInstalled = !installed && isInstalledAt(item, otherLevel);
+                return (
+                  <SkillCard
+                    key={item.installId}
+                    copy={copy}
+                    item={item}
+                    rankIndex={idx}
+                    variant="grid"
+                    activeSourceIsSkillhub={activeSourceIsSkillhub}
+                    isSearchMode={false}
+                    inventory={inventory}
+                    level={level}
+                    hasProject={hasProject}
+                    installed={installed}
+                    otherInstalled={otherInstalled}
+                    otherLevel={otherLevel}
+                    favorited={favoriteIds.has(item.installId)}
+                    busy={busy}
+                    uncertain={uncertain}
+                    onOpenDetail={it => openDetail(it)}
+                    onToggleFavorite={toggleFavorite}
+                    onInstall={it => void install(it)}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {/* Load More Pagination */}
+          {canLoadMore && results && (
+            <div className="flex items-center justify-center pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={loadingMore || searching}
+                onClick={() =>
+                  void runSearch(query, {
+                    sourceId: selectedSource,
+                    nextPage: (results.page ?? 0) + 1,
+                    append: true,
+                  })
+                }
+              >
+                {loadingMore
+                  ? copy.loadingMore
+                  : copy.loadMoreProgress(
+                      results.skills.length.toLocaleString(),
+                      results.total ? results.total.toLocaleString() : undefined,
+                    )}
+              </Button>
+            </div>
+          )}
         </div>
-      )}
-
-      <SkillMarketDetailDialog
-        copy={copy}
-        activeItem={activeItem}
-        activeDetail={activeDetail}
-        detailLoading={detailLoading}
-        detailError={detailError}
-        inventory={inventory}
-        level={level}
-        hasProject={hasProject}
-        installed={activeInstalled}
-        installing={!!installing}
-        batchInstalling={batchInstalling}
-        uncertain={uncertain}
-        favorited={activeFav}
-        sourceLabel={activeItem ? itemSourceLabel(activeItem) : ''}
-        onClose={closeDetail}
-        onToggleFavorite={toggleFavorite}
-        onInstall={item => void install(item)}
-        onOpenRelated={openRelated}
-      />
-
-      <SkillMarketCollectionDialog
-        copy={copy}
-        activeCollection={activeCollection}
-        skillhubAnchor={skillhubAnchor}
-        inventory={inventory}
-        level={level}
-        hasProject={hasProject}
-        installing={!!installing}
-        batchInstalling={batchInstalling}
-        uncertain={uncertain}
-        sourceLabel={skillhubAnchor ? itemSourceLabel(skillhubAnchor) : ''}
-        isInstalledAt={isInstalledAt}
-        onClose={() => setActiveCollection(null)}
-        onOpenDetail={item => void openDetail(item)}
-        onInstallItem={item => void install(item)}
-        onInstallMissing={col => void installCollectionMissing(col)}
-      />
+      </div>
     </Card>
   );
 }

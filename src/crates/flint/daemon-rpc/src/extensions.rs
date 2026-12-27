@@ -7062,6 +7062,7 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let source_id = market_source_id(req)?;
                 let filter = crate::skill_market_bridge::SkillMarketFilter {
                     category: param_str(req, "category", "category").map(str::to_string),
+                    sub_category: param_str(req, "subCategory", "sub_category").map(str::to_string),
                     sort: param_str(req, "sort", "sort").map(str::to_string),
                     tag: param_str(req, "tag", "tag").map(str::to_string),
                     featured: param_bool(req, "featured", "featured"),
@@ -7100,6 +7101,7 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let source_id = market_source_id(req)?;
                 let filter = crate::skill_market_bridge::SkillMarketFilter {
                     category: param_str(req, "category", "category").map(str::to_string),
+                    sub_category: param_str(req, "subCategory", "sub_category").map(str::to_string),
                     sort: param_str(req, "sort", "sort").map(str::to_string),
                     tag: param_str(req, "tag", "tag").map(str::to_string),
                     featured: param_bool(req, "featured", "featured"),

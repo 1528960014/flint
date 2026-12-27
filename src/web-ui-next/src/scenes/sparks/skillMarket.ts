@@ -43,10 +43,27 @@ export interface MarketItem {
   rankTier?: string;
   primaryCategory?: string;
   primaryCategoryName?: string;
+  subCategory?: string;
   subCategoryName?: string;
   useCaseTags?: string[];
   installCmd?: string;
   boardRank?: number;
+}
+
+export interface MarketSubCategory {
+  code: string;
+  name: string;
+  count: number;
+}
+
+export interface MarketCategoryTopSkill {
+  slug: string;
+  displayName: string;
+  oneLiner?: string;
+  stars?: number;
+  globalRank?: number;
+  categoryRank?: number;
+  featured?: boolean;
 }
 
 export interface MarketCategory {
@@ -59,6 +76,8 @@ export interface MarketCategory {
   count: number;
   featuredCount?: number;
   staticCount?: number;
+  subCategories?: MarketSubCategory[];
+  topSkills?: MarketCategoryTopSkill[];
 }
 
 export interface MarketHotTag {
@@ -161,6 +180,7 @@ export interface SearchMarketOptions {
   signal?: AbortSignal;
   sourceId?: string;
   category?: string;
+  subCategory?: string;
   sort?: MarketBoard;
   tag?: string;
   featured?: boolean;
@@ -191,6 +211,7 @@ export async function searchMarket(
   if (sourceId === '') throw new Error(copy().missingSource);
   const trimmed = query.trim();
   const category = opts.category?.trim();
+  const subCategory = opts.subCategory?.trim();
   const tag = opts.tag?.trim();
   const sort = opts.sort;
   const featured = opts.featured;
@@ -202,6 +223,7 @@ export async function searchMarket(
     includeDiagnostics: true,
     ...(sourceId ? { sourceId } : {}),
     ...(category && category !== 'all' ? { category } : {}),
+    ...(subCategory && subCategory !== 'all' ? { subCategory } : {}),
     ...(tag ? { tag } : {}),
     ...(sort && sort !== 'hot' ? { sort } : {}),
     ...(featured ? { featured: true } : {}),
