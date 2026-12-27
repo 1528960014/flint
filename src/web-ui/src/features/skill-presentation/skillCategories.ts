@@ -8,9 +8,11 @@ import {
   Globe,
   Palette,
   Server,
+  Sparkles,
 } from 'lucide-react';
 
 export type SkillCategoryId =
+  | 'ai'
   | 'browser'
   | 'coding'
   | 'testing'
@@ -21,11 +23,12 @@ export type SkillCategoryId =
   | 'general';
 
 export const SKILL_CATEGORY_ORDER: readonly SkillCategoryId[] = [
-  'browser',
+  'ai',
   'coding',
+  'design',
+  'browser',
   'testing',
   'office',
-  'design',
   'devops',
   'planning',
   'general',
@@ -40,6 +43,13 @@ export interface SkillCategoryDefinition {
 }
 
 export const SKILL_CATEGORIES: Record<SkillCategoryId, SkillCategoryDefinition> = {
+  ai: {
+    id: 'ai',
+    labelKey: 'categories.scene.ai',
+    fallbackLabelZh: 'AI 与智能体',
+    fallbackLabelEn: 'AI & Agents',
+    icon: Sparkles,
+  },
   browser: {
     id: 'browser',
     labelKey: 'categories.scene.browser',
@@ -114,6 +124,10 @@ const BUILTIN_GROUP_TO_CATEGORY: Record<string, SkillCategoryId> = {
 };
 
 const CATEGORY_KEYWORD_RULES: ReadonlyArray<{ category: SkillCategoryId; pattern: RegExp }> = [
+  {
+    category: 'ai',
+    pattern: /\b(agent|agents|llm|prompt|rag|embedding|vector|openai|anthropic|claude|gemini|gpt|langchain|langgraph|autogen|crewai|mcp[-_\s]?server|find[-_\s]?skills|skill[-_\s]?finder|subagent|swarm|ai[-_\s]?assistant)\b|智能体|大模型|提示词|向量检索/i,
+  },
   {
     category: 'browser',
     pattern: /\b(browser|cdp|chrome|devtools|playwright|puppeteer|slipwing|selenium|web\s*scraping|crawl|desktop\s*automation|computer[-_\s]?use|electron|slack)\b|浏览器|网页|桌面操控/i,

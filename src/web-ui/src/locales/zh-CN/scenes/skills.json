@@ -41,7 +41,21 @@
     "searchPlaceholder": "搜索技能...",
     "addTooltip": "添加技能",
     "viewGrid": "网格视图",
-    "viewList": "列表视图"
+    "viewList": "列表视图",
+    "sortLabel": "按排名维度排序",
+    "sort": {
+      "comprehensive": "综合排名",
+      "usage": "最常使用",
+      "recent": "最近使用",
+      "status": "启用优先",
+      "name": "名称 A-Z"
+    },
+    "statusLabel": "按启用状态筛选",
+    "status": {
+      "all": "全部状态",
+      "enabled": "已启用",
+      "disabled": "已停用"
+    }
   },
   "filters": {
     "source": "{{source}}",
@@ -61,7 +75,9 @@
     "groups": "创建和整理可复用的技能分组。",
     "sceneLabel": "按使用场景筛选",
     "scene": {
+      "ranked": "排行榜",
       "recent": "最近用过",
+      "ai": "AI 与智能体",
       "browser": "网页与桌面",
       "coding": "编程与调试",
       "testing": "测试与评审",
@@ -72,7 +88,9 @@
       "general": "通用能力"
     },
     "sceneDescriptions": {
+      "ranked": "按综合评分、调用频次与启用状态排序的已安装总榜",
       "recent": "你最常调用的顺手技能，点一下直接开用",
+      "ai": "智能体编排、提示词优化、RAG 与大模型工作流",
       "browser": "浏览器自动化、页面调试与桌面软件操控",
       "coding": "代码提交、系统排错与 Spark 应用开发",
       "testing": "代码评审、用例加固与交付前真实验证",
@@ -89,7 +107,9 @@
     "expandAll": "展开全部",
     "collapse": "收起",
     "quickTry": "试一试",
-    "recentTitle": "最近常用",
+    "recentTitle": "最近常用 Top 榜",
+    "topRankedTitle": "已安装 Top 榜",
+    "viewFullRanking": "查看完整排行 →",
     "disabledBadge": "已停用",
     "searchResults": "搜索结果",
     "resultCount": "{{count}} 个",

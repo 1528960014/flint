@@ -75,6 +75,11 @@ import { resolveSkillGroups } from '@/features/skill-groups/skillGroups';
 import { SkillStore } from './market/SkillStore';
 import './SkillsScene.scss';
 import { useSkillsSceneStore, type SkillsView } from './skillsSceneStore';
+import {
+  getInstalledRankTone,
+  type InstalledSortMode,
+  type InstalledStatusFilter,
+} from './installedRanking';
 import { formatSkillDetailPath } from './skillDetailPath';
 import { useGallerySceneAutoRefresh } from '@/app/hooks/useGallerySceneAutoRefresh';
 
@@ -134,6 +139,8 @@ const SkillsScene: React.FC = () => {
   const [installedSearch, setInstalledSearch] = useState('');
   const [groupSearch, setGroupSearch] = useState('');
   const [sceneCategory, setSceneCategory] = useState<SkillSceneCategoryFilter>('all');
+  const [installedSort, setInstalledSort] = useState<InstalledSortMode>('comprehensive');
+  const [installedStatus, setInstalledStatus] = useState<InstalledStatusFilter>('all');
   const [expandedShelves, setExpandedShelves] = useState<Partial<Record<SkillCategoryId, boolean>>>({});
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const [editingPresentation, setEditingPresentation] = useState(false);
@@ -160,6 +167,8 @@ const SkillsScene: React.FC = () => {
     searchQuery: installedSearch,
     activeFilter: installedView === 'groups' ? 'all' : installedView,
     sceneCategory,
+    sortMode: installedSort,
+    statusFilter: installedStatus,
     locale: currentLanguage,
     enabled: desktopConfigAvailable,
   });
@@ -354,6 +363,7 @@ const SkillsScene: React.FC = () => {
       setSceneCategory('all');
     } else if (
       sceneCategory !== 'all'
+      && sceneCategory !== 'ranked'
       && sceneCategory !== 'recent'
       && !(installed.sceneCategoryCounts[sceneCategory] ?? 0)
     ) {
@@ -379,23 +389,27 @@ const SkillsScene: React.FC = () => {
     }
   }, [hasDiagnostics, isDiagnosticsNoticeOnly]);
 
-  const isGroupedShelfMode = sceneCategory === 'all' && installedSearch.trim().length === 0;
+  const isGroupedShelfMode =
+    sceneCategory === 'all'
+    && installedSearch.trim().length === 0
+    && installedStatus === 'all';
 
   const recentSpotlightSkills = useMemo(() => {
     if (!isGroupedShelfMode) return [];
-    return installedFiltered
-      .filter((skill) => {
-        const usage = installed.presentationByKey.get(skill.key)?.usage;
-        return Boolean(usage && usage.count > 0 && !installed.globallyDisabledSkillKeys.has(skill.key));
-      })
-      .sort((left, right) => {
-        const leftUsage = installed.presentationByKey.get(left.key)?.usage;
-        const rightUsage = installed.presentationByKey.get(right.key)?.usage;
-        return (rightUsage?.count ?? 0) - (leftUsage?.count ?? 0)
-          || (rightUsage?.lastUsedAt ?? 0) - (leftUsage?.lastUsedAt ?? 0);
-      })
-      .slice(0, RECENT_SPOTLIGHT_LIMIT);
+    const activeEnabled = installedFiltered.filter(
+      (skill) => !installed.globallyDisabledSkillKeys.has(skill.key),
+    );
+    const used = activeEnabled.filter((skill) => {
+      const usage = installed.presentationByKey.get(skill.key)?.usage;
+      return Boolean(usage && usage.count > 0);
+    });
+    const source = used.length > 0 ? used : activeEnabled;
+    return source.slice(0, RECENT_SPOTLIGHT_LIMIT);
   }, [installed.globallyDisabledSkillKeys, installed.presentationByKey, installedFiltered, isGroupedShelfMode]);
+  const spotlightHasUsage = useMemo(
+    () => recentSpotlightSkills.some((skill) => (installed.presentationByKey.get(skill.key)?.usage?.count ?? 0) > 0),
+    [installed.presentationByKey, recentSpotlightSkills],
+  );
 
   const groupedShelves = useMemo(() => {
     if (!isGroupedShelfMode) return [];
@@ -526,9 +540,13 @@ const SkillsScene: React.FC = () => {
 
   const renderInstalledCard = useCallback((skill: SkillInfo) => {
     const presentation = installed.presentationByKey.get(skill.key);
+    const rankMeta = installed.rankByKey.get(skill.key);
     const isDisabled = installed.globallyDisabledSkillKeys.has(skill.key);
     const canToggle = installed.canToggleSkill(skill);
     const usageCount = presentation?.usage?.count ?? 0;
+    const cardRank = isGroupedShelfMode
+      ? rankMeta?.categoryRank
+      : rankMeta?.globalRank;
 
     return (
       <SkillCard
@@ -537,6 +555,7 @@ const SkillsScene: React.FC = () => {
         subtitleSlug={presentation?.subtitleSlug}
         description={presentation?.summary || skill.description}
         category={presentation?.category}
+        rank={cardRank}
         sourceLabel={installedSkillSourceBadge(skill)}
         usageBadge={usageCount > 0 ? t('list.item.usedCount', { count: usageCount }) : undefined}
         ariaLabel={installedSkillAriaLabel(skill)}
@@ -571,6 +590,7 @@ const SkillsScene: React.FC = () => {
     installed,
     installedSkillAriaLabel,
     installedSkillSourceBadge,
+    isGroupedShelfMode,
     t,
     tryingSkill,
   ]);
@@ -578,6 +598,9 @@ const SkillsScene: React.FC = () => {
   const activeCategoryHeading = useMemo(() => {
     if (installedSearch.trim()) {
       return t('shelf.searchResults');
+    }
+    if (sceneCategory === 'ranked') {
+      return t('categories.scene.ranked');
     }
     if (sceneCategory === 'recent') {
       return t('categories.scene.recent');
@@ -772,6 +795,18 @@ const SkillsScene: React.FC = () => {
                         {formatNumber(installed.counts[installedView] ?? installed.skills.length)}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sceneCategory === 'ranked'}
+                      className={`skills-toolbar__pill${sceneCategory === 'ranked' ? ' is-active' : ''}`}
+                      onClick={() => setSceneCategory('ranked')}
+                    >
+                      <span>{t('categories.scene.ranked')}</span>
+                      <span className="skills-toolbar__pill-count">
+                        {formatNumber(installed.counts[installedView] ?? installed.skills.length)}
+                      </span>
+                    </button>
                     {installed.recentCount > 0 && (
                       <button
                         type="button"
@@ -807,6 +842,43 @@ const SkillsScene: React.FC = () => {
               </div>
 
               <div className="skills-toolbar__tools">
+                {installedView !== 'groups' && (
+                  <>
+                    <Select
+                      className="skills-toolbar__sort"
+                      size="sm"
+                      value={installedSort}
+                      aria-label={t('toolbar.sortLabel')}
+                      options={[
+                        { value: 'comprehensive', label: t('toolbar.sort.comprehensive') },
+                        { value: 'usage', label: t('toolbar.sort.usage') },
+                        { value: 'recent', label: t('toolbar.sort.recent') },
+                        { value: 'status', label: t('toolbar.sort.status') },
+                        { value: 'name', label: t('toolbar.sort.name') },
+                      ]}
+                      onValueChange={(value) => setInstalledSort(value as InstalledSortMode)}
+                    />
+                    <Select
+                      className="skills-toolbar__status"
+                      size="sm"
+                      value={installedStatus}
+                      aria-label={t('toolbar.statusLabel')}
+                      options={[
+                        { value: 'all', label: t('toolbar.status.all') },
+                        {
+                          value: 'enabled',
+                          label: `${t('toolbar.status.enabled')} · ${formatNumber(installed.enabledCount)}`,
+                        },
+                        {
+                          value: 'disabled',
+                          label: `${t('toolbar.status.disabled')} · ${formatNumber(installed.disabledCount)}`,
+                        },
+                      ]}
+                      onValueChange={(value) => setInstalledStatus(value as InstalledStatusFilter)}
+                    />
+                  </>
+                )}
+
                 <Select
                   className="skills-toolbar__source"
                   size="sm"
@@ -965,18 +1037,34 @@ const SkillsScene: React.FC = () => {
                           {isGroupedShelfMode ? (
                             <div className="skills-shelves" id="skills-installed-list" data-testid="skill-list">
                               {recentSpotlightSkills.length > 0 && (
-                                <section className="skills-shelf skills-shelf--recent" aria-label={t('shelf.recentTitle')}>
+                                <section
+                                  className="skills-shelf skills-shelf--recent"
+                                  aria-label={t(spotlightHasUsage ? 'shelf.recentTitle' : 'shelf.topRankedTitle')}
+                                >
                                   <div className="skills-shelf__head">
-                                    <h2 className="skills-shelf__title">{t('shelf.recentTitle')}</h2>
-                                    <span className="skills-shelf__count">
-                                      {t('shelf.countShort', { count: formatNumber(recentSpotlightSkills.length) })}
-                                    </span>
+                                    <h2 className="skills-shelf__title">
+                                      {t(spotlightHasUsage ? 'shelf.recentTitle' : 'shelf.topRankedTitle')}
+                                    </h2>
+                                    <div className="skills-shelf__aside">
+                                      <span className="skills-shelf__count">
+                                        {t('shelf.countShort', { count: formatNumber(recentSpotlightSkills.length) })}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="skills-shelf__toggle"
+                                        onClick={() => setSceneCategory('ranked')}
+                                      >
+                                        <span>{t('shelf.viewFullRanking')}</span>
+                                      </button>
+                                    </div>
                                   </div>
                                   <div className="skills-recent-strip" role="list">
-                                    {recentSpotlightSkills.map((skill) => {
+                                    {recentSpotlightSkills.map((skill, idx) => {
                                       const presentation = installed.presentationByKey.get(skill.key);
                                       const category = presentation?.category ?? 'general';
                                       const count = presentation?.usage?.count ?? 0;
+                                      const rankNum = idx + 1;
+                                      const categoryLabel = t(SKILL_CATEGORIES[category].labelKey);
                                       return (
                                         <div
                                           key={`recent-${skill.key}`}
@@ -991,9 +1079,18 @@ const SkillsScene: React.FC = () => {
                                             aria-label={installedSkillAriaLabel(skill)}
                                             onClick={() => setSelectedDetail({ type: 'installed', skillKey: skill.key })}
                                           />
+                                          <span
+                                            className={`skills-recent-tile__rank skills-card__rank skills-card__rank--${getInstalledRankTone(rankNum)}`}
+                                          >
+                                            #{rankNum}
+                                          </span>
                                           <span className="skills-recent-tile__copy">
                                             <span className="skills-recent-tile__name">{presentation?.title ?? skill.name}</span>
-                                            <span className="skills-recent-tile__meta">{t('list.item.usedCount', { count })}</span>
+                                            <span className="skills-recent-tile__meta">
+                                              {count > 0
+                                                ? `${categoryLabel} · ${t('list.item.usedCount', { count })}`
+                                                : categoryLabel}
+                                            </span>
                                           </span>
                                           <button
                                             type="button"

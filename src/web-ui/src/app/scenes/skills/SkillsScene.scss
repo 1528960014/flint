@@ -386,13 +386,26 @@
 .skills-toolbar__tools {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.skills-toolbar__sort,
+.skills-toolbar__status {
+  min-inline-size: 108px;
+  max-inline-size: 148px;
 }
 
 .skills-toolbar__source {
   min-inline-size: 112px;
   max-inline-size: 168px;
+}
+
+.skills-recent-tile__rank {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
 }
 
 .skills-toolbar__view-switch {

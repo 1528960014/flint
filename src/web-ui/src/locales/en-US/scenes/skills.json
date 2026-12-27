@@ -41,7 +41,21 @@
     "searchPlaceholder": "Search skills...",
     "addTooltip": "Add Skill",
     "viewGrid": "Grid view",
-    "viewList": "List view"
+    "viewList": "List view",
+    "sortLabel": "Sort installed skills",
+    "sort": {
+      "comprehensive": "Top ranked",
+      "usage": "Most used",
+      "recent": "Recently used",
+      "status": "Enabled first",
+      "name": "Name A–Z"
+    },
+    "statusLabel": "Filter by status",
+    "status": {
+      "all": "All status",
+      "enabled": "Enabled",
+      "disabled": "Disabled"
+    }
   },
   "filters": {
     "source": "{{source}}",
@@ -61,7 +75,9 @@
     "groups": "Create and organize reusable groups of skills.",
     "sceneLabel": "Filter by scenario",
     "scene": {
+      "ranked": "Rankings",
       "recent": "Recently used",
+      "ai": "AI & Agents",
       "browser": "Web & Desktop",
       "coding": "Coding & Debug",
       "testing": "Test & Review",
@@ -72,7 +88,9 @@
       "general": "General"
     },
     "sceneDescriptions": {
+      "ranked": "Installed skills ordered by composite score, usage frequency, and active status",
       "recent": "Your most-used skills, ready for one-click launch",
+      "ai": "Agent orchestration, prompt engineering, RAG & LLM workflows",
       "browser": "Browser automation, DevTools debugging & desktop control",
       "coding": "Git workflow, root-cause debugging & Spark app creation",
       "testing": "Code review, test coverage & pre-delivery verification",
@@ -89,7 +107,9 @@
     "expandAll": "Show all",
     "collapse": "Collapse",
     "quickTry": "Try",
-    "recentTitle": "Frequently Used",
+    "recentTitle": "Top Frequently Used",
+    "topRankedTitle": "Top Ranked Installed",
+    "viewFullRanking": "Full ranking →",
     "disabledBadge": "Disabled",
     "searchResults": "Search Results",
     "resultCount": "{{count}} items",
