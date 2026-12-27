@@ -1920,7 +1920,19 @@ fn build_checksum_candidates(
 fn normalize_install_dir_for_compare(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(['\\', '/']);
     let stripped = strip_windows_verbatim(PathBuf::from(trimmed));
-    let normalized = stripped.trim().trim_end_matches(['\\', '/']);
+    let mut normalized = stripped.trim().trim_end_matches(['\\', '/']);
+    // macOS handoff waiter records `$TARGET_APP` (e.g. `/Applications/Flint.app`) while
+    // `resolve_electron_install_dir` resolves `<bundle>/Contents/Resources/bin` to `<bundle>/Contents`.
+    if let Some(prefix) = normalized
+        .strip_suffix("/Contents")
+        .or_else(|| normalized.strip_suffix("/contents"))
+        .or_else(|| normalized.strip_suffix("\\Contents"))
+        .or_else(|| normalized.strip_suffix("\\contents"))
+    {
+        if prefix.to_ascii_lowercase().ends_with(".app") {
+            normalized = prefix;
+        }
+    }
     if cfg!(windows) {
         normalized.replace('/', "\\").to_ascii_lowercase()
     } else {
@@ -14606,7 +14618,13 @@ mod tests {
         assert!(state_with_receipt.staged.is_some());
         let _ = fs::remove_dir_all(&stage_dir);
 
-        // 4) Stale receipt from an older base version (1.3.5) is ignored and pruned on 1.3.6.
+        // 4) macOS .app bundle receipt matches daemon's resolved .app/Contents install_dir.
+        assert_eq!(
+            normalize_install_dir_for_compare("/Applications/Flint.app"),
+            normalize_install_dir_for_compare("/Applications/Flint.app/Contents")
+        );
+
+        // 5) Stale receipt from an older base version (1.3.5) is ignored and pruned on 1.3.6.
         let state_upgraded =
             AppUpdateRuntimeState::new("1.3.6", install_dir.to_string_lossy().into_owned(), &base);
         assert!(state_upgraded.installed_release_tag.is_none());

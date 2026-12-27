@@ -330,6 +330,23 @@
     0 16px 32px -16px rgba(0, 0, 0, 0.64);
 }
 
+:root[data-openbitfun-appearance-mode='dark'] .skills-card__rank {
+  &--gold {
+    border-color: color-mix(in srgb, #fbbf24 50%, transparent);
+    color: #fbbf24;
+  }
+
+  &--silver {
+    border-color: color-mix(in srgb, #cbd5e1 45%, transparent);
+    color: #cbd5e1;
+  }
+
+  &--bronze {
+    border-color: color-mix(in srgb, #fb923c 48%, transparent);
+    color: #fb923c;
+  }
+}
+
 @media (hover: none) {
   .skills-card__float-actions {
     opacity: 1;

@@ -372,18 +372,26 @@ describe('useInstalledSkills', () => {
     expect(currentInstalled?.catalogReady).toBe(true);
     expect(currentInstalled?.diagnostics).toEqual(diagnosticsMock.items);
     expect(notificationMocks.warning).toHaveBeenCalledTimes(1);
-    expect(currentInstalled?.filteredSkills).toEqual(skills.slice(3, 5));
+    expect(currentInstalled?.filteredSkills).toEqual([skills[4], skills[3]]);
     expect(currentInstalled?.sourceGroups).toEqual([{ id: 'source:agent-skills', label: '.agents' }, { id: 'source:claude-code', label: 'Claude Code' }, { id: 'source:codex', label: 'Codex' }]);
     expect(currentInstalled?.counts).toEqual({ all: 7, builtin: 1, user: 4, project: 2, 'source:codex': 2, 'source:claude-code': 1, 'source:agent-skills': 1 });
     await act(async () => root.render(<Harness enabled activeFilter="all" searchQuery="remote" />));
     expect(currentInstalled?.filteredSkills).toEqual([skills[4]]);
     expect(currentInstalled?.counts.all).toBe(7);
     await act(async () => root.render(<Harness enabled activeFilter="user" />));
-    expect(currentInstalled?.filteredSkills.map((item) => item.key)).toEqual(['owned-user', 'codex-user', 'claude', 'agents']);
+    expect(currentInstalled?.filteredSkills.map((item) => item.key)).toEqual(['agents', 'codex-user', 'owned-user', 'claude']);
     await act(async () => root.render(<Harness enabled activeFilter="project" />));
-    expect(currentInstalled?.filteredSkills.map((item) => item.key)).toEqual(['owned-project', 'codex-project']);
+    expect(currentInstalled?.filteredSkills.map((item) => item.key)).toEqual(['codex-project', 'owned-project']);
     await act(async () => root.render(<Harness enabled activeFilter="all" />));
-    expect(currentInstalled?.filteredSkills).toEqual(skills);
+    expect(currentInstalled?.filteredSkills.map((item) => item.key)).toEqual([
+      'codex-project',
+      'owned-project',
+      'agents',
+      'codex-user',
+      'owned-user',
+      'builtin',
+      'claude',
+    ]);
     await act(async () => root.render(<Harness enabled activeFilter="source:agent-skills" />));
     expect(currentInstalled?.filteredSkills).toEqual([skills[6]]);
     await act(async () => { expect(await currentInstalled?.handleDelete(skills[6])).toBe(false); });

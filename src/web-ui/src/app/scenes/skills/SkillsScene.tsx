@@ -403,9 +403,34 @@ const SkillsScene: React.FC = () => {
       const usage = installed.presentationByKey.get(skill.key)?.usage;
       return Boolean(usage && usage.count > 0);
     });
-    const source = used.length > 0 ? used : activeEnabled;
-    return source.slice(0, RECENT_SPOTLIGHT_LIMIT);
-  }, [installed.globallyDisabledSkillKeys, installed.presentationByKey, installedFiltered, isGroupedShelfMode]);
+    if (used.length > 0) {
+      return [...used]
+        .sort((left, right) => {
+          const leftUsage = installed.presentationByKey.get(left.key)?.usage;
+          const rightUsage = installed.presentationByKey.get(right.key)?.usage;
+          const leftScore = installed.rankByKey.get(left.key)?.score ?? 0;
+          const rightScore = installed.rankByKey.get(right.key)?.score ?? 0;
+          return (rightUsage?.count ?? 0) - (leftUsage?.count ?? 0)
+            || (rightUsage?.lastUsedAt ?? 0) - (leftUsage?.lastUsedAt ?? 0)
+            || rightScore - leftScore
+            || left.name.localeCompare(right.name);
+        })
+        .slice(0, RECENT_SPOTLIGHT_LIMIT);
+    }
+    return [...activeEnabled]
+      .sort((left, right) => {
+        const leftScore = installed.rankByKey.get(left.key)?.score ?? 0;
+        const rightScore = installed.rankByKey.get(right.key)?.score ?? 0;
+        return rightScore - leftScore || left.name.localeCompare(right.name);
+      })
+      .slice(0, RECENT_SPOTLIGHT_LIMIT);
+  }, [
+    installed.globallyDisabledSkillKeys,
+    installed.presentationByKey,
+    installed.rankByKey,
+    installedFiltered,
+    isGroupedShelfMode,
+  ]);
   const spotlightHasUsage = useMemo(
     () => recentSpotlightSkills.some((skill) => (installed.presentationByKey.get(skill.key)?.usage?.count ?? 0) > 0),
     [installed.presentationByKey, recentSpotlightSkills],
