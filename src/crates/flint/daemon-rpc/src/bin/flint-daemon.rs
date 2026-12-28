@@ -165,12 +165,16 @@ fn align_openbitfun_storage_env() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    flint_kernel::browser_guard::dispatch();
     // Must execute single-threaded before Tokio worker threads spawn.
     align_openbitfun_storage_env();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("failed to build Tokio runtime for flint-daemon");
+    #[cfg(windows)]
+    flint_kernel::browser_guard::startup_sweep();
     runtime.block_on(async_main());
 }
 
@@ -200,6 +204,8 @@ async fn async_main() {
     let events = DaemonEventBus::new(4096);
     let watchdog = maybe_spawn_parent_pid_watchdog(Arc::clone(&router), events.clone());
     let server_res = run_stdio_server(Arc::clone(&router), events).await;
+    #[cfg(windows)]
+    flint_kernel::browser_guard::retire_runtime();
     router.request_shutdown();
     if let Some(handle) = watchdog {
         handle.abort();

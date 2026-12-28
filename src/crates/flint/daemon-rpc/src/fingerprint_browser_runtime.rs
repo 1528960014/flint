@@ -397,6 +397,8 @@ pub struct DaemonFingerprintBrowserRuntime {
     instances: StdMutex<HashMap<String, BrowserSlot>>,
     installing: Arc<AtomicBool>,
     browser_command: fn(&Path, &[String]) -> std::process::Command,
+    #[cfg(all(test, unix))]
+    inherit_fixture_port: bool,
 }
 
 impl Drop for DaemonFingerprintBrowserRuntime {
@@ -412,12 +414,29 @@ impl DaemonFingerprintBrowserRuntime {
             config_store,
             instances: StdMutex::new(HashMap::new()),
             installing: Arc::new(AtomicBool::new(false)),
+            #[cfg(all(test, unix))]
+            inherit_fixture_port: false,
             browser_command: |exe, args| {
                 let mut cmd = process_manager::create_command(exe);
                 cmd.args(args);
                 cmd
             },
         }
+    }
+
+    pub(crate) fn start_reaper(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                let Some(runtime) = weak.upgrade() else { break };
+                if runtime.instances.lock().is_ok_and(|m| m.is_empty()) { continue; }
+                let cfg = runtime.load_config().await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    runtime.prune_and_list_running_with_timeout(cfg.idle_timeout_secs)
+                }).await;
+            }
+        });
     }
 
     pub fn user_data_dir(&self) -> &Path {
@@ -553,15 +572,20 @@ impl DaemonFingerprintBrowserRuntime {
             let BrowserSlot::Ready(p) = slot else {
                 return true;
             };
+            let wisp_port = p.info.cdp_port.filter(|_| p.info.effective_engine() == BrowserEngineKind::Camoufox);
             match p.child.try_wait(p.info.cdp_port) {
                 Ok(None) => {
-                    if should_recycle_idle_instance(p.last_used_at, idle_timeout_secs, now) {
+                    if should_recycle_idle_instance(p.last_used_at, idle_timeout_secs, now)
+                        && !flint_kernel::browser_guard::recent_bidi(&self.user_data_dir.join("slipwing"), wisp_port, idle_timeout_secs) {
                         info!(
                             "Recycling idle fingerprint browser profile '{}' after {}s without use",
                             profile, idle_timeout_secs
                         );
                         match slot.stop() {
-                            Ok(()) => return false,
+                            Ok(()) => {
+                                if let Some(port) = wisp_port { self.clear_wisp_route_for_port(port); }
+                                return false;
+                            },
                             Err(e) => {
                                 warn!("Failed to recycle idle fingerprint browser: {e}");
                                 return true;
@@ -571,7 +595,10 @@ impl DaemonFingerprintBrowserRuntime {
                     list.push(p.info.clone());
                 }
                 Ok(Some(_)) => match slot.stop() {
-                    Ok(()) => return false,
+                    Ok(()) => {
+                        if let Some(port) = wisp_port { self.clear_wisp_route_for_port(port); }
+                        return false;
+                    }
                     Err(e) => warn!("Failed to clean up exited fingerprint browser: {e}"),
                 },
                 Err(e) => warn!("Failed to query fingerprint browser profile '{profile}': {e}"),
@@ -584,27 +611,68 @@ impl DaemonFingerprintBrowserRuntime {
         list
     }
 
+    /// Removes the saved Slipwing route only when it is the Wisp route for
+    /// the stopped Camoufox instance, so a Chrome/Edge route is untouched.
+    fn clear_wisp_route_for_port(&self, port: u16) {
+        let home = self.user_data_dir.join("slipwing");
+        let _ = std::fs::remove_file(home.join(format!("wisp-live-{port}")));
+        let route = crate::slipwing_runtime::web_route_file(&home);
+        let Ok(raw) = std::fs::read_to_string(&route) else { return };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+        if json.get("engine").and_then(|v| v.as_str()) != Some("wisp") {
+            return;
+        }
+        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else { return };
+        let route_port = reqwest::Url::parse(bidi).ok().and_then(|u| u.port());
+        if route_port == Some(port) {
+            let _ = std::fs::remove_file(&route);
+        }
+    }
+
     pub fn stop_profile(&self, profile_id: &str) -> Result<bool, String> {
         let mut map = self.instances.lock().unwrap_or_else(|p| p.into_inner());
         let Some(slot) = map.get_mut(profile_id) else {
             return Ok(false);
         };
+        let wisp_port = match slot {
+            BrowserSlot::Ready(p)
+                if p.info.effective_engine() == BrowserEngineKind::Camoufox =>
+            {
+                p.info.cdp_port
+            }
+            _ => None,
+        };
         slot.stop()?;
         map.remove(profile_id);
+        drop(map);
+        if let Some(port) = wisp_port {
+            self.clear_wisp_route_for_port(port);
+        }
         Ok(true)
     }
 
     pub fn stop_all(&self) {
+        let mut ports = Vec::new();
         self.instances
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, slot| {
+                if let BrowserSlot::Ready(p) = slot {
+                    if p.info.effective_engine() == BrowserEngineKind::Camoufox {
+                        if let Some(port) = p.info.cdp_port {
+                            ports.push(port);
+                        }
+                    }
+                }
                 if let Err(e) = slot.stop() {
                     warn!("Failed to stop fingerprint browser: {e}");
                     return true;
                 }
                 false
             });
+        for port in ports {
+            self.clear_wisp_route_for_port(port);
+        }
     }
 
     fn reserve(
@@ -1433,7 +1501,22 @@ impl DaemonFingerprintBrowserRuntime {
         }
 
         let validated_initial_url = validate_optional_browser_url(initial_url)?;
+        // Offline test binaries can inherit the bound port; a real browser
+        // accepts a port number only. Don't expose a listening socket in the
+        // parent: the BiDi probe would otherwise pass before child startup.
+        #[cfg(all(test, unix))]
+        let fixture_socket = if self.inherit_fixture_port && mode == LaunchMode::Cdp {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+            Some(socket)
+        } else {
+            None
+        };
         let cdp_port = match mode {
+            #[cfg(all(test, unix))]
+            LaunchMode::Cdp if fixture_socket.is_some() => {
+                Some(fixture_socket.as_ref().unwrap().local_addr().unwrap().port())
+            }
             LaunchMode::Cdp => Some(allocate_loopback_port()?),
             LaunchMode::Login => None,
         };
@@ -1464,6 +1547,14 @@ impl DaemonFingerprintBrowserRuntime {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(all(test, unix))]
+        if let Some(socket) = fixture_socket {
+            use std::os::fd::AsFd;
+            let diagnostics = std::fs::File::create(profile_dir.join("fixture.stderr")).unwrap();
+            cmd.stdin(Stdio::from(socket.as_fd().try_clone_to_owned().unwrap()))
+                .stderr(Stdio::from(diagnostics))
+                .env("FLINT_TEST_INHERIT_SOCKET", "1");
+        }
         for (key, value) in &engine_env {
             cmd.env(key, value);
         }
@@ -1503,6 +1594,10 @@ impl DaemonFingerprintBrowserRuntime {
             });
             Ok(())
         })?;
+        // Command retains its configured stdio even after spawn. Only the child
+        // should own the test socket while the readiness probe is running.
+        #[cfg(all(test, unix))]
+        drop(cmd);
         let Some(port) = cdp_port else {
             return Ok(None);
         };
@@ -2916,11 +3011,11 @@ mod tests {
         );
         drop(listener);
 
-        // Reuse the now-free port address space: a fresh bind proves it closed,
-        // then the probe must fail quickly instead of hanging.
-        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        // Reserve the port WITHOUT listening. Dropping a listener first lets a
+        // concurrent browser fixture bind the same port during either probe.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind(([127, 0, 0, 1], 0).into()).unwrap();
         let closed_port = closed.local_addr().unwrap().port();
-        drop(closed);
         assert!(!probe_bidi_port_ready(closed_port, Duration::from_millis(300)).await);
         assert_eq!(
             probe_endpoint_for_engine(
@@ -2931,6 +3026,27 @@ mod tests {
             .await,
             None
         );
+    }
+
+    #[test]
+    fn wisp_cleanup_matches_the_exact_session_port_and_preserves_other_routes() {
+        let dir = fresh_temp_dir("reap-wisp");
+        let config = Arc::new(ConfigStore::new(dir.join("app.json")));
+        let runtime = DaemonFingerprintBrowserRuntime::new(dir.clone(), config);
+        let home = dir.join("slipwing");
+        fs::create_dir_all(&home).unwrap();
+        let route = crate::slipwing_runtime::web_route_file(&home);
+        let pulse = home.join("wisp-live-12345");
+        fs::write(&pulse, "").unwrap();
+        fs::write(&route, r#"{"engine":"wisp","bidi":"ws://127.0.0.1:12345/session"}"#).unwrap();
+        runtime.clear_wisp_route_for_port(12346);
+        assert!(route.exists() && pulse.exists());
+        runtime.clear_wisp_route_for_port(12345);
+        assert!(!route.exists() && !pulse.exists());
+        fs::write(&route, r#"{"browser":"edge","flags":["--cdp","http://127.0.0.1:12345"]}"#).unwrap();
+        runtime.clear_wisp_route_for_port(12345);
+        assert!(route.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -3024,6 +3140,10 @@ mod tests {
             .await
             .unwrap();
         let mut runtime = DaemonFingerprintBrowserRuntime::new(dir, config);
+        #[cfg(unix)]
+        {
+            runtime.inherit_fixture_port = true;
+        }
         runtime.browser_command = |exe, args| {
             let flag_value = |name: &str| {
                 let idx = args
@@ -3037,6 +3157,7 @@ mod tests {
                 "--exact",
                 "fingerprint_browser_runtime::tests::offline_chromium_child",
             ])
+            .arg("--nocapture")
             .env(
                 "FLINT_TEST_BROWSER_DIR",
                 flag_value("--profile"),
@@ -3066,7 +3187,10 @@ mod tests {
         let ready = r
             .launch_profile(Some(DEFAULT_FINGERPRINT_PROFILE_ID), LaunchMode::Cdp, false, None)
             .await
-            .expect("camoufox CDP launch should succeed");
+            .unwrap_or_else(|error| {
+                let details = fs::read_to_string(dir.join("fixture.stderr")).unwrap_or_default();
+                panic!("camoufox CDP launch should succeed: {error}; fixture: {details}");
+            });
         let port = ready.cdp_port.expect("automation instance has a port");
         assert_eq!(ready.engine, Some(BrowserEngineKind::Camoufox));
         assert_eq!(ready.protocol.as_deref(), Some("bidi"));
@@ -3075,7 +3199,11 @@ mod tests {
             Some(bidi_url_for_port(port).as_str())
         );
         assert!(ready.ws_endpoint.is_none(), "camoufox serves no CDP ws endpoint");
-        assert!(fs::read_dir(&dir).unwrap().flatten().count() > 0, "profile dir created");
+        // An unrelated loopback listener must not satisfy this fixture's probe.
+        let marker = dir.join(format!("spawned-{}", ready.pid));
+        #[cfg(not(unix))]
+        wait_for_listener(&marker).await;
+        assert_eq!(fs::read_to_string(marker).unwrap(), port.to_string());
 
         // Slipwing env injection switches to the Wisp BiDi channel for the
         // running camoufox instance.
@@ -3115,12 +3243,32 @@ mod tests {
             return;
         };
         let port = port.parse::<u16>().unwrap();
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-        fs::write(
-            dir.join(format!("spawned-{}", std::process::id())),
-            port.to_string(),
-        )
-        .unwrap();
+        let marker = dir.join(format!("spawned-{}", std::process::id()));
+        #[cfg(unix)]
+        let inherited = if std::env::var_os("FLINT_TEST_INHERIT_SOCKET").is_some() {
+            use std::os::fd::AsFd;
+            let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+            let socket = tokio::net::TcpSocket::from_std_stream(std::net::TcpStream::from(fd));
+            let addr = socket.local_addr().unwrap();
+            assert_eq!(addr, ([127, 0, 0, 1], port).into());
+            // A second binder must fail before listen, and nothing can yet
+            // report BiDi readiness. Publish identity before enabling connect.
+            assert_eq!(TcpListener::bind(addr).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+            assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+            fs::write(&marker, port.to_string()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+            let _enter = rt.enter();
+            let listener = socket.listen(128).unwrap().into_std().unwrap();
+            listener.set_nonblocking(false).unwrap();
+            Some(listener)
+        } else { None };
+        #[cfg(not(unix))]
+        let inherited: Option<TcpListener> = None;
+        let listener = inherited.unwrap_or_else(|| {
+            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            fs::write(&marker, port.to_string()).unwrap();
+            listener
+        });
         // Hold the port without advertising a CDP endpoint until the test releases it.
         while !dir.join("release").exists() {
             std::thread::sleep(Duration::from_millis(10));
@@ -3154,6 +3302,10 @@ mod tests {
             .await
             .unwrap();
         let mut runtime = DaemonFingerprintBrowserRuntime::new(dir, config);
+        #[cfg(unix)]
+        {
+            runtime.inherit_fixture_port = true;
+        }
         runtime.browser_command = |exe, args| {
             let flag = |name: &str| args.iter().find_map(|v| v.strip_prefix(name));
             let mut cmd = process_manager::create_command(exe);
@@ -3161,6 +3313,7 @@ mod tests {
                 "--exact",
                 "fingerprint_browser_runtime::tests::offline_chromium_child",
             ])
+            .arg("--nocapture")
             .env("FLINT_TEST_BROWSER_DIR", flag("--user-data-dir=").unwrap())
             .env_remove("FLINT_TEST_BROWSER_PORT");
             if let Some(port) = flag("--remote-debugging-port=") {
@@ -3202,7 +3355,11 @@ mod tests {
                             attempt,
                             process: Some(p),
                         }) if attempt.result.receiver_count() >= 2
-                            && dir.join(format!("spawned-{}", p.info.pid)).exists() =>
+                            && p.info.cdp_port.is_some_and(|port| {
+                                fs::read_to_string(dir.join(format!("spawned-{}", p.info.pid)))
+                                    .ok()
+                                    .and_then(|s| s.parse::<u16>().ok()) == Some(port)
+                            }) =>
                         {
                             Some(p.info.clone())
                         }
@@ -3216,7 +3373,29 @@ mod tests {
             }
         })
         .await
-        .expect("spawned child plus an overlapping launch")
+        .unwrap_or_else(|_| {
+            let state = {
+                let slots = r.instances.lock().unwrap();
+                match slots.get(DEFAULT_FINGERPRINT_PROFILE_ID) {
+                    Some(BrowserSlot::Starting { attempt, process }) => format!(
+                        "starting: receivers={}, pid/port={:?}",
+                        attempt.result.receiver_count(),
+                        process.as_ref().map(|p| (p.info.pid, p.info.cdp_port)),
+                    ),
+                    Some(BrowserSlot::Ready(p)) => format!("ready: pid={}", p.info.pid),
+                    None => "no slot".to_string(),
+                }
+            };
+            let markers: Vec<_> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("spawned-"))
+                .map(|e| (e.file_name(), fs::read_to_string(e.path())))
+                .collect();
+            let stderr = fs::read_to_string(dir.join("fixture.stderr"));
+            panic!("expected spawned child plus an overlapping launch; {state}; markers={markers:?}; stderr={stderr:?}");
+        })
     }
 
     async fn wait_for_listener(marker: &Path) -> u16 {

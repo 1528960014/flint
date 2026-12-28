@@ -241,11 +241,13 @@ async function runScript(source, { browser, native, flags = [], lease, env, time
       throw err;
     }
   };
+  let ended = false;
   const need = (binary, name, check = () => {}) => async (args, options) => {
     if (foregroundStop) throw foregroundStop;
     if (!binary) throw new Error(name + ' is not installed.');
     await check(args);
-    if (name !== 'agent-desktop') return call(binary, args, { env, children, ...options });
+    if (ended) throw Object.assign(new Error('The workflow has ended.'), { code: 'TIMEOUT' });
+    if (name !== 'agent-desktop') return call(binary, args, { env, children, ...options, browser: true });
     let data;
     try { data = await call(binary, args, { env, children, ...options }); }
     catch (err) { foregroundStop ??= foregroundInterruption(err); throw foregroundStop ?? err; }
@@ -359,7 +361,7 @@ async function runScript(source, { browser, native, flags = [], lease, env, time
   const browserOfItsOwn = () => {
     const name = lease?.own();
     return name ? { browser_session: name, browser_note: 'Another run was using the shared browser, so this run had a browser of its own. ' +
-      'It stays 10 minutes after its last step; a next script continues on its page with run --session ' + name + '.' } : {};
+      'It stays up to 3 minutes after its last step; a next script continues on its page with run --session ' + name + '.' } : {};
   };
   const trail = () => ({ records, apps: [...touched.apps], hosts: [...touched.hosts] });
   const withTrail = (target, value = trail()) => Object.defineProperty(target, 'trail', { value, enumerable: false });
@@ -395,7 +397,8 @@ async function runScript(source, { browser, native, flags = [], lease, env, time
     for (const child of children) child.kill();
     let scene;
     try {
-      const look = surface === 'desktop' ? desk.scene() : surface === 'web' ? page.scene() : surface === 'visible' ? seen.scene() : undefined;
+      const look = ['TIMEOUT', 'BROWSER_BUSY'].includes(err.code) ? undefined :
+        surface === 'desktop' ? desk.scene() : surface === 'web' ? page.scene() : surface === 'visible' ? seen.scene() : undefined;
       scene = await Promise.race([look, delay(SCENE_WAIT_MS)]);
     } catch { /* The page or window may be gone. */ }
     err.report = { ...(err.step ? { step: err.step } : {}), ...report(), ...(scene ? { scene } : {}) };
@@ -404,6 +407,8 @@ async function runScript(source, { browser, native, flags = [], lease, env, time
   } finally {
     clearTimeout(timer);
     await Promise.race([page.release(), delay(SCENE_WAIT_MS)]);
+    ended = true;
+    for (const child of children) child.kill();
     await lease?.release();
     turn.close();
   }

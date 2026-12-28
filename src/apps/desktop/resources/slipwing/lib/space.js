@@ -46,7 +46,7 @@ function openSignIn(chrome, url, profile, start = spawn) {
   const child = start(
     chrome,
     [...extraLaunchArgs(), '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', url],
-    { stdio: 'ignore', detached: true },
+    { stdio: 'ignore', detached: true, windowsHide: true },
   );
   child.on('error', () => {});
   child.unref();
@@ -60,7 +60,8 @@ function openSignIn(chrome, url, profile, start = spawn) {
  */
 function closeSignIn(profile) {
   const command = [
-    `$ids = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match [regex]::Escape($env:SLIPWING_SPACE_PROFILE) -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId })`,
+    String.raw`$profile = '(?:^|\s)(?:"--user-data-dir=' + [regex]::Escape($env:SLIPWING_SPACE_PROFILE) + '"|--user-data-dir="?' + [regex]::Escape($env:SLIPWING_SPACE_PROFILE) + '"?)(?:\s|$)'`,
+    `$ids = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match $profile -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId })`,
     'foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() } }',
     'if ($ids.Count) { Wait-Process -Id $ids -Timeout 10 -ErrorAction SilentlyContinue }',
   ].join('; ');
@@ -77,10 +78,17 @@ function closeSignIn(profile) {
  */
 async function space(binary, { login, close }, call = invoke, plain = { open: openSignIn, close: closeSignIn }) {
   const flags = spaceFlags();
-  const ab = (args, timeout) => call(binary, [...flags, '--json', ...args], { timeout });
+  const ab = (args, timeout) => call(binary, [...flags, '--json', ...args], { timeout, browser: true });
+  const closeBackground = async () => {
+    try { await ab(['close'], 20000); } catch (error) {
+      // Managed close is idempotent for a missing session. A refusal must
+      // never become a successful close or a second launch on that profile.
+      if (process.env.SLIPWING_GUARD || error.code === 'BROWSER_BUSY') throw error;
+    }
+  };
   if (login && close) throw new Error('Choose either --login URL or --close.');
   if (close) {
-    try { await ab(['close'], 20000); } catch { /* No background browser was running. */ }
+    await closeBackground();
     plain.close(spaceDir());
     return { window: 'closed', profile: spaceDir() };
   }
@@ -90,12 +98,17 @@ async function space(binary, { login, close }, call = invoke, plain = { open: op
     if (!url || !['http:', 'https:'].includes(url.protocol)) throw new Error('--login takes the http or https address of the sign-in page.');
     const chrome = installedChrome();
     if (!chrome) throw new Error('No installed Chrome was found for the sign-in window.');
-    try { await ab(['close'], 20000); } catch { /* No background browser was running. */ }
+    await closeBackground();
     plain.open(chrome, url.href, spaceDir());
     return { window: 'visible', url: url.href, profile: spaceDir(),
       next: 'The user signs in in that window. Run space --close when the user is done; later runs with --space keep the sign-in.' };
   }
-  const { sessions = [] } = await call(binary, ['--json', 'session', 'list'], { timeout: 20000 });
+  if (process.env.SLIPWING_GUARD) {
+    const { running } = await call(binary, ['--session', SESSION, '--flint-status'], { timeout: 5000, browser: true });
+    const profile = spaceDir();
+    return { running, profile, profile_exists: existsSync(profile) };
+  }
+  const { sessions = [] } = await call(binary, ['--json', 'session', 'list'], { timeout: 20000, browser: true });
   const running = sessions.some(entry => (entry.name ?? entry.session ?? entry) === SESSION);
   const profile = spaceDir();
   return { running, profile, profile_exists: existsSync(profile) };

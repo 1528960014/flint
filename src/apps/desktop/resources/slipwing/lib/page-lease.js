@@ -7,7 +7,7 @@ const { tmpdir, userInfo } = require('node:os');
 const { join } = require('node:path');
 
 /** How long a browser a run opened for itself stays after its last command, so a next script can go on from its page. */
-const OWN_IDLE = '10m';
+const OWN_IDLE = '3m';
 const ASK_HOLDER_MS = 1500;
 
 let opened = 0;
@@ -68,18 +68,20 @@ function pageLease(flags, { own = false, close, hold = holdPipe, holder = holder
     if (server) return flags;
     if (!own) throw busy(session, await holder(leasePath(session)));
     ownName = session + '-' + process.pid + '-' + (opened++);
-    return ['--session', ownName, '--idle-timeout', OWN_IDLE];
+    server = await hold(leasePath(ownName));
+    if (!server) { ownName = undefined; throw busy(session); }
+    return ['--session', ownName];
   };
   return {
     flags: () => (taken ??= take()),
     own: () => ownName,
     async release() {
       await taken?.catch(() => undefined);
+      if (server && close) {
+        try { await close(ownName ?? session); } catch { /* The guard also enforces OWN_IDLE. */ }
+      }
       server?.close();
       server = undefined;
-      if (ownName && close) {
-        try { await close(ownName); } catch { /* It closes itself after OWN_IDLE. */ }
-      }
     },
   };
 }

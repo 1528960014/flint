@@ -53,7 +53,23 @@ async function running() {
  */
 async function ensureHost(workflowPath) {
   const now = await running();
-  if (now) return now;
+  const epoch = process.env.SLIPWING_GUARD_EPOCH;
+  if (now && epoch && epoch !== now.epoch) {
+    // Never take over an independent host. Only retire the previous generation
+    // of this same Flint process through the authenticated host channel.
+    if (!now.epoch || now.flintOwner !== Number(process.env.SLIPWING_OWNER_PID)) {
+      throw Object.assign(new Error('Another host owns this workspace. Wait for it to exit.'), { code: 'HOST_BUSY' });
+    }
+    await request('stop', { expectedEpoch: now.epoch }, { timeout: 3000 });
+    const until = Date.now() + START_WAIT_MS;
+    while (Date.now() < until) {
+      await delay(100);
+      const status = await running();
+      if (!status) break;
+      if (status.epoch === epoch) return status;
+      if (Date.now() >= until) throw Object.assign(new Error('Previous host is still stopping.'), { code:'HOST_BUSY' });
+    }
+  } else if (now) return now;
   const child = spawn(process.execPath, [workflowPath, 'host', 'serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: process.env });
   child.unref();
   const until = Date.now() + START_WAIT_MS;
@@ -62,6 +78,7 @@ async function ensureHost(workflowPath) {
     try { status = await running(); } catch (err) {
       if (err.code !== 'TOKEN_REFUSED' || Date.now() > until) throw err;
     }
+    if (status && epoch && epoch !== status.epoch) throw Object.assign(new Error('A different host became active.'), { code:'HOST_BUSY' });
     if (status) return status;
     if (Date.now() > until) throw Object.assign(new Error('The host did not start within ' + START_WAIT_MS + ' ms.'), { code: 'TIMEOUT' });
     await delay(100);

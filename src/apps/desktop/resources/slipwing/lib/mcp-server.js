@@ -89,17 +89,25 @@ function tempFile(files, extension, content) {
   const dir = join(stateDir(), 'mcp');
   mkdirSync(dir, { recursive: true });
   const path = join(dir, randomUUID() + extension);
-  writeFileSync(path, content, 'utf8');
+  writeFileSync(path, content, { encoding:'utf8', flag:'wx' });
   files.push(path);
   return path;
 }
 
 /** The command line for one tool call, and the temporary files it uses. */
 function toArgv(tool, input) {
+  const files = [];
+  try { return buildArgv(tool, input, files); }
+  catch (error) {
+    for (const file of files) { try { rmSync(file, { force:true }); } catch { /* preserve original error */ } }
+    throw error;
+  }
+}
+
+function buildArgv(tool, input, files) {
   for (const name of Object.keys(input)) {
     if (!Object.hasOwn(tool.properties, name)) throw invalid(tool.name + ' has no argument ' + name + '.');
   }
-  const files = [];
   const argv = [...tool.command];
   const command = tool.command[0];
   const allowed = new Set(COMMAND_OPTIONS[command]);
@@ -173,9 +181,30 @@ function runCommand({ workflowPath, argv, register }) {
     const child = spawn(process.execPath, [workflowPath, ...argv], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     register?.(child);
     const out = [], err = [];
-    child.stdout.on('data', chunk => out.push(chunk));
-    child.stderr.on('data', chunk => err.push(chunk));
+    // User code can busy-loop and starve its own timer. Enforce a second
+    // deadline outside the worker while respecting longer explicit budgets.
+    const at = argv.indexOf('--timeout-ms');
+    const requested = at >= 0 ? Number(argv[at + 1]) : 0;
+    const budget = Math.min(2147483647, Math.max(120000, Number.isFinite(requested) ? requested : 0) + 30000);
+    let expired = false;
+    const deadline = setTimeout(() => { expired = true; child.kill(); }, budget);
+    deadline.unref();
+    let size = 0;
+    const collect = target => chunk => {
+      size += chunk.length;
+      if (size > 96 * 1024 * 1024) {
+        if (!child.killed) child.kill();
+        return;
+      }
+      target.push(chunk);
+    };
+    child.stdout.on('data', collect(out));
+    child.stderr.on('data', collect(err));
     child.on('close', code => {
+      clearTimeout(deadline);
+      if (expired || size > 96 * 1024 * 1024) {
+        return resolve({ content: [{ type: 'text', text: expired ? 'Workflow deadline exceeded.' : 'Workflow output limit exceeded.' }], isError: true });
+      }
       const stdout = Buffer.concat(out).toString('utf8').trim();
       const stderr = Buffer.concat(err).toString('utf8').trim();
       const last = (stdout || stderr).split('\n').reverse().find(line => line.startsWith('{'));
@@ -184,7 +213,10 @@ function runCommand({ workflowPath, argv, register }) {
       if (!envelope) { resolve({ content: [{ type: 'text', text: (stderr || stdout || 'The command ended without a reply (exit ' + code + ').') }], isError: true }); return; }
       resolve({ content: [{ type: 'text', text: JSON.stringify(envelope) }], structuredContent: envelope, isError: envelope.ok !== true });
     });
-    child.on('error', error => resolve({ content: [{ type: 'text', text: error.message }], isError: true }));
+    child.on('error', error => {
+      clearTimeout(deadline);
+      resolve({ content: [{ type: 'text', text: error.message }], isError: true });
+    });
   });
 }
 
@@ -223,7 +255,8 @@ function serve({ workflowPath, input = process.stdin, output = process.stdout })
   const reply = (id, result) => write({ jsonrpc: '2.0', id, result: { ...result, resultType: 'complete' } });
   const fail = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } });
   let buffer = '';
-  const pending = [];
+  const pending = new Set();
+  let closed = false;
   const handle = async message => {
     if (message.method === 'notifications/cancelled') {
       running.get(JSON.stringify(message.params?.requestId))?.kill();
@@ -237,6 +270,7 @@ function serve({ workflowPath, input = process.stdin, output = process.stdout })
     if (method !== 'tools/call') return fail(id, -32601, 'Method not found: ' + method);
     const tool = TOOLS.find(t => t.name === params.name);
     if (!tool) return fail(id, -32602, 'Unknown tool: ' + params.name);
+    if (running.has(JSON.stringify(id))) return fail(id, -32600, 'Duplicate active request id');
     if (running.size >= MAX_CONCURRENT_CALLS) return reply(id, { content: [{ type: 'text', text: MAX_CONCURRENT_CALLS + ' tool calls are already running; retry when one finishes' }], isError: true });
     let call;
     try { call = toArgv(tool, params.arguments ?? {}); } catch (error) {
@@ -251,10 +285,11 @@ function serve({ workflowPath, input = process.stdin, output = process.stdout })
       running.delete(key);
       for (const path of call.files) rmSync(path, { force: true });
     }
-    reply(id, result);
+    if (!closed) reply(id, result);
   };
   input.setEncoding('utf8');
   input.on('data', chunk => {
+    if (closed) return;
     buffer += chunk;
     let at;
     while ((at = buffer.indexOf('\n')) >= 0) {
@@ -263,10 +298,22 @@ function serve({ workflowPath, input = process.stdin, output = process.stdout })
       if (!line) continue;
       let message;
       try { message = JSON.parse(line); } catch (error) { write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: ' + error.message } }); continue; }
-      pending.push(handle(message));
+      const task = handle(message);
+      pending.add(task);
+      task.then(() => pending.delete(task), () => pending.delete(task));
     }
   });
-  return new Promise(resolve => input.on('end', () => Promise.allSettled(pending).then(resolve)));
+  return new Promise(resolve => {
+    const shutdown = () => {
+      if (closed) return;
+      closed = true;
+      for (const child of running.values()) child.kill();
+      Promise.allSettled(pending).then(resolve);
+    };
+    input.once('end', shutdown);
+    input.once('close', shutdown);
+    input.once('error', shutdown);
+  });
 }
 
 module.exports = { serve, toArgv, TOOLS, definition, serverInfo };

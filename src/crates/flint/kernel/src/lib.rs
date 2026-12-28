@@ -19,6 +19,7 @@
 //! - **Host Ports (`HostPorts`)**: Clean async dependency-inversion boundaries for Workspace
 //!   (local & SSH), Permissions, UserInput, Turn Checkpoints, Model Catalog, and Streaming Events.
 
+pub mod browser_guard;
 pub mod calltrace;
 pub mod compaction;
 pub mod config;

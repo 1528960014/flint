@@ -387,6 +387,10 @@ fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
         .and_then(|flags| {
             let mut iter = flags.iter().filter_map(Value::as_str);
             while let Some(flag) = iter.next() {
+                if let Some(inline) = flag.strip_prefix("--cdp=") {
+                    let value = inline.trim();
+                    return (!value.is_empty()).then(|| value.to_string());
+                }
                 if flag == "--cdp" {
                     return iter
                         .next()
@@ -1453,7 +1457,14 @@ impl DaemonSlipwingRuntime {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 if parse_session_list_contains(&stdout, &route.session) {
                     let mut tab_cmd = process_manager::create_command(&ab);
-                    tab_cmd.args(["--session", &route.session, "--json", "tab", "list"]);
+                    // Never race session shutdown into a fresh headless launch.
+                    tab_cmd.args(["--session", &route.session]);
+                    if let Some(cdp) = route.cdp_url.as_deref().and_then(|s| validate_loopback_cdp_url(s).ok()) {
+                        tab_cmd.args(["--cdp", &cdp]);
+                    } else if route.auto_connect {
+                        tab_cmd.arg("--auto-connect");
+                    } else { return status; }
+                    tab_cmd.env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "180000").args(["--json", "tab", "list"]);
                     if let Ok(tab_out) =
                         run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await
                     {
@@ -1573,6 +1584,8 @@ impl DaemonSlipwingRuntime {
         let ext = self.extensions_store();
         let acp = self.acp_bridge();
 
+        #[cfg(windows)]
+        if restart || !want_active { flint_kernel::browser_guard::retire_runtime(); }
         if !want_active {
             if let Some(ext_store) = ext.as_ref() {
                 ext_store
@@ -1618,7 +1631,12 @@ impl DaemonSlipwingRuntime {
             return Ok(self.get_status().await);
         }
 
-        let extra_browser_env = self.fp_runtime.resolve_slipwing_env().await;
+        let mut extra_browser_env = self.fp_runtime.resolve_slipwing_env().await;
+        extra_browser_env.push(("SLIPWING_GUARD".into(), std::env::current_exe()
+            .map_err(|e| e.to_string())?.to_string_lossy().into_owned()));
+        extra_browser_env.push(("SLIPWING_OWNER_PID".into(), std::process::id().to_string()));
+        #[cfg(windows)]
+        extra_browser_env.push(flint_kernel::browser_guard::runtime_epoch().map_err(|e| e.to_string())?);
 
         // Sync ACP extra MCP servers first so new ACP sessions see Slipwing immediately.
         if let Some(acp_bridge) = acp.as_ref() {
@@ -2716,6 +2734,24 @@ mod tests {
         assert_eq!(parsed.bidi_url, None);
 
         let _ = std::fs::remove_file(&route);
+    }
+
+    #[test]
+    fn browser_guard_probe_uses_flags_not_browser_label() {
+        let dir = std::env::temp_dir().join(format!("daemon-attach-{}", std::process::id()));
+        let file = web_route_file(&dir);
+        for (flags, auto, cdp) in [
+            (r#"["--auto-connect"]"#, true, None),
+            (r#"["--cdp=http://127.0.0.1:9222"]"#, false, Some("http://127.0.0.1:9222")),
+            ("[]", false, None),
+        ] {
+            std::fs::write(&file, format!(r#"{{"browser":"edge","flags":{flags}}}"#)).unwrap();
+            let route = read_saved_web_route(&dir).unwrap();
+            assert_eq!(route_browser_kind(&route).as_deref(), Some("edge"));
+            assert_eq!(route.auto_connect, auto);
+            assert_eq!(route.cdp_url.as_deref(), cdp);
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

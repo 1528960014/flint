@@ -19,6 +19,7 @@ const { connectTarget, connect, disconnect, webPerform, withRoute, chromeFlags }
 const { closeAll: closeAllWisp } = require('../lib/wisp-bidi');
 const { runScript, api } = require('../lib/script-run');
 const { foregroundInterruption } = require('../lib/script-call');
+const { browserCommand } = require('../lib/browser-command');
 const { space, spaceFlags } = require('../lib/space');
 const { screenNote } = require('../lib/script-screen');
 const { readPage } = require('../lib/page-read');
@@ -102,12 +103,12 @@ function one(items, description) {
   return items[0];
 }
 
-function run(binary, args, input, check, inspect) {
+function run(binary, args, input, check, inspect, env = process.env) {
   check?.(args);
   let out;
   try {
     const timeout = args[0] === 'type' && args.includes('--interval-ms') ? 0 : 15000;
-    out = execFileSync(binary, args, { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: args[0] === 'screenshot' ? 96 * 1024 * 1024 : 8 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    out = execFileSync(binary, args, { env, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: args[0] === 'screenshot' ? 96 * 1024 * 1024 : 8 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   } catch (err) {
     if (!err.stdout) throw new Error('Cannot execute ' + basename(binary) + ' (' + (err.code ?? 'command failed') + ')');
     out = err.stdout;
@@ -127,7 +128,11 @@ function run(binary, args, input, check, inspect) {
 function boundTab(session, tab) {
   const binary = browserBinary();
   const args = ['--session', session, '--pin-tab', '--json'];
-  const ab = (...command) => run(binary, [...args, ...command]);
+  const invoke = (argv, input) => {
+    const cmd = browserCommand(binary, argv);
+    return run(cmd.binary, cmd.args, input, undefined, undefined, cmd.env);
+  };
+  const ab = (...command) => invoke([...args, ...command]);
   const tabs = () => ab('tab', 'list').tabs;
   const original = one(tabs().filter(t => tab ? [t.targetId, t.tabId, t.label].includes(tab) : t.active), 'matching tab');
   if (!original.targetId) throw new Error('Cannot bind the requested tab.');
@@ -135,7 +140,7 @@ function boundTab(session, tab) {
   const check = () => {
     if (one(tabs().filter(t => t.active), 'active session tab').targetId !== original.targetId) throw new Error('The session changed tabs.');
   };
-  const evaluate = (fn, ...params) => run(binary, [...args, 'eval', '--stdin'],
+  const evaluate = (fn, ...params) => invoke([...args, 'eval', '--stdin'],
     '(' + fn.toString() + ')(...' + JSON.stringify(params) + ')').result;
   return { ab, original, check, evaluate };
 }
@@ -308,8 +313,9 @@ async function main() {
   }
   if (args[0] === 'desktop' || args[0] === 'browser') {
     if (args[0] === 'desktop' && !args.includes('--help') && !args.includes('--version')) initializeStateDir();
-    const binary = args.shift() === 'desktop' ? nativeBinary() : browserBinary();
-    const child = spawnSync(binary, args, { stdio: 'inherit', windowsHide: true });
+    const desktop = args.shift() === 'desktop';
+    const cmd = desktop ? { binary: nativeBinary(), args, env: process.env } : browserCommand(browserBinary(), args);
+    const child = spawnSync(cmd.binary, cmd.args, { env: cmd.env, stdio: 'inherit', windowsHide: true });
     if (child.error) throw child.error;
     process.exitCode = child.status ?? 1;
     return;
@@ -417,7 +423,7 @@ function scriptRunner({ session, chrome, browser, space: own, 'timeout-ms': wait
     browser: optionalBrowserBinary(), native: nativeBinary(), timeout, flow: perform, allowInput, allowFinal, startPace: pace, screen,
     screenNote: screenNote({ screen, space: own, session }),
     flags, lease: pageLease(flags, { own: !own && !userBrowser && !session }), liveTab: userBrowser,
-    env: userBrowser ? { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' } : process.env, ...extra,
+    env: process.env, ...extra,
   });
 }
 

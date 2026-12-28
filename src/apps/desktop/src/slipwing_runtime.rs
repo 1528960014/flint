@@ -103,9 +103,15 @@ pub(crate) fn web_route_file(data_dir: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn read_saved_web_route(
-    data_dir: &Path,
-) -> Option<(String, Option<String>, Option<String>, Option<String>)> {
+struct ParsedWebRoute {
+    session: String,
+    cdp_url: Option<String>,
+    bidi_url: Option<String>,
+    connected_browser: Option<String>,
+    auto_connect: bool,
+}
+
+fn read_saved_web_route(data_dir: &Path) -> Option<ParsedWebRoute> {
     let raw = std::fs::read_to_string(web_route_file(data_dir)).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let session = json
@@ -120,10 +126,11 @@ fn read_saved_web_route(
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
-    let mut cdp_iter = flags.iter();
-    let cdp_url = cdp_iter.find(|f| **f == "--cdp").and_then(|_| {
-        cdp_iter.next().map(|v| v.trim()).filter(|s| !s.is_empty()).map(str::to_string)
-    });
+    let auto_connect = flags.contains(&"--auto-connect");
+    let cdp_url = flags.iter().enumerate().find_map(|(idx, flag)| {
+        if *flag == "--cdp" { flags.get(idx + 1).copied() }
+        else { flag.strip_prefix("--cdp=") }
+    }).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     // A Wisp route carries the engine address instead of CDP flags; only a
     // loopback BiDi address is ever surfaced, an unsafe one is ignored.
     let bidi_url = json
@@ -138,12 +145,12 @@ fn read_saved_web_route(
         Some("wisp".to_string())
     } else if browser == Some("edge") {
         Some("edge".to_string())
-    } else if flags.iter().any(|f| *f == "--auto-connect") {
+    } else if auto_connect {
         Some("chrome".to_string())
     } else {
         None
     };
-    Some((session, cdp_url, bidi_url, connected_browser))
+    Some(ParsedWebRoute { session, cdp_url, bidi_url, connected_browser, auto_connect })
 }
 
 /// 使用标准 `reqwest::Url` 校验显式 Slipwing CDP 地址（覆盖 `http`/`https`/`ws`/`wss`）：
@@ -514,7 +521,7 @@ async fn probe_browser_connection(
             .await
             .unwrap_or((false, false, false));
 
-    let Some((session, cdp_url, bidi_url, connected_browser)) = saved else {
+    let Some(ParsedWebRoute { session, cdp_url, bidi_url, connected_browser, auto_connect }) = saved else {
         return SlipwingBrowserConnectionStatus {
             status: "disconnected".to_string(),
             connected: false,
@@ -587,7 +594,14 @@ async fn probe_browser_connection(
                 });
             if has_session {
                 let mut tab_cmd = process_manager::create_command(&ab);
-                tab_cmd.args(["--session", &session, "--json", "tab", "list"]);
+                if session != SLIPWING_WEB_SESSION { return status; }
+                tab_cmd.args(["--session", &session]);
+                if let Some(cdp) = status.cdp_url.as_deref().and_then(|s| validate_loopback_cdp_url(s).ok()) {
+                    tab_cmd.args(["--cdp", &cdp]);
+                } else if auto_connect {
+                    tab_cmd.arg("--auto-connect");
+                } else { return status; }
+                tab_cmd.env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "180000").args(["--json", "tab", "list"]);
                 if let Ok(tab_out) = run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await {
                     let tab_stdout = String::from_utf8_lossy(&tab_out.stdout);
                     if let Ok(j) = serde_json::from_str::<serde_json::Value>(tab_stdout.trim()) {
@@ -914,6 +928,8 @@ pub async fn sync_slipwing_runtime(
     let want_active =
         supported && ai.computer_use_enabled && ai.computer_use_engine.eq_ignore_ascii_case("slipwing");
 
+    #[cfg(windows)]
+    if restart || !want_active { flint_kernel::browser_guard::retire_runtime(); }
     if !want_active {
         if let Some(mcp) = mcp_service {
             let manager = mcp.server_manager();
@@ -960,8 +976,13 @@ pub async fn sync_slipwing_runtime(
         return get_slipwing_status(config_service, mcp_service).await;
     }
 
-    let extra_browser_env =
+    let mut extra_browser_env =
         crate::fingerprint_browser_runtime::resolve_slipwing_env_for_config(&ai);
+    extra_browser_env.push(("SLIPWING_GUARD".into(), std::env::current_exe()
+        .map_err(|e| e.to_string())?.to_string_lossy().into_owned()));
+    extra_browser_env.push(("SLIPWING_OWNER_PID".into(), std::process::id().to_string()));
+    #[cfg(windows)]
+    extra_browser_env.push(flint_kernel::browser_guard::runtime_epoch().map_err(|e| e.to_string())?);
 
     // Sync ACP extra MCP servers first so new ACP sessions see Slipwing immediately.
     if let Some(acp) = acp_client_service {
@@ -1359,7 +1380,7 @@ pub async fn disconnect_slipwing_browser(
     let route_path = web_route_file(&data_dir);
     let prior_browser = {
         let dir = data_dir.clone();
-        tokio::task::spawn_blocking(move || read_saved_web_route(&dir).and_then(|(_, _, _, b)| b))
+        tokio::task::spawn_blocking(move || read_saved_web_route(&dir).and_then(|route| route.connected_browser))
             .await
             .ok()
             .flatten()
@@ -1477,7 +1498,7 @@ mod wisp_tests {
             r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://127.0.0.1:9333/session"}"#,
         )
         .expect("write wisp route");
-        let (session, cdp_url, bidi_url, connected_browser) = read_saved_web_route(&dir).expect("wisp route parses");
+        let ParsedWebRoute { session, cdp_url, bidi_url, connected_browser, .. } = read_saved_web_route(&dir).expect("wisp route parses");
         assert_eq!(session, SLIPWING_WEB_SESSION);
         assert!(cdp_url.is_none());
         assert_eq!(bidi_url.as_deref(), Some("ws://127.0.0.1:9333/session"));
@@ -1488,11 +1509,29 @@ mod wisp_tests {
             r#"{"session":"agent-desktop-web","engine":"wisp","bidi":"ws://10.0.0.1:9333/session"}"#,
         )
         .expect("write unsafe route");
-        let (_, _, bidi_url, connected_browser) = read_saved_web_route(&dir).expect("route parses");
+        let ParsedWebRoute { bidi_url, connected_browser, .. } = read_saved_web_route(&dir).expect("route parses");
         assert_eq!(connected_browser.as_deref(), Some("wisp"), "engine=wisp wins even when the BiDi address is unsafe");
         assert!(bidi_url.is_none(), "a non-loopback BiDi address is never surfaced");
 
         let _ = std::fs::remove_file(&route);
+    }
+
+    #[test]
+    fn browser_guard_probe_uses_flags_not_browser_label() {
+        let dir = std::env::temp_dir().join(format!("probe-attach-{}", std::process::id()));
+        let file = web_route_file(&dir);
+        for (flags, auto, cdp) in [
+            (r#"["--auto-connect"]"#, true, None),
+            (r#"["--cdp=http://127.0.0.1:9222"]"#, false, Some("http://127.0.0.1:9222")),
+            ("[]", false, None),
+        ] {
+            std::fs::write(&file, format!(r#"{{"browser":"edge","flags":{flags}}}"#)).unwrap();
+            let route = read_saved_web_route(&dir).unwrap();
+            assert_eq!(route.connected_browser.as_deref(), Some("edge"));
+            assert_eq!(route.auto_connect, auto);
+            assert_eq!(route.cdp_url.as_deref(), cdp);
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
@@ -1544,7 +1583,7 @@ mod wisp_tests {
             r#"{"session":"agent-desktop-web","browser":"edge","flags":["--cdp","ws://127.0.0.1:9333/devtools/browser/e1"]}"#,
         )
         .unwrap();
-        let (_, cdp, bidi, kind) = read_saved_web_route(&dir).unwrap();
+        let ParsedWebRoute { cdp_url: cdp, bidi_url: bidi, connected_browser: kind, .. } = read_saved_web_route(&dir).unwrap();
         assert_eq!(cdp.as_deref(), Some("ws://127.0.0.1:9333/devtools/browser/e1"));
         assert!(bidi.is_none());
         assert_eq!(kind.as_deref(), Some("edge"));

@@ -80,6 +80,7 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
   const started = new Date().toISOString();
   let lastBusy = Date.now();
   let closing = false;
+  const flintOwner = process.env.SLIPWING_GUARD && Number(process.env.SLIPWING_OWNER_PID);
   const lostOnStart = markLost();
   prune();
   let lastForeign = 0, guarding = false;
@@ -135,6 +136,7 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
     mkdirSync(dir, { recursive: true });
     const screenshots = Boolean(body.values?.['allow-input'] || body.values?.['allow-final']);
     const session = await native(['session', 'start', '--name', 'job-' + id, ...(screenshots ? ['--screenshots'] : [])]);
+    if (closing) throw Object.assign(new Error('Host stopped during launch.'), { code: 'HOST_NOT_RUNNING' });
     const sessionId = session?.data?.session_id ?? session?.data?.id;
     writeJson(join(dir, 'start.json'), { id, routine: body.routine, source: body.source, args: body.args ?? {}, values: body.values ?? {} });
     const job = { id, what: body.routine ? 'routine ' + body.routine : 'script', state: 'running', created: new Date().toISOString(), ...(sessionId ? { session: sessionId } : {}), screenshots };
@@ -144,6 +146,10 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
     delete env.AGENT_DESKTOP_POINTER_HOLDER;
     const child = fork(workflowPath, ['job-run', dir], { cwd: body.cwd && existsSync(body.cwd) ? body.cwd : undefined, env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
     children.set(id, child);
+    child.on('error', error => {
+      if (!child.pid) children.delete(id);
+      if (!child.pid && ACTIVE.has(job.state)) change(job, { state: 'failed', ended: new Date().toISOString(), error: { code: 'JOB_START_FAILED', message: error.message } });
+    });
     child.on('message', message => {
       if (message.type === 'waiting') {
         const heard = (waiters.get(id) ?? []).length > 0;
@@ -293,7 +299,9 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
 
   function status() {
     const list = [...jobs.values()];
-    return { pid: process.pid, started, pipe: pipePath(), jobs: list.filter(j => ACTIVE.has(j.state)).map(summary),
+    return { pid: process.pid, started, pipe: pipePath(),
+      ...(flintOwner ? { flintOwner, epoch: process.env.SLIPWING_GUARD_EPOCH } : {}),
+      jobs: list.filter(j => ACTIVE.has(j.state)).map(summary),
       watches: watches.list().watches.filter(w => w.state === 'watching'), lost_on_start: lostOnStart };
   }
 
@@ -309,11 +317,11 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
     watches.stopAll();
     for (const [id, child] of children) {
       const job = jobs.get(id);
-      child.send({ type: 'stop' });
+      if (child.connected) child.send({ type: 'stop' }, () => {});
       child.kill();
       if (job && ACTIVE.has(job.state)) change(job, { state: 'lost', reason: undefined, waiting: undefined, ended: new Date().toISOString(), error: { code: 'HOST_ENDED', message: 'The host stopped (' + why + ') while this job ran.' } });
     }
-    await native(['restore-cursor']);
+    await native(['restore-cursor']).catch(() => {});
     try { if (readFileSync(tokenPath(), 'utf8').trim() === token) rmSync(tokenPath(), { force: true }); } catch { /* a newer host owns the token now */ }
     server.close();
     setTimeout(() => process.exit(0), 200).unref();
@@ -321,7 +329,13 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
 
   const ops = {
     status: () => status(),
-    stop: () => { setImmediate(() => shutdown('host stop')); return { stopping: true, pid: process.pid }; },
+    stop: body => {
+      if (body.expectedEpoch && body.expectedEpoch !== process.env.SLIPWING_GUARD_EPOCH) {
+        throw Object.assign(new Error('The host changed before stop.'), { code:'HOST_BUSY' });
+      }
+      setImmediate(() => shutdown('host stop'));
+      return { stopping: true, pid: process.pid };
+    },
     start_job: body => startJob(body),
     list: () => listJobs(),
     show: body => load(body.id),
@@ -369,7 +383,21 @@ function serve({ workflowPath, nativeBinary, idleMs = Number(process.env.AGENT_D
       const fresh = tokenPath() + '.' + process.pid + '.tmp';
       writeFileSync(fresh, token);
       renameSync(fresh, tokenPath());
+      // A detached host inherits the Flint PID and guard path. Do not let a
+      // replacement daemon reuse this stale environment after the old one exits.
+      if (Number.isSafeInteger(flintOwner) && flintOwner > 0) {
+        const ownerPoll = setInterval(() => {
+          try { process.kill(flintOwner, 0); } catch (error) {
+            if (error.code === 'ESRCH') {
+              clearInterval(ownerPoll);
+              shutdown('Flint owner exited');
+            }
+          }
+        }, 2000);
+        ownerPoll.unref();
+      }
       const idle = setInterval(() => {
+        if (closing) { clearInterval(idle); return; }
         const busy = [...jobs.values()].some(j => ACTIVE.has(j.state)) || watches.busy();
         updateGuard();
         if (!busy && Date.now() - lastBusy >= idleMs) { clearInterval(idle); shutdown('idle'); }

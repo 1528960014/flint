@@ -6,7 +6,7 @@ const { homedir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const SESSION = 'agent-desktop-web';
+const { hasAttach, IDLE_MS, USER_SESSION: SESSION } = require('./browser-command');
 const ROUTED = new Set(['click', 'type', 'edit', 'follow']);
 const DESKTOP_ONLY = ['human', 'seed', 'visible', 'interval-ms', 'multiline', 'at', 'after', 'nth', 'stdin'];
 const { parseWispUrl, resolveWispUrl, forUrl: wispForUrl, idleTimeoutMs } = require('./wisp-bidi');
@@ -37,7 +37,7 @@ function call(binary, args, timeout) {
   try {
     // The idle daemon closes after the configured quiet time (default 3 minutes), so a
     // long-running background browser does not sit in memory for nothing.
-    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: String(idleTimeoutMs()) };
+    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: IDLE_MS };
     out = execFileSync(binary, args, { encoding: 'utf8', windowsHide: true, timeout, env, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     if (!err.stdout) throw new Error(NO_ANSWER);
@@ -49,6 +49,9 @@ function call(binary, args, timeout) {
 }
 
 function browser(binary, route, wait = COMMAND_WAIT_MS, run = call) {
+  if (route.session !== SESSION || !hasAttach(route.flags) || route.flags.some(flag => /^--session(?:=|$)/.test(flag))) {
+    throw invalid('No live attach route. Reconnect the browser first.');
+  }
   return (...command) => run(binary, ['--session', route.session, ...route.flags, '--json', ...command], wait);
 }
 

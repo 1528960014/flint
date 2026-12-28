@@ -3958,6 +3958,7 @@ impl RemoteSparkVoiceStore {
         }
         #[cfg(not(test))]
         {
+            self.fp_runtime.start_reaper();
             let slipwing = Arc::clone(&self.slipwing_runtime);
             tokio::spawn(async move {
                 if let Err(err) = slipwing.sync_runtime(false, &events).await {

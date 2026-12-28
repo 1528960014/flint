@@ -100,7 +100,9 @@ pub(crate) mod owned_process {
         #[cfg(windows)]
         {
             use std::os::windows::{io::AsRawHandle, process::CommandExt};
-            let tree = windows_job::create()?;
+            // Only fingerprint browser launches use this synchronous path.
+            // Never permit an automation process to detach from its lifetime.
+            let tree = windows_job::create(false)?;
             let mut child = cmd.creation_flags(windows_job::FLAGS).spawn()?;
             if let Err(err) = windows_job::attach(&tree, child.as_raw_handle()) {
                 let _ = child.kill();
@@ -130,7 +132,7 @@ pub(crate) mod owned_process {
         }
         #[cfg(windows)]
         {
-            let tree = windows_job::create()?;
+            let tree = windows_job::create(true)?;
             let mut child = cmd.creation_flags(windows_job::FLAGS).spawn()?;
             if let Err(err) = child
                 .raw_handle()
@@ -212,7 +214,7 @@ pub(crate) mod owned_process {
             fn NtResumeProcess(process: RawHandle) -> i32;
         }
 
-        pub(super) fn create() -> io::Result<TreeGuard> {
+        pub(super) fn create(allow_breakaway: bool) -> io::Result<TreeGuard> {
             // SAFETY: no name, no inherited/borrowed security attributes.
             let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if raw.is_null() {
@@ -228,8 +230,10 @@ pub(crate) mod owned_process {
             // ordinary inherited children/grandchildren remain bound to the Job.
             const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
             const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-            limits.basic.flags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            limits.basic.flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if allow_breakaway {
+                limits.basic.flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            }
             // SAFETY: class 9 uses the repr(C) JOBOBJECT_EXTENDED_LIMIT_INFORMATION layout.
             if unsafe {
                 SetInformationJobObject(raw, 9, &limits, std::mem::size_of_val(&limits) as u32)

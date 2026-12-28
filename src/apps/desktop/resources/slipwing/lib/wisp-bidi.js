@@ -413,6 +413,17 @@ class WispBiDi {
     if (!this.#socket || this.#socket.readyState !== 1) return Promise.reject(new Error('The Wisp engine is not connected.'));
     const id = ++this.#nextId;
     this.#socket.send(JSON.stringify({ id, method, params }));
+    const home = process.env.AGENT_DESKTOP_HOME;
+    if (home && Date.now() - (this.lastActivityWrite ?? 0) >= 500) {
+      this.lastActivityWrite = Date.now();
+      const path = require('node:path').join(home, 'wisp-live-' + new URL(this.url).port);
+      const fs = require('node:fs');
+      try {
+        const meta = fs.lstatSync(path, { throwIfNoEntry: false });
+        if (!meta) fs.writeFileSync(path, '', { flag: 'wx' });
+        else if (meta.isFile() && !meta.isSymbolicLink()) fs.utimesSync(path, new Date(), new Date());
+      } catch { /* Standalone/read-only clients need no host heartbeat. */ }
+    }
     return new Promise((resolve, reject) => {
       const entry = { resolve, method, timer: undefined };
       if (timeout > 0) entry.timer = setTimeout(() => {

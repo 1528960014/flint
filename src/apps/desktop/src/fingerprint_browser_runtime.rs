@@ -56,8 +56,50 @@ const CAMOUFOX_GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/daijro/camoucat/releases?per_page=10";
 const CAMOUFOX_REPO_LABEL: &str = "daijro/camoucat";
 
+// Establish ownership before the first endpoint await. Cancellation, poisoned
+// locks, replacement and timeout all drop the tree, including renderer children.
+struct OwnedBrowser {
+    root: Child,
+    #[cfg(windows)]
+    tree: Option<flint_kernel::browser_guard::BrowserTree>,
+}
+
+impl OwnedBrowser {
+    fn spawn(cmd: &mut std::process::Command) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let (root, tree) = flint_kernel::browser_guard::spawn_owned(cmd)?;
+            Ok(Self { root, tree: Some(tree) })
+        }
+        #[cfg(not(windows))]
+        { Ok(Self { root: cmd.spawn()? }) }
+    }
+
+    fn running(&mut self, port: Option<u16>) -> bool {
+        let Ok(Some(status)) = self.root.try_wait() else { return true };
+        #[cfg(windows)]
+        {
+            status.success() && self.tree.as_ref().is_some_and(|job|
+                job.query_process_id_list().is_ok_and(|pids| !pids.is_empty()))
+                && port.is_none_or(|port| std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100)).is_ok())
+        }
+        #[cfg(not(windows))]
+        { let _ = (status, port); false }
+    }
+}
+
+impl Drop for OwnedBrowser {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        drop(self.tree.take());
+        let _ = self.root.kill();
+        let _ = self.root.wait();
+    }
+}
+
 struct ManagedChild {
-    child: Child,
+    child: OwnedBrowser,
     info: RunningBrowserInstance,
     /// Idle clock: recycled when older than the configured `idle_timeout_secs`.
     last_used_at: Instant,
@@ -65,13 +107,42 @@ struct ManagedChild {
 
 pub struct FingerprintBrowserRuntime {
     instances: Mutex<HashMap<String, ManagedChild>>,
+    launching: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     installing: AtomicBool,
+}
+
+// Keep the port reserved in the map's critical section until the old tree is
+// gone; never clear a replacement's route before the old process is stopped.
+fn retire_browser<T>(owned: T, wisp_port: Option<u16>, clear: impl FnOnce(u16)) {
+    drop(owned);
+    if let Some(port) = wisp_port { clear(port); }
+}
+
+#[cfg(test)]
+#[test]
+fn browser_guard_reaps_before_clearing_the_wisp_route() {
+    use std::cell::Cell;
+    struct Fixture<'a>(&'a Cell<bool>);
+    impl Drop for Fixture<'_> {
+        fn drop(&mut self) { self.0.set(true); }
+    }
+    let stopped = Cell::new(false);
+    let cleared = Cell::new(None);
+    retire_browser(Fixture(&stopped), Some(9333), |port| {
+        assert!(stopped.get());
+        cleared.set(Some(port));
+    });
+    assert_eq!(cleared.get(), Some(9333));
+    stopped.set(false);
+    retire_browser(Fixture(&stopped), None, |_| panic!("non-Wisp route must survive"));
+    assert!(stopped.get());
 }
 
 impl FingerprintBrowserRuntime {
     pub fn new() -> Self {
         Self {
             instances: Mutex::new(HashMap::new()),
+            launching: Mutex::new(HashMap::new()),
             installing: AtomicBool::new(false),
         }
     }
@@ -90,8 +161,10 @@ impl FingerprintBrowserRuntime {
         }
     }
 
-    fn prune_and_list_running(&self) -> Vec<RunningBrowserInstance> {
-        self.prune_and_list_running_with_timeout(0)
+    async fn prune(self: &Arc<Self>, idle_secs: u64) -> Result<Vec<RunningBrowserInstance>, String> {
+        let runtime = Arc::clone(self);
+        tokio::task::spawn_blocking(move || runtime.prune_and_list_running_with_timeout(idle_secs))
+            .await.map_err(|e| format!("Browser cleanup worker failed: {e}"))
     }
 
     /// Prunes exited instances and recycles instances idle beyond
@@ -101,22 +174,20 @@ impl FingerprintBrowserRuntime {
         let Ok(mut map) = self.instances.lock() else {
             return Vec::new();
         };
-        map.retain(|_, managed| match managed.child.try_wait() {
-            Ok(Some(_)) => false,
-            Ok(None) => {
-                if should_recycle_idle_instance(managed.last_used_at, idle_timeout_secs, now) {
-                    info!(
-                        "Recycling idle fingerprint browser profile '{}' after {}s without use",
-                        managed.info.profile_id, idle_timeout_secs
-                    );
-                    let _ = managed.child.kill();
-                    let _ = managed.child.wait();
-                    return false;
-                }
-                true
-            }
-            Err(_) => false,
+        // Extract ownership instead of clearing the route from retain() while
+        // the old process still owns the profile and its loopback endpoint.
+        let expired = map.extract_if(|_, managed| {
+            let port = managed.info.cdp_port;
+            let alive = managed.child.running(port);
+            let wisp_port = port.filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
+            let idle = should_recycle_idle_instance(managed.last_used_at, idle_timeout_secs, now)
+                && !flint_kernel::browser_guard::recent_bidi(&crate::slipwing_runtime::resolve_slipwing_data_dir(), wisp_port, idle_timeout_secs);
+            !alive || idle
         });
+        for (_, managed) in expired {
+            let wisp_port = managed.info.cdp_port.filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
+            retire_browser(managed.child, wisp_port, Self::clear_wisp_route_for_port);
+        }
         let mut list: Vec<_> = map.values().map(|m| m.info.clone()).collect();
         list.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         list
@@ -130,34 +201,73 @@ impl FingerprintBrowserRuntime {
         }
     }
 
+    /// Removes the saved Slipwing route only when it is the Wisp route for
+    /// the stopped Camoufox instance, so a Chrome/Edge route is untouched.
+    fn clear_wisp_route_for_port(port: u16) {
+        let home = crate::slipwing_runtime::resolve_slipwing_data_dir();
+        let _ = std::fs::remove_file(home.join(format!("wisp-live-{port}")));
+        let route = crate::slipwing_runtime::web_route_file(&home);
+        let Ok(raw) = std::fs::read_to_string(&route) else { return };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+        if json.get("engine").and_then(|v| v.as_str()) != Some("wisp") {
+            return;
+        }
+        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else { return };
+        if reqwest::Url::parse(bidi).ok().and_then(|u| u.port()) == Some(port) {
+            let _ = std::fs::remove_file(&route);
+        }
+    }
+
     pub fn stop_profile(&self, profile_id: &str) -> Result<bool, String> {
+        let pending = self.launching.lock().unwrap_or_else(|e| e.into_inner());
+        let cancelled = pending.get(profile_id).is_some_and(|t| { t.cancel(); true });
+        Ok(self.stop_ready(profile_id)? || cancelled)
+    }
+
+    fn stop_ready(&self, profile_id: &str) -> Result<bool, String> {
         let mut map = self
             .instances
             .lock()
             .map_err(|_| "Fingerprint browser runtime lock poisoned".to_string())?;
-        let Some(mut managed) = map.remove(profile_id) else {
+        let Some(managed) = map.remove(profile_id) else {
             return Ok(false);
         };
-        let _ = managed.child.kill();
-        let _ = managed.child.wait();
+        let wisp_port = if managed.info.effective_engine() == BrowserEngineKind::Camoufox {
+            managed.info.cdp_port
+        } else {
+            None
+        };
+        drop(managed.child);
         info!(
             "Stopped fingerprint browser profile '{}' (pid {})",
             profile_id, managed.info.pid
         );
+        if let Some(port) = wisp_port {
+            Self::clear_wisp_route_for_port(port);
+        }
         Ok(true)
     }
 
     pub fn stop_all(&self) {
+        let pending = self.launching.lock().unwrap_or_else(|e| e.into_inner());
+        for token in pending.values() { token.cancel(); }
         let Ok(mut map) = self.instances.lock() else {
             return;
         };
-        for (profile_id, mut managed) in map.drain() {
-            let _ = managed.child.kill();
-            let _ = managed.child.wait();
+        for (profile_id, managed) in map.drain() {
+            let wisp_port = if managed.info.effective_engine() == BrowserEngineKind::Camoufox {
+                managed.info.cdp_port
+            } else {
+                None
+            };
+            drop(managed.child);
             info!(
                 "Stopped fingerprint browser profile '{}' on shutdown (pid {})",
                 profile_id, managed.info.pid
             );
+            if let Some(port) = wisp_port {
+                Self::clear_wisp_route_for_port(port);
+            }
         }
     }
 }
@@ -319,6 +429,20 @@ pub fn resolve_slipwing_env_for_config(ai: &AIConfig) -> Vec<(String, String)> {
 /// is present yet, silently downloads `adryfish/fingerprint-chromium` in the
 /// background and re-syncs Slipwing / ACP once ready.
 pub fn spawn_startup_bootstrap(app_handle: AppHandle) {
+    let config = Arc::downgrade(&app_handle.state::<crate::api::AppState>().config_service);
+    tokio::spawn(async move {
+        let runtime = global_fingerprint_browser_runtime();
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let Some(config) = config.upgrade() else { break };
+            if runtime.instances.try_lock().is_ok_and(|m| m.is_empty()) { continue; }
+            if let Ok(ai) = config.get_config::<AIConfig>(Some("ai")).await {
+                if let Err(error) = runtime.prune(ai.fingerprint_browser.idle_timeout_secs).await {
+                    warn!("{error}");
+                }
+            }
+        }
+    });
     tokio::spawn(async move {
         let state = app_handle.state::<crate::api::AppState>();
         let Ok(ai) = state.config_service.get_config::<AIConfig>(Some("ai")).await else {
@@ -393,7 +517,7 @@ pub async fn get_status(
 
     let slipwing_injected = installed && cfg.enabled && cfg.use_with_slipwing;
     let runtime = global_fingerprint_browser_runtime();
-    let running_instances = runtime.prune_and_list_running_with_timeout(cfg.idle_timeout_secs);
+    let running_instances = runtime.prune(cfg.idle_timeout_secs).await?;
 
     let default_profile_id = if profiles.iter().any(|p| p.id == cfg.default_profile_id) {
         cfg.default_profile_id
@@ -1303,21 +1427,34 @@ pub async fn launch_profile(
     })?;
 
     let runtime = global_fingerprint_browser_runtime();
-    let _ = runtime.prune_and_list_running_with_timeout(ai.fingerprint_browser.idle_timeout_secs);
+    runtime.prune(ai.fingerprint_browser.idle_timeout_secs).await?;
 
+    struct Reservation<'a>(&'a FingerprintBrowserRuntime, &'a str);
+    impl Drop for Reservation<'_> {
+        fn drop(&mut self) {
+            self.0.launching.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+        }
+    }
+    let stop = tokio_util::sync::CancellationToken::new();
+    {
+        let mut pending = runtime.launching.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.contains_key(&profile.id) { return Err("Browser profile is already starting".into()); }
+        pending.insert(profile.id.clone(), stop.clone());
+    }
+    let _reservation = Reservation(&runtime, &profile.id);
     // Reuse an already-running compatible instance for the same profile.
-    if let Ok(map) = runtime.instances.lock() {
-        if let Some(existing) = map.get(&profile.id) {
-            if existing.info.mode == mode && (mode == LaunchMode::Cdp || existing.info.headed == headed) {
-                let info = existing.info.clone();
-                drop(map);
-                runtime.touch_profile(&profile.id);
-                return Ok(info);
+    if let Ok(mut map) = runtime.instances.lock() {
+        if let Some(existing) = map.get_mut(&profile.id) {
+            if existing.info.mode == mode && existing.info.effective_engine() == effective_engine
+                && (mode == LaunchMode::Cdp || existing.info.headed == headed) {
+                if stop.is_cancelled() { return Err("Browser launch cancelled".into()); }
+                existing.last_used_at = Instant::now();
+                return Ok(existing.info.clone());
             }
         }
     }
     // Stop any previous instance for this profile so the `--user-data-dir` lock is released.
-    let _ = runtime.stop_profile(&profile.id);
+    runtime.stop_ready(&profile.id)?;
 
     let profile_dir = store.user_data_dir_for(&profile.id);
     std::fs::create_dir_all(&profile_dir).map_err(|e| e.to_string())?;
@@ -1362,21 +1499,19 @@ pub async fn launch_profile(
         cmd.env(key, value);
     }
 
-    let child = cmd
-        .spawn()
+    if stop.is_cancelled() { return Err("Browser launch cancelled".into()); }
+    let mut child = OwnedBrowser::spawn(&mut cmd)
         .map_err(|e| format!("Failed to spawn fingerprint Chromium: {e}"))?;
-    let pid = child.id();
+    let pid = child.root.id();
 
     let (cdp_url, ws_endpoint, bidi_url, protocol) = if let Some(port) = cdp_port {
         let base_url = format!("http://127.0.0.1:{port}");
         if effective_engine == BrowserEngineKind::Camoufox {
-            let ready = probe_bidi_port_ready(port, Duration::from_secs(15)).await;
-            if !ready {
-                warn!(
-                    "Camoufox profile '{}' started (pid {}) on port {}, but the WebDriver BiDi port was not ready within 15s",
-                    profile.id, pid, port
-                );
-            }
+            let ready = tokio::select! {
+                _ = stop.cancelled() => return Err("Browser launch cancelled".into()),
+                ready = probe_bidi_port_ready(port, Duration::from_secs(15)) => ready,
+            };
+            if !ready { return Err("Camoufox WebDriver BiDi startup timed out".into()); }
             (
                 Some(base_url),
                 None,
@@ -1384,13 +1519,11 @@ pub async fn launch_profile(
                 Some(BROWSER_PROTOCOL_BIDI.to_string()),
             )
         } else {
-            let ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)).await;
-            if ws.is_none() {
-                warn!(
-                    "Fingerprint Chromium profile '{}' started (pid {}) on port {}, but /json/version did not respond within 15s",
-                    profile.id, pid, port
-                );
-            }
+            let ws = tokio::select! {
+                _ = stop.cancelled() => return Err("Browser launch cancelled".into()),
+                ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)) => ws,
+            };
+            if ws.is_none() { return Err("Chromium CDP startup timed out".into()); }
             (
                 Some(base_url),
                 ws,
@@ -1418,7 +1551,10 @@ pub async fn launch_profile(
         started_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    if let Ok(mut map) = runtime.instances.lock() {
+    {
+        let _pending = runtime.launching.lock().unwrap_or_else(|e| e.into_inner());
+        if stop.is_cancelled() || !child.running(cdp_port) { return Err("Browser launch stopped".into()); }
+        let mut map = runtime.instances.lock().map_err(|_| "Browser runtime lock poisoned")?;
         map.insert(
             profile.id.clone(),
             ManagedChild {

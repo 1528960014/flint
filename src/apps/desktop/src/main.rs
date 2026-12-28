@@ -3,6 +3,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    flint_kernel::browser_guard::dispatch();
     // Tokio reads this value while creating its worker threads. Setting it in
     // the async body is too late, because the runtime has already been built.
     std::env::set_var("RUST_MIN_STACK", "8388608"); // 8 MiB worker stacks
@@ -11,7 +13,11 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to build Tokio runtime");
+    #[cfg(windows)]
+    flint_kernel::browser_guard::startup_sweep();
     runtime.block_on(openbitfun_desktop_lib::run());
+    #[cfg(windows)]
+    flint_kernel::browser_guard::retire_runtime();
 }
 
 #[cfg(test)]

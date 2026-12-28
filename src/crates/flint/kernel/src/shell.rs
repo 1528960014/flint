@@ -385,28 +385,46 @@ pub(crate) async fn run_shell_with_filtered_env(req: ShellRunRequest<'_>) -> std
     }
 
     let t0 = Instant::now();
-    let mut child = cmd.spawn()?;
-
-    // Attach to a Windows Job Object configured with KILL_ON_JOB_CLOSE so timeout/cancel/crash
-    // cleanly terminates every descendant process (cargo, python, node, subshells). Also allow
-    // breakaway and clear KILL_ON_JOB_CLOSE on normal exit so detached/GUI children (e.g.
-    // `start "" file.html`, `Start-Process`, background jobs) survive after bash exits.
     #[cfg(windows)]
-    let job_guard = {
-        let mut guard: Option<win32job::Job> = None;
-        if let Some(raw_handle) = child.raw_handle() {
-            if let Ok(job) = win32job::Job::create() {
-                let mut info = win32job::ExtendedLimitInfo::new();
-                info.limit_kill_on_job_close().limit_breakaway_ok();
-                if job.set_extended_limit_info(&info).is_ok()
-                    && job.assign_process(raw_handle as isize).is_ok()
-                {
-                    guard = Some(job);
-                }
-            }
-        }
-        guard
+    let automation = crate::browser_guard::automation_command(req.command);
+    // Hold the scratch lease until AFTER the automation Job is closed, even
+    // when this future is dropped. Ordinary detached GUI launches keep their
+    // existing breakaway semantics.
+    #[cfg(windows)]
+    let _scratch = if automation {
+        Some(tokio::select! {
+            biased;
+            _ = req.cancel.cancelled() => return Ok(ShellRunResult {
+                exit_code: -1, killed_by_timeout: false, cancelled: true,
+                duration_s: t0.elapsed().as_secs_f64(), total_chars: 0,
+                formatted_output: "[cancelled before execution]".into(),
+            }),
+            slot = crate::browser_guard::shell_slot(&mut cmd) => slot?,
+        })
+    } else { None };
+    #[cfg(windows)]
+    let job_guard = if automation {
+        cmd.creation_flags(crate::browser_guard::SUSPENDED_HIDDEN);
+        Some(crate::browser_guard::strict_job()?)
+    } else {
+        let mut info = win32job::ExtendedLimitInfo::new();
+        info.limit_kill_on_job_close().limit_breakaway_ok();
+        win32job::Job::create_with_limit_info(&info).ok()
     };
+    let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    if let Some(job) = &job_guard {
+        if automation {
+            let attached = child.raw_handle().ok_or_else(|| std::io::Error::other("missing shell handle"))
+                .and_then(|raw| crate::browser_guard::assign(job.handle() as _, raw));
+            if let Err(error) = attached {
+                let _ = child.kill().await;
+                return Err(error);
+            }
+        } else if let Some(handle) = child.raw_handle() {
+            let _ = job.assign_process(handle as isize);
+        }
+    }
 
     #[cfg(unix)]
     let child_pid = child.id();
@@ -436,7 +454,9 @@ pub(crate) async fn run_shell_with_filtered_env(req: ShellRunRequest<'_>) -> std
             match res {
                 Ok(Ok(status)) => {
                     #[cfg(windows)]
-                    if let Some(ref job) = job_guard {
+                    if automation {
+                        drop(job_guard);
+                    } else if let Some(ref job) = job_guard {
                         let mut info = win32job::ExtendedLimitInfo::new();
                         info.clear_limits();
                         let _ = job.set_extended_limit_info(&info);
