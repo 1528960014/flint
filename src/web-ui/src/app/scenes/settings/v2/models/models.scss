@@ -249,14 +249,17 @@
   display: grid;
   gap: 10px;
   min-width: 0;
+  // Keep focus rings on the top search capsule inside DialogBody's scroll clip.
+  padding-top: 3px;
 
   &__toolbar {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    padding: 2px 3px;
 
-    > :first-child { flex: 1 1 200px; min-width: 0; }
+    > :first-child { flex: 1 1 220px; min-width: 0; }
   }
 
   &__status {
@@ -281,7 +284,7 @@
   }
 
   &__scroll {
-    max-height: 320px;
+    max-height: 360px;
     border: 1px solid var(--flint-hairline);
     border-radius: 10px;
     overscroll-behavior: contain;
@@ -289,45 +292,44 @@
     scrollbar-color: color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent) transparent;
   }
 
-  &__list {
+  &__pills {
     display: flex;
-    flex-direction: column;
-  }
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
 
-  &__item {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    min-height: 40px;
-    padding: 8px 12px;
-    box-sizing: border-box;
-    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
-
-    &:hover { background: color-mix(in srgb, var(--openbitfun-color-content-primary) 3%, transparent); }
-
-    & + &::before {
-      content: '';
-      position: absolute;
-      inset: 0 12px auto;
-      border-top: 1px solid var(--flint-hairline);
-      pointer-events: none;
+    > [data-openbitfun-component='button'] {
+      max-inline-size: 100%;
     }
   }
 
-  &__item-meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    flex: none;
+  &__pill {
+    gap: 5px;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-spring);
+
+    &--added {
+      opacity: 0.68;
+      background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent);
+    }
   }
 
-  &__more {
-    display: flex;
-    justify-content: center;
-    padding: 8px;
+  &__pill-tag {
+    margin-inline-start: 2px;
+    padding: 0 5px;
+    border-radius: var(--openbitfun-radius-xs);
+    background: color-mix(in srgb, currentColor 11%, transparent);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: 1.4;
+    white-space: nowrap;
+
+    &--added {
+      color: var(--openbitfun-color-status-success-emphasis);
+      background: color-mix(in srgb, var(--openbitfun-color-status-success-emphasis) 12%, transparent);
+    }
   }
 }
 
@@ -359,7 +361,7 @@
   .sv-models-inline-feedback { animation: none; }
 
   .sv-models-filter,
-  .sv-models-discovery__item { transition: none; }
+  .sv-models-discovery__pill { transition: none; }
 
   .sv-models-filter:active { transform: none; }
 }

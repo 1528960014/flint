@@ -1,22 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Button,
-  Checkbox,
-  Dialog,
-  DialogBody,
-  DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogHeaderActions,
-  DialogHeading,
-  DialogTitle,
-  IconButton,
-  ScrollArea,
-  SearchField,
-  StatusPill,
+  Button, Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter,
+  DialogHeader, DialogHeaderActions, DialogHeading, DialogTitle,
+  IconButton, ScrollArea, SearchField,
 } from '@openbitfun/ui';
-import { RefreshCw } from 'lucide-react';
+import { Check, Plus, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { aiApi } from '@/infrastructure/api';
 import type { RemoteModelInfo } from '@/infrastructure/api/service-api/AIApi';
@@ -205,32 +193,16 @@ export function ProviderModelDiscoveryDialog({
   const dismiss = () => { if (!saving) onClose(); };
 
   return (
-    <Dialog
-      open
-      size="md"
-      initialFocusRef={searchRef}
-      onOpenChange={open => { if (!open) dismiss(); }}
-      data-testid="settings-provider-model-discovery-dialog"
-    >
+    <Dialog open size="lg" initialFocusRef={searchRef} onOpenChange={open => { if (!open) dismiss(); }} data-testid="settings-provider-model-discovery-dialog">
       <DialogHeader>
         <DialogHeading>
           <DialogTitle>{copy.discoverTitle(summary.name)}</DialogTitle>
-          <DialogDescription>
-            {loading ? copy.discoverLoading : copy.discoverCount(models.length)}
-          </DialogDescription>
+          <DialogDescription>{loading ? copy.discoverLoading : copy.discoverCount(models.length)}</DialogDescription>
         </DialogHeading>
         <DialogHeaderActions>
-          <IconButton
-            size="sm"
-            variant="quiet"
-            aria-label={copy.discoverRefresh}
-            title={copy.discoverRefresh}
-            data-testid="settings-provider-discovery-refresh"
-            icon={<RefreshCw size={14} />}
-            loading={loading}
-            disabled={saving}
-            onClick={() => void fetchModels()}
-          />
+          <IconButton size="sm" variant="quiet" aria-label={copy.discoverRefresh} title={copy.discoverRefresh}
+            data-testid="settings-provider-discovery-refresh" icon={<RefreshCw size={14} />}
+            loading={loading} disabled={saving} onClick={() => void fetchModels()} />
           {!saving && <DialogClose />}
         </DialogHeaderActions>
       </DialogHeader>
@@ -286,39 +258,49 @@ export function ProviderModelDiscoveryDialog({
                 }
               } : undefined}
             >
-              <div className="sv-models-discovery__list">
+              <div className="sv-models-discovery__pills">
                 {renderedModels.length === 0 ? (
                   <div className="sv-models-empty">{copy.noMatches}</div>
                 ) : renderedModels.map(item => {
                   const key = modelNameLookupKey(item.id);
                   const alreadyAdded = existingKeys.has(key);
-                  const checked = alreadyAdded || selected.has(key);
+                  const isSelected = selected.has(key);
+                  const active = alreadyAdded || isSelected;
                   const ctxBadge = formatContextBadge(item.context_window);
                   const subtitle = item.display_name && item.display_name !== item.id ? item.display_name : undefined;
+                  const titleParts = [
+                    subtitle ? `${item.id} (${subtitle})` : item.id,
+                    ctxBadge ? `Context: ${ctxBadge}` : null,
+                    item.is_embedding ? copy.discoverEmbedding : null,
+                    alreadyAdded ? copy.discoverAlreadyAdded : null,
+                  ].filter(Boolean);
                   return (
-                    <div key={item.id} className="sv-models-discovery__item" data-testid="discovery-model-item" data-model-id={item.id}>
-                      <Checkbox
-                        size="sm"
-                        checked={checked}
-                        disabled={alreadyAdded || saving}
-                        label={<span className="sv-models-mono">{item.id}</span>}
-                        description={subtitle}
-                        onCheckedChange={nextChecked => toggleModel(item.id, nextChecked)}
-                      />
-                      <div className="sv-models-discovery__item-meta">
-                        {ctxBadge && <StatusPill tone="neutral">{ctxBadge}</StatusPill>}
-                        {item.is_embedding && <StatusPill tone="neutral">{copy.discoverEmbedding}</StatusPill>}
-                        {alreadyAdded && <StatusPill tone="success">{copy.discoverAlreadyAdded}</StatusPill>}
-                      </div>
-                    </div>
+                    <Button
+                      key={item.id}
+                      type="button"
+                      size="xs"
+                      variant={isSelected ? 'fill' : 'outline'}
+                      className={alreadyAdded ? 'sv-models-discovery__pill sv-models-discovery__pill--added' : 'sv-models-discovery__pill'}
+                      aria-pressed={active}
+                      disabled={alreadyAdded || saving}
+                      title={titleParts.join(' · ')}
+                      data-testid="discovery-model-item"
+                      data-model-id={item.id}
+                      data-already-added={alreadyAdded ? 'true' : undefined}
+                      leadingIcon={active ? <Check size={12} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}
+                      onClick={() => toggleModel(item.id, !isSelected)}
+                    >
+                      <span className="sv-models-mono">{item.id}</span>
+                      {ctxBadge && <span className="sv-models-discovery__pill-tag">{ctxBadge}</span>}
+                      {item.is_embedding && <span className="sv-models-discovery__pill-tag">{copy.discoverEmbedding}</span>}
+                      {alreadyAdded && <span className="sv-models-discovery__pill-tag sv-models-discovery__pill-tag--added">{copy.discoverAlreadyAdded}</span>}
+                    </Button>
                   );
                 })}
                 {remainingCount > 0 && (
-                  <div className="sv-models-discovery__more">
-                    <Button size="xs" variant="quiet" onClick={() => setVisibleLimit(curr => curr + VISIBLE_STEP)}>
-                      +{remainingCount}
-                    </Button>
-                  </div>
+                  <Button size="xs" variant="quiet" onClick={() => setVisibleLimit(curr => curr + VISIBLE_STEP)}>
+                    +{remainingCount}
+                  </Button>
                 )}
               </div>
             </ScrollArea>

@@ -475,16 +475,17 @@ describe('ModelsPage v2', () => {
       custom_headers_mode: 'merge',
       skip_ssl_verify: true,
     });
-    const existingRow = host.querySelector('[data-testid="discovery-model-item"][data-model-id="gpt-4o"]')!;
-    expect(existingRow.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
-    expect(existingRow.textContent).toContain('Added');
+    const existingPill = host.querySelector<HTMLButtonElement>('[data-testid="discovery-model-item"][data-model-id="gpt-4o"]')!;
+    expect(existingPill.disabled).toBe(true);
+    expect(existingPill.getAttribute('aria-pressed')).toBe('true');
+    expect(existingPill.textContent).toContain('Added');
 
     const search = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="search"]')!;
     setInputValue(search, 'mini');
-    const items = host.querySelectorAll('[data-testid="discovery-model-item"]');
+    const items = host.querySelectorAll<HTMLButtonElement>('[data-testid="discovery-model-item"]');
     expect(items).toHaveLength(2);
-    for (const row of Array.from(items)) {
-      await act(async () => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    for (const pill of Array.from(items)) {
+      await act(async () => pill.click());
     }
     const confirmBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
       .find(b => b.textContent?.includes('Add selected (2)'))!;

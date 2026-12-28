@@ -1,5 +1,5 @@
 import React from 'react';
-import { Empty } from '@openbitfun/ui';
+import { Button, Empty } from '@openbitfun/ui';
 import { isSkillMarketItemInstalled } from '@/infrastructure/config/skillMarketInstallation';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { MarketSidebarRail } from './components/MarketSidebarRail';
@@ -96,6 +96,28 @@ export const SkillStore: React.FC<SkillStoreProps> = ({
           onOpenSettings={onOpenSettings}
         />
 
+        {store.metadataLoaded
+          && !store.loading
+          && store.categories.length === 0
+          && store.collections.length === 0
+          && store.channel !== 'favorites' ? (
+            <div
+              className="skill-store__source-errors skill-store__source-notice"
+              role="status"
+              data-testid="skill-store-no-skillhub-banner"
+            >
+              <span>{t(store.sources.length === 0 ? 'market.store.noSourcesEmpty' : 'market.store.noSkillHubNotice')}</span>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={onOpenSettings}
+                data-testid="skill-store-no-skillhub-settings-btn"
+              >
+                {t('market.store.openSourceSettings')}
+              </Button>
+            </div>
+          ) : null}
+
         {store.sourceErrors.length > 0 ? (
           <div className="skill-store__source-errors" role="alert">
             {store.sourceErrors.map((msg) => (
@@ -123,6 +145,8 @@ export const SkillStore: React.FC<SkillStoreProps> = ({
             totalCatalogSkills={store.totalCatalogSkills}
             error={store.error}
             hasActiveFilters={store.hasActiveFilters}
+            noSources={store.metadataLoaded && store.sources.length === 0}
+            onOpenSettings={onOpenSettings}
             onRetry={() => void store.refresh()}
             onLoadMore={store.loadMore}
             onOpenRankings={() => store.selectChannel('rankings')}
@@ -192,6 +216,7 @@ export const SkillStore: React.FC<SkillStoreProps> = ({
             packStatuses={store.packStatuses}
             batchNotice={store.batchNotice}
             canInstallProject={canInstallProject}
+            onOpenSettings={onOpenSettings}
             onInstallSelection={(col, slugs) => void store.installPackSelection(col, slugs, 'project')}
             onOpenDetail={store.openDetail}
           />

@@ -7,13 +7,16 @@ export const DEFAULT_SIDEBAR_PINS = [
   'builtin.miniapps',
   'builtin.skills.installed',
   'builtin.todos',
-  'builtin.collab-room',
 ];
-// The old standalone import page moved into Settings, and Items Inbox was retired.
+// The old standalone import page moved into Settings, Items Inbox was retired,
+// and Collab Room is temporarily hidden from the frontend until ready.
 // Keep saved IDs excluded from the current sidebar and visible ordering so stale
 // pins from older installs cannot surface as unavailable.
 export const isVisibleSidebarPin = (id: string) =>
-  id !== 'builtin.external-import' && id !== 'builtin.items-inbox' && !id.startsWith('spark:');
+  id !== 'builtin.external-import'
+  && id !== 'builtin.items-inbox'
+  && id !== 'builtin.collab-room'
+  && !id.startsWith('spark:');
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>;
 type StorageIssue = 'read' | 'version' | 'write' | null;
 
@@ -42,14 +45,10 @@ export function createSidebarPreferences(storage = browserStorage()) {
         throw new Error('Invalid sidebar pins');
       } else {
         const cleaned = [...new Set(candidate.pinnedIds)].filter(
-          id => id !== 'builtin.items-inbox' && !id.startsWith('spark:'),
+          id => id !== 'builtin.items-inbox' && id !== 'builtin.collab-room' && !id.startsWith('spark:'),
         );
         const needsAssistantsMigration = candidate.assistantsPromoted !== true && !cleaned.includes('builtin.assistants');
-        const needsCollabRoomMigration = candidate.collabRoomPromoted !== true && !cleaned.includes('builtin.collab-room');
-        let migratedPins = needsAssistantsMigration ? ['builtin.assistants', ...cleaned] : cleaned;
-        if (needsCollabRoomMigration) {
-          migratedPins = [...migratedPins, 'builtin.collab-room'];
-        }
+        const migratedPins = needsAssistantsMigration ? ['builtin.assistants', ...cleaned] : cleaned;
         record = {
           ...candidate,
           version: 1,
@@ -57,7 +56,7 @@ export function createSidebarPreferences(storage = browserStorage()) {
           collabRoomPromoted: true,
           pinnedIds: migratedPins,
         };
-        if (needsAssistantsMigration || needsCollabRoomMigration) {
+        if (needsAssistantsMigration || cleaned.length !== candidate.pinnedIds.length) {
           try {
             storage?.setItem(SIDEBAR_PREFERENCES_KEY, JSON.stringify(record));
           } catch {

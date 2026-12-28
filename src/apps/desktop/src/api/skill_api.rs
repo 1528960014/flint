@@ -1498,7 +1498,10 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let market = SkillMarketConfig { sources };
+        let market = SkillMarketConfig {
+            sources,
+            default_sources_version: None,
+        };
         let results = tokio::time::timeout(
             Duration::from_secs(5),
             fetch_configured_skill_markets(&market, Some("review"), 2),
@@ -1536,7 +1539,10 @@ mod tests {
         )
         .is_ok());
         assert!(resolve_market_installation(
-            &SkillMarketConfig { sources: vec![] },
+            &SkillMarketConfig {
+                sources: vec![],
+                default_sources_version: None,
+            },
             &format!("skillhub:{hub}#team--review")
         )
         .is_err());
@@ -1564,7 +1570,7 @@ mod tests {
         assert!(scoped.skills.is_empty());
         assert_eq!(scoped.source_errors.len(), 1);
         let empty =
-            fetch_configured_skill_markets(&SkillMarketConfig { sources: vec![] }, None, 20).await;
+            fetch_configured_skill_markets(&SkillMarketConfig { sources: vec![], default_sources_version: None }, None, 20).await;
         assert_eq!(
             serde_json::to_value(empty.response(false).unwrap()).unwrap(),
             serde_json::json!([])
@@ -1575,6 +1581,7 @@ mod tests {
                 url: "invalid".into(),
                 ..Default::default()
             }],
+            default_sources_version: None,
         };
         let results = fetch_configured_skill_markets(&disabled, None, 20).await;
         assert!(results.skills.is_empty());

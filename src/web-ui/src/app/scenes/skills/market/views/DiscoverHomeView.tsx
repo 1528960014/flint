@@ -37,6 +37,8 @@ interface DiscoverHomeViewProps {
   totalCatalogSkills?: number;
   error: string | null;
   hasActiveFilters: boolean;
+  noSources?: boolean;
+  onOpenSettings?: () => void;
   onRetry: () => void;
   onLoadMore: () => void;
   onOpenRankings: () => void;
@@ -66,6 +68,8 @@ export const DiscoverHomeView: React.FC<DiscoverHomeViewProps> = ({
   totalCatalogSkills,
   error,
   hasActiveFilters,
+  noSources = false,
+  onOpenSettings,
   onRetry,
   onLoadMore,
   onOpenRankings,
@@ -298,7 +302,18 @@ export const DiscoverHomeView: React.FC<DiscoverHomeViewProps> = ({
         ) : items.length === 0 ? (
           <Empty
             className="skill-store__state"
-            description={hasActiveFilters ? t('market.store.filteredEmpty') : t('market.empty.noSkills')}
+            description={
+              hasActiveFilters
+                ? t('market.store.filteredEmpty')
+                : noSources
+                  ? t('market.store.noSourcesEmpty')
+                  : t('market.empty.noSkills')
+            }
+            actions={onOpenSettings && (!hasActiveFilters || noSources) ? (
+              <Button variant="outline" size="sm" onClick={onOpenSettings}>
+                {t('market.store.openSourceSettings')}
+              </Button>
+            ) : undefined}
           />
         ) : (
           <>

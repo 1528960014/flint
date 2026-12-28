@@ -1128,6 +1128,22 @@ pub struct ConfigStore {
     pub(crate) io_lock: Mutex<()>,
 }
 
+fn read_config_value(data: &Value, dot_path: &str) -> Result<Value, String> {
+    let value = config_value(data, dot_path)?;
+    if dot_path == "app.skill_market"
+        && openbitfun_config_contracts::SkillMarketConfig::needs_legacy_default_migration(value)
+    {
+        if let Ok(migrated) =
+            serde_json::from_value::<openbitfun_config_contracts::SkillMarketConfig>(value.clone())
+        {
+            if let Ok(json) = serde_json::to_value(migrated) {
+                return Ok(json);
+            }
+        }
+    }
+    Ok(value.clone())
+}
+
 impl ConfigStore {
     /// Creates a store backed by an explicit config file path (ideal for hermetic tests).
     pub fn new(path: PathBuf) -> Self {
@@ -1191,7 +1207,7 @@ impl ConfigStore {
         match path.map(str::trim).filter(|p| !p.is_empty()) {
             None => Ok(guard.data.clone()),
             Some(_) if matches!(guard.load_state, ConfigLoadState::Unreadable(_)) => Err("Unreadable configuration".into()),
-            Some(dot_path) => config_value(&guard.data, dot_path).cloned(),
+            Some(dot_path) => read_config_value(&guard.data, dot_path),
         }
     }
 
@@ -1206,7 +1222,7 @@ impl ConfigStore {
             if out.contains_key(trimmed) {
                 continue;
             }
-            let value = config_value(&guard.data, trimmed)?.clone();
+            let value = read_config_value(&guard.data, trimmed)?;
             out.insert(trimmed.to_string(), value);
         }
         Ok(out)

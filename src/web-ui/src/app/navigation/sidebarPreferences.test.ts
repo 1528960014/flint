@@ -47,27 +47,25 @@ describe('controller sidebar preferences', () => {
     store.getState().setPinned('builtin.external-import', true);
     store.getState().move('builtin.external-import', -1);
     expect(createSidebarPreferences(storage).getState().pinnedIds)
-      .toEqual(['builtin.assistants', 'extension.future', 'builtin.todos', 'builtin.external-import', 'builtin.collab-room']);
+      .toEqual(['builtin.assistants', 'extension.future', 'builtin.external-import', 'builtin.todos']);
     expect(JSON.parse(storage.getItem('')!)).toEqual({
       version: 1,
       assistantsPromoted: true,
       collabRoomPromoted: true,
-      pinnedIds: ['builtin.assistants', 'extension.future', 'builtin.todos', 'builtin.external-import', 'builtin.collab-room'],
+      pinnedIds: ['builtin.assistants', 'extension.future', 'builtin.external-import', 'builtin.todos'],
       extra: { retained: true },
     });
   });
 
-  it('promotes collab-room once for existing installs and respects subsequent unpinning', () => {
+  it('drops retired collab-room pins from saved preferences and hides them from visible sidebar', () => {
     const storage = memoryStorage(JSON.stringify({
       version: 1,
       assistantsPromoted: true,
-      pinnedIds: ['builtin.assistants', 'builtin.todos'],
+      pinnedIds: ['builtin.assistants', 'builtin.todos', 'builtin.collab-room'],
     }));
     const store = createSidebarPreferences(storage);
-    expect(store.getState().pinnedIds).toEqual(['builtin.assistants', 'builtin.todos', 'builtin.collab-room']);
-
-    store.getState().setPinned('builtin.collab-room', false);
-    expect(createSidebarPreferences(storage).getState().pinnedIds).toEqual(['builtin.assistants', 'builtin.todos']);
+    expect(store.getState().pinnedIds).toEqual(['builtin.assistants', 'builtin.todos']);
+    expect(isVisibleSidebarPin('builtin.collab-room')).toBe(false);
   });
 
   it.each(['{broken', JSON.stringify({ version: 9, pinnedIds: ['extension.future'] }), JSON.stringify({ version: 1, pinnedIds: [42] })])(

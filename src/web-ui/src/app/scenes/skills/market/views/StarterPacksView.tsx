@@ -25,6 +25,7 @@ interface StarterPacksViewProps {
   packStatuses: Record<string, PackItemStatus>;
   batchNotice: string;
   canInstallProject: boolean;
+  onOpenSettings?: () => void;
   onInstallSelection: (collection: SkillMarketCollection, slugs: string[]) => void;
   onOpenDetail: (item: SkillMarketItem) => void;
 }
@@ -39,6 +40,7 @@ export const StarterPacksView: React.FC<StarterPacksViewProps> = ({
   packStatuses,
   batchNotice,
   canInstallProject,
+  onOpenSettings,
   onInstallSelection,
   onOpenDetail,
 }) => {
@@ -77,6 +79,16 @@ export const StarterPacksView: React.FC<StarterPacksViewProps> = ({
         className="skill-store__state"
         description={t('market.store.packsEmpty')}
         data-testid="skill-store-packs-empty"
+        actions={onOpenSettings ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onOpenSettings}
+            data-testid="skill-store-packs-settings-btn"
+          >
+            {t('market.store.openSourceSettings')}
+          </Button>
+        ) : undefined}
       />
     );
   }

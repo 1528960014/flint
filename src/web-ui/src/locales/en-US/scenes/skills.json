@@ -256,7 +256,10 @@
       "authorLabel": "Author",
       "repoLabel": "Repository",
       "missingSource": "Missing verifiable marketplace source",
-      "noWorkspaceHint": "Open a workspace to install to project scope"
+      "noWorkspaceHint": "Open a workspace to install to project scope",
+      "openSourceSettings": "Configure sources",
+      "noSkillHubNotice": "No SkillHub source is enabled, so categories, rankings, and starter packs are unavailable. Enable or add Kejike Skill Hub in Marketplace Settings.",
+      "noSourcesEmpty": "No skill marketplace sources are enabled. Open Marketplace Settings to enable or add a source."
     }
   },
   "groups": {

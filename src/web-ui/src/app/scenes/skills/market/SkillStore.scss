@@ -293,6 +293,14 @@
   }
 }
 
+.skill-store__source-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 // ── 通用区块与卡片网格 ────────────────────────────────────────────────────────
 .skill-store__discover,
 .skill-store__rankings,

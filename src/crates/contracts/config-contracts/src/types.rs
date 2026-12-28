@@ -249,10 +249,17 @@ pub struct AppConfig {
     pub external_session_discovery: HashMap<String, bool>,
 }
 
+/// Current default marketplace sources version; used for one-time migration
+/// of legacy single-source `[skills-sh]` configs to include the default SkillHub source
+/// without re-injecting if the user explicitly removes or disables it later.
+pub const CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION: u32 = 1;
+
 /// An explicit empty source list stays empty; defaults apply only to absent settings.
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillMarketConfig {
     pub sources: Vec<SkillMarketSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_sources_version: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -283,7 +290,60 @@ impl Default for SkillMarketSource {
     }
 }
 
+impl SkillMarketSource {
+    /// Built-in default Kejike Skill Hub source (categories, rankings, starter packs).
+    pub fn default_skillhub() -> Self {
+        Self {
+            id: "kejike-skill".into(),
+            name: "Kejike Skill Hub".into(),
+            provider: "skillhub".into(),
+            url: "https://skill.kejike.top".into(),
+            enabled: true,
+            api_token: String::new(),
+        }
+    }
+}
+
+fn is_legacy_default_skills_sh_only(sources: &[SkillMarketSource]) -> bool {
+    if sources.len() != 1 {
+        return false;
+    }
+    let only = &sources[0];
+    only.id.trim() == "skills-sh"
+        && only.provider.trim() == "skills-sh"
+        && only.enabled
+        && only.api_token.is_empty()
+        && only
+            .url
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case("https://skills.sh")
+}
+
 impl SkillMarketConfig {
+    /// Returns true if raw JSON represents an unmigrated legacy default `[skills-sh]` config.
+    pub fn needs_legacy_default_migration(value: &serde_json::Value) -> bool {
+        let Some(obj) = value.as_object() else {
+            return false;
+        };
+        let version = obj
+            .get("default_sources_version")
+            .or_else(|| obj.get("defaultSourcesVersion"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if version >= u64::from(CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION) {
+            return false;
+        }
+        let Some(sources_val) = obj.get("sources") else {
+            return false;
+        };
+        let Ok(sources) = serde_json::from_value::<Vec<SkillMarketSource>>(sources_val.clone())
+        else {
+            return false;
+        };
+        is_legacy_default_skills_sh_only(&sources)
+    }
+
     /// A scoped request must never silently fan out, even with duplicate ids.
     pub fn selected_sources(
         &self,
@@ -307,16 +367,10 @@ impl Default for SkillMarketConfig {
     fn default() -> Self {
         Self {
             sources: vec![
-                SkillMarketSource {
-                    id: "kejike-skill".into(),
-                    name: "Kejike Skill Hub".into(),
-                    provider: "skillhub".into(),
-                    url: "https://skill.kejike.top".into(),
-                    enabled: true,
-                    api_token: String::new(),
-                },
+                SkillMarketSource::default_skillhub(),
                 SkillMarketSource::default(),
             ],
+            default_sources_version: Some(CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION),
         }
     }
 }
@@ -327,6 +381,8 @@ impl<'de> Deserialize<'de> for SkillMarketConfig {
         #[serde(default)]
         struct Wire {
             sources: Option<Vec<SkillMarketSource>>,
+            #[serde(alias = "defaultSourcesVersion")]
+            default_sources_version: Option<u32>,
             provider: Option<String>,
             #[serde(alias = "skillhubUrl")]
             skillhub_url: String,
@@ -334,17 +390,34 @@ impl<'de> Deserialize<'de> for SkillMarketConfig {
             api_token: String,
         }
         let wire = Wire::deserialize(deserializer)?;
-        if let Some(sources) = wire.sources {
-            return Ok(Self { sources });
+        if let Some(mut sources) = wire.sources {
+            if wire.default_sources_version.unwrap_or(0)
+                < CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION
+                && is_legacy_default_skills_sh_only(&sources)
+            {
+                sources.insert(0, SkillMarketSource::default_skillhub());
+                return Ok(Self {
+                    sources,
+                    default_sources_version: Some(CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION),
+                });
+            }
+            return Ok(Self {
+                sources,
+                default_sources_version: wire.default_sources_version,
+            });
         }
         // Read the earlier single-market shape without discarding its credentials.
         match wire.provider.as_deref() {
             // Absence is handled by AppConfig's serde default. A present but
             // incomplete object must not opt a user into public marketplaces.
-            None => Ok(Self { sources: Vec::new() }),
+            None => Ok(Self {
+                sources: Vec::new(),
+                default_sources_version: wire.default_sources_version,
+            }),
             // An explicit legacy choice is not permission to send searches to new sources.
             Some("skills-sh") => Ok(Self {
                 sources: vec![SkillMarketSource::default()],
+                default_sources_version: wire.default_sources_version,
             }),
             Some(provider) => Ok(Self {
                 sources: vec![SkillMarketSource {
@@ -355,6 +428,7 @@ impl<'de> Deserialize<'de> for SkillMarketConfig {
                     api_token: wire.api_token,
                     enabled: true,
                 }],
+                default_sources_version: wire.default_sources_version,
             }),
         }
     }
@@ -3453,6 +3527,45 @@ mod tests {
         assert_eq!(config.app.skill_market.sources[1].id, "skills-sh");
         assert_eq!(config.app.skill_market.sources[1].url, "https://skills.sh");
         assert!(config.app.skill_market.sources[1].enabled);
+        assert_eq!(
+            config.app.skill_market.default_sources_version,
+            Some(super::CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION)
+        );
+        // One-time legacy default `[skills-sh]` migration & opt-out preservation.
+        let legacy_single_raw = serde_json::json!({
+            "sources": [{
+                "id": "skills-sh",
+                "name": "skills.sh",
+                "provider": "skills-sh",
+                "url": "https://skills.sh",
+                "enabled": true,
+                "api_token": ""
+            }]
+        });
+        assert!(super::SkillMarketConfig::needs_legacy_default_migration(&legacy_single_raw));
+        let migrated: super::SkillMarketConfig = serde_json::from_value(legacy_single_raw).unwrap();
+        assert_eq!(migrated.sources.len(), 2);
+        assert_eq!(migrated.sources[0].id, "kejike-skill");
+        assert_eq!(migrated.sources[1].id, "skills-sh");
+        assert_eq!(
+            migrated.default_sources_version,
+            Some(super::CURRENT_SKILL_MARKET_DEFAULT_SOURCES_VERSION)
+        );
+        let opted_out_raw = serde_json::json!({
+            "default_sources_version": 1,
+            "sources": [{
+                "id": "skills-sh",
+                "name": "skills.sh",
+                "provider": "skills-sh",
+                "url": "https://skills.sh",
+                "enabled": true,
+                "api_token": ""
+            }]
+        });
+        assert!(!super::SkillMarketConfig::needs_legacy_default_migration(&opted_out_raw));
+        let opted_out: super::SkillMarketConfig = serde_json::from_value(opted_out_raw).unwrap();
+        assert_eq!(opted_out.sources.len(), 1);
+        assert_eq!(opted_out.sources[0].id, "skills-sh");
         config.app.skill_market = serde_json::from_value(serde_json::json!({
             "provider": "skillhub", "skillhub_url": "https://skills.example/hub", "api_token": "test-token"
         })).unwrap();

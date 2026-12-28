@@ -374,4 +374,118 @@ describe('SkillStore interactions', () => {
     await flushPromises();
     expect(container.querySelector('[data-testid="skill-detail-page"]')).toBeNull();
   });
+
+  it('uses 0-based pagination on initial load, loadMore, and filter resets', async () => {
+    const page1Item: SkillMarketItem = {
+      id: 'page1-skill',
+      installId: `${BASE_PREFIX}page1-skill`,
+      name: 'Page 1 Skill',
+      source: 'SkillHub',
+      marketName: 'SkillHub',
+      sourceId: 'skillhub-official',
+      description: 'Second page result',
+      installs: 100,
+      url: 'https://skillhub.tencent.com/skills/page1-skill',
+    };
+    querySkillMarketsFilteredMock
+      .mockResolvedValueOnce({
+        skills: SAMPLE_ITEMS,
+        sourceErrors: [],
+        sources: [{ id: 'skillhub-official', name: 'SkillHub' }],
+        total: 3,
+        page: 0,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        skills: [SAMPLE_ITEMS[0], page1Item],
+        sourceErrors: [],
+        sources: [{ id: 'skillhub-official', name: 'SkillHub' }],
+        total: 3,
+        page: 1,
+        hasMore: false,
+      })
+      .mockResolvedValueOnce({
+        skills: SAMPLE_ITEMS,
+        sourceErrors: [],
+        sources: [{ id: 'skillhub-official', name: 'SkillHub' }],
+        total: 3,
+        page: 0,
+        hasMore: true,
+      });
+
+    await act(async () => {
+      root.render(
+        <SkillStore
+          installedMarketIds={new Set()}
+          onInstalledChanged={onInstalledChanged}
+          onOpenSettings={onOpenSettings}
+        />,
+      );
+    });
+    await flushPromises();
+
+    expect(querySkillMarketsFilteredMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ page: 0 }),
+    );
+    expect(container.querySelectorAll('[data-testid="skills-market-card"]')).toHaveLength(2);
+
+    const loadMoreBtn = container.querySelector('.skill-store__load-more button') as HTMLButtonElement;
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => { loadMoreBtn.click(); });
+    await flushPromises();
+    expect(querySkillMarketsFilteredMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ page: 1 }),
+    );
+    expect(container.querySelectorAll('[data-testid="skills-market-card"]')).toHaveLength(3);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="skill-store-nav-rankings"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(querySkillMarketsFilteredMock).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ page: 0, sort: 'hot' }),
+    );
+  });
+
+  it('guides users to marketplace source settings when no SkillHub source is available', async () => {
+    querySkillMarketsFilteredMock.mockResolvedValue({
+      skills: [],
+      sourceErrors: [],
+      sources: [{ id: 'skills-sh', name: 'skills.sh' }],
+      total: 0,
+      page: 0,
+      hasMore: false,
+    });
+    getSkillMarketCategoriesMock.mockResolvedValue(null);
+    getSkillMarketCollectionsMock.mockResolvedValue(null);
+
+    await act(async () => {
+      root.render(
+        <SkillStore
+          installedMarketIds={new Set()}
+          onInstalledChanged={onInstalledChanged}
+          onOpenSettings={onOpenSettings}
+        />,
+      );
+    });
+    await flushPromises();
+
+    const bannerBtn = container.querySelector('[data-testid="skill-store-no-skillhub-settings-btn"]') as HTMLButtonElement;
+    expect(container.querySelector('[data-testid="skill-store-no-skillhub-banner"]')).not.toBeNull();
+    expect(bannerBtn).not.toBeNull();
+    await act(async () => { bannerBtn.click(); });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="skill-store-nav-packs"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    const packsSettingsBtn = container.querySelector('[data-testid="skill-store-packs-settings-btn"]') as HTMLButtonElement;
+    expect(packsSettingsBtn).not.toBeNull();
+    await act(async () => { packsSettingsBtn.click(); });
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
+  });
 });

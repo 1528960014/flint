@@ -256,7 +256,10 @@
       "authorLabel": "作者",
       "repoLabel": "倉庫",
       "missingSource": "缺少可驗證的市場來源，無法安裝",
-      "noWorkspaceHint": "開啟工作區後可安裝到專案目錄"
+      "noWorkspaceHint": "開啟工作區後可安裝到專案目錄",
+      "openSourceSettings": "設定市場源",
+      "noSkillHubNotice": "目前未啟用 SkillHub 市場源，分類、排行榜與裝機必備包暫不可用。如需使用，請在市場源設定中啟用或新增 Kejike Skill Hub。",
+      "noSourcesEmpty": "目前沒有啟用的技能市場源，請開啟市場源設定啟用或新增資料來源。"
     }
   },
   "groups": {

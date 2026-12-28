@@ -70,7 +70,7 @@ export function useSkillStore({
   const [sources, setSources] = useState<SkillMarketSourceLabel[]>([]);
   const [sourceErrors, setSourceErrors] = useState<string[]>([]);
   const [total, setTotal] = useState<number | undefined>(undefined);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -164,7 +164,8 @@ export function useSkillStore({
   }) => {
     if (!enabled) return;
     const reqId = ++requestSeqRef.current;
-    const targetPage = options?.targetPage ?? 1;
+    // Align with backend skill_market_bridge / skillhub 0-based pagination.
+    const targetPage = options?.targetPage ?? 0;
     const append = Boolean(options?.append);
     if (append) {
       setLoadingMore(true);
@@ -226,7 +227,7 @@ export function useSkillStore({
         sort: effectiveSort,
         tag,
         featured: featuredOnly || (channel === 'rankings' && rankingsTab === 'featured'),
-        targetPage: 1,
+        targetPage: 0,
       });
     }
   }), [category, channel, committedQuery, effectiveSort, featuredOnly, fetchList, loadMetadata, rankingsTab, sourceId, subCategory, tag]);
@@ -242,7 +243,7 @@ export function useSkillStore({
       sort: effectiveSort,
       tag,
       featured: featuredOnly || (channel === 'rankings' && rankingsTab === 'featured'),
-      targetPage: 1,
+      targetPage: 0,
     });
   }, [category, channel, committedQuery, effectiveSort, enabled, featuredOnly, fetchList, rankingsTab, sourceId, subCategory, tag]);
 
@@ -337,7 +338,7 @@ export function useSkillStore({
         sort: effectiveSort,
         tag,
         featured: featuredOnly || (channel === 'rankings' && rankingsTab === 'featured'),
-        targetPage: 1,
+        targetPage: 0,
       }),
     ]);
   }, [category, channel, committedQuery, effectiveSort, featuredOnly, fetchList, loadMetadata, rankingsTab, sourceId, subCategory, tag]);

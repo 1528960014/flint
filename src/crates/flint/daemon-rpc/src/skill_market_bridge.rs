@@ -2185,6 +2185,7 @@ mod tests {
                     api_token: String::new(),
                 },
             ],
+            default_sources_version: None,
         };
 
         let hub_sel = resolve_market_installation(&cfg, "skillhub:https://hub.example.com/sub#a--b")
@@ -2220,6 +2221,43 @@ mod tests {
         let events = crate::DaemonEventBus::new(16);
         store.set_path("app.language", serde_json::json!("en-US"), &events).await.unwrap();
         assert!(load_skill_market_config(&store).await.unwrap().sources.is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_single_skills_sh_config_migrates_with_kejike_and_respects_opt_out() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app.json");
+
+        fs::write(
+            &path,
+            r#"{"app":{"skill_market":{"sources":[{"id":"skills-sh","name":"skills.sh","provider":"skills-sh","url":"https://skills.sh","enabled":true,"api_token":""}]}}}"#,
+        )
+        .unwrap();
+        let store = ConfigStore::new(path.clone());
+        let raw_view = store.get_path(Some("app.skill_market")).await.unwrap();
+        assert_eq!(raw_view["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(raw_view["sources"][0]["id"], "kejike-skill");
+        assert_eq!(raw_view["sources"][1]["id"], "skills-sh");
+        assert_eq!(raw_view["default_sources_version"], 1);
+        let cfg = load_skill_market_config(&store).await.unwrap();
+        assert_eq!(cfg.sources.len(), 2);
+        assert_eq!(cfg.sources[0].id, "kejike-skill");
+
+        fs::write(
+            &path,
+            r#"{"app":{"skill_market":{"default_sources_version":1,"sources":[{"id":"skills-sh","name":"skills.sh","provider":"skills-sh","url":"https://skills.sh","enabled":true,"api_token":""}]}}}"#,
+        )
+        .unwrap();
+        let opted_out_store = ConfigStore::new(path);
+        let opted_out_raw = opted_out_store
+            .get_path(Some("app.skill_market"))
+            .await
+            .unwrap();
+        assert_eq!(opted_out_raw["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(opted_out_raw["sources"][0]["id"], "skills-sh");
+        let opted_out_cfg = load_skill_market_config(&opted_out_store).await.unwrap();
+        assert_eq!(opted_out_cfg.sources.len(), 1);
+        assert_eq!(opted_out_cfg.sources[0].id, "skills-sh");
     }
 
     #[tokio::test]

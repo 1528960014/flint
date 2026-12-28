@@ -10,7 +10,7 @@ function readSource(): string {
 }
 
 describe('Memory settings presentation', () => {
-  it('keeps legacy Codex rollout knobs out of the Memory 2.0 UI', () => {
+  it('keeps legacy Standard auto-memory and Codex rollout knobs out of the Memory 2.0 UI', () => {
     const source = readSource();
 
     expect(source).not.toContain("import '@/infrastructure/config/components/MemoriesConfig.scss';");
@@ -18,31 +18,9 @@ describe('Memory settings presentation', () => {
     expect(source).not.toContain('fields.maxRolloutsPerStartup.label');
     expect(source).not.toContain('fields.extractModel.label');
     expect(source).not.toContain('fields.generateForBtwSessions.label');
-  });
-
-  it('places memory actions in Basics instead of the page header', () => {
-    const source = readSource();
-    const contentStart = source.indexOf('<ConfigPageSectionStack>', source.indexOf('const memoryEnabled'));
-    const headerStart = source.lastIndexOf('<ConfigPageHeader', contentStart);
-    const header = source.slice(headerStart, contentStart);
-    const basicStart = source.indexOf("title={t('sections.basic.title')}", contentStart);
-    const basicEnd = source.indexOf('</ConfigPageSection>', basicStart);
-    const basicSection = source.slice(basicStart, basicEnd);
-
-    expect(contentStart).toBeGreaterThan(-1);
-    expect(headerStart).toBe(-1);
-    expect(basicStart).toBeGreaterThan(contentStart);
-    expect(basicEnd).toBeGreaterThan(basicStart);
-    expect(header).not.toContain('extra=');
-    expect(header).not.toContain('<MenuPopover');
-    expect(basicSection).toContain("label={t('fields.memoryActions.label')}");
-    expect(basicSection).toContain("description={t('fields.memoryActions.description')}");
-    expect(basicSection).toContain('<MenuPopover');
-    expect(basicSection).toContain("{t('actions.manage')}");
-    expect(source).toContain("id: 'open-directory'");
-    expect(source).toContain("id: 'reset-settings'");
-    expect(source).toContain("id: 'clear-memory'");
-    expect(source).toContain("tone: 'danger'");
+    expect(source).not.toContain("title={t('sections.basic.title')}");
+    expect(source).not.toContain("label={t('fields.memoryEnabled.label')}");
+    expect(source).not.toContain("label={t('fields.memoryActions.label')}");
   });
 
   it('keeps cloud embedding and workbench inside native grouped settings cards', () => {
