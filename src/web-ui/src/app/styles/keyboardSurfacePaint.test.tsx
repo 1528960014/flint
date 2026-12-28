@@ -95,7 +95,7 @@ function renderSurfaces(markup: ReactNode): string {
 
 async function paint<T>(
   markup: ReactNode, measure: (page: ReturnType<typeof browserProbes>) => T,
-  { width = 1024, preset = 'flint-paper', pointer = '', screenshot = false } = {},
+  { width = 1024, preset = 'flint-prism-alabaster', pointer = '', screenshot = false } = {},
 ) {
   const page = await instance.newPage();
   try {
@@ -138,6 +138,7 @@ describe.skipIf(!browser)(browser ? 'keyboard surface paint' : 'keyboard surface
       importers: [{ findFileUrl: url => url.startsWith('@/') ? pathToFileURL(resolve('src', url.slice(2))) : null }],
     }).css;
     styles = [...sheets,
+      scss('styles/constitution.scss'),
       scss('styles/global.scss'), readFileSync(resolve('src/app/styles/components/forms.css'), 'utf8'),
       scss('components/SceneBar/SceneBar.scss'), scss('components/NavBar/NavBar.scss'), scss('components/NavPanel/NavPanel.scss'),
       scss('global-search/GlobalSearchRoot.scss'),
@@ -330,12 +331,11 @@ describe.skipIf(!browser)(browser ? 'keyboard surface paint' : 'keyboard surface
     }, BROWSER_FIXTURE_TEST_TIMEOUT_MS,
   );
 
-  it.each(['flint-obsidian', 'flint-prism-obsidian', 'openbitfun-monochrome'])(
+  it.each(['flint-prism-warm', 'flint-prism-obsidian'])(
     'separates dark menu and dialog surfaces with a painted 1px edge (%s)', async preset => {
       const { Dialog, DialogBody, Menu, MenuItem } = ui;
       const { value, screenshot } = await paint(
-        <Dialog open onOpenChange={() => {}} aria-label="Actions"
-          data-openbitfun-theme-scope={preset === 'openbitfun-monochrome' ? 'chrome' : undefined}>
+        <Dialog open onOpenChange={() => {}} aria-label="Actions">
           <DialogBody><Menu aria-label="Files" data-openbitfun-native-webview-occlusion><MenuItem>Open project</MenuItem></Menu></DialogBody>
         </Dialog>,
         ({ find, color }) => {
@@ -368,7 +368,7 @@ describe.skipIf(!browser)(browser ? 'keyboard surface paint' : 'keyboard surface
     }, BROWSER_FIXTURE_TEST_TIMEOUT_MS,
   );
 
-  it.each(['flint-paper', 'flint-obsidian'])('paints the active descendant inside its card or row while the query retains focus (%s)', async preset => {
+  it.each(['flint-prism-alabaster', 'flint-prism-warm'])('paints the active descendant inside its card or row while the query retains focus (%s)', async preset => {
     const { ActionCard, SearchField } = ui;
     const { value: p, screenshot } = await paint(<main className="global-search-modal-content">
       <section className="global-search global-search--modal">

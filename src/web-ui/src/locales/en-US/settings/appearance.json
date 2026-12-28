@@ -42,8 +42,17 @@
     "builtinTheme": "Built-in theme",
     "description": "Adjust themes and font size",
     "prismGroupTitle": "Prism Optical Suite",
-    "prismGroupHint": "Four dark and light optical themes with smoked glass surfaces and specular focus sheen. Click to switch instantly.",
+    "prismGroupHint": "Four official Prism themes (cool/warm × dark/light) with smoked glass surfaces and specular focus sheen. Click to switch instantly.",
     "classicGroupTitle": "Flint Classic",
+    "systemPairLabel": "System color temperature pair",
+    "systemPairs": {
+      "cool": "Cool (Crystal ↔ Obsidian)",
+      "warm": "Warm (Alabaster ↔ Warm)"
+    },
+    "systemPairsShort": {
+      "cool": "Cool pair",
+      "warm": "Warm pair"
+    },
     "quickSwitch": "Switch theme",
     "quickSwitchMore": "More appearance settings",
     "modeDark": "Dark",
@@ -54,7 +63,7 @@
     "reducedBlur": "Reduced blur (smooth mode)",
     "reducedBlurHint": "Disable live translucent blur and lower decorative canvas FPS for smoother rendering on high-refresh displays",
     "accentTone": "Accent",
-    "prismOnlyHint": "Applies when a Prism Optical theme is active",
+    "prismOnlyHint": "Applies across all official built-in themes",
     "accentTones": {
       "follow": "Follow",
       "cobalt": "Cobalt",

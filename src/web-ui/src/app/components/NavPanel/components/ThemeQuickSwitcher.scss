@@ -279,6 +279,40 @@
     gap: 8px;
   }
 
+  &__temp-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  &__temp-btn {
+    appearance: none;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--flint-hairline);
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    font: inherit;
+    font-size: var(--openbitfun-type-meta-font-size);
+    cursor: pointer;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &.is-selected {
+      border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 44%, transparent);
+      background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
+      color: var(--openbitfun-color-content-primary);
+    }
+  }
+
   &__optics-divider {
     height: 1px;
     margin: 0 -2px;

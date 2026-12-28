@@ -50,37 +50,6 @@ export async function loadVialCore() {
   return api;
 }
 
-export async function loadCrystalPrismCore() {
-  // @ts-expect-error Vendored UMD module (obsidian-prism, GPL-3.0)
-  const mod = await import('./vendor/obsidian-prism/crystal-prism-core.js');
-  const api = unwrap<{
-    mountCrystalPrismBar: (canvas: HTMLCanvasElement, options?: Record<string, any>) => {
-      step: (dtSec: number) => boolean;
-      isIdle: () => boolean;
-      invalidate: () => void;
-      setPointerClient: (x: number, y: number) => void;
-      setReduceMotion: (flag: boolean) => void;
-      wake: () => void;
-      dispose: () => void;
-    };
-  }>(mod, '__agCrystalPrismCore');
-  bindGlobal('__agCrystalPrismCore', api);
-  return api;
-}
-
-export async function loadRippleCore() {
-  // @ts-expect-error Vendored UMD module (obsidian-prism, GPL-3.0)
-  const mod = await import('./vendor/obsidian-prism/ripple-core.js');
-  const api = unwrap<{
-    RIPPLE: { cellWidth: number; cellHeight: number };
-    createWaveField: (cols?: number, rows?: number) => any;
-    createGlyphField: (canvas: HTMLCanvasElement, cols: number, rows: number, waves: any, opts?: any) => any;
-    mountBrandHorizonGlow: (canvas: HTMLCanvasElement, opts?: any) => any;
-  }>(mod, '__agCsRippleCore');
-  bindGlobal('__agCsRippleCore', api);
-  return api;
-}
-
 export async function loadDualMascotCore() {
   // Load atlas BEFORE octopath stage so global hook is ready in strict order.
   // @ts-expect-error Vendored UMD module (obsidian-prism, GPL-3.0)

@@ -7,7 +7,7 @@ import type {
   AppearanceStyle,
   AppearanceSurfaceDefinition,
 } from '../types';
-import { getBuiltinAppearance } from './catalog';
+import { getBuiltinAppearance, DEFAULT_DARK_APPEARANCE_ID, DEFAULT_LIGHT_APPEARANCE_ID } from './catalog';
 import { withLegacyButtonTokens } from './buttonThemeCompatibility';
 import { withLegacyFieldTokens } from './fieldThemeCompatibility';
 import { withLegacyCaptionToken } from './captionThemeCompatibility';
@@ -131,7 +131,20 @@ function mergeRenderers(
           },
         },
       },
-    } : base?.['theme-tokens'],
+    } : base?.['theme-tokens'] ? {
+      version: base['theme-tokens'].version,
+      settings: {
+        ...base['theme-tokens'].settings,
+        tokens: { ...base['theme-tokens'].settings.tokens },
+        ...(base['theme-tokens'].settings.scopes ? {
+          scopes: {
+            ...(base['theme-tokens'].settings.scopes.chrome
+              ? { chrome: { ...base['theme-tokens'].settings.scopes.chrome } }
+              : {}),
+          },
+        } : {}),
+      },
+    } : undefined,
     monaco: override?.monaco ? {
       version: 1,
       settings: {
@@ -182,8 +195,8 @@ function mergeRenderers(
 export function composeAppearancePackage(pkg: AppearancePackage): AppearancePackage {
   const registered = getBuiltinAppearance(pkg.id);
   if (registered === pkg) return pkg;
-  // Legacy packages inherit the same defaults they were authored against.
-  const baseId = pkg.mode === 'dark' ? 'openbitfun-dark' : 'openbitfun-light';
+  // 外部自定义/遗留导入包统一继承当前官方默认暗/浅内置主题
+  const baseId = pkg.mode === 'dark' ? DEFAULT_DARK_APPEARANCE_ID : DEFAULT_LIGHT_APPEARANCE_ID;
   const base = getBuiltinAppearance(baseId);
   if (!base) throw new Error(`Base appearance is unavailable: ${baseId}`);
 

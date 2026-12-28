@@ -29,10 +29,13 @@ const appearanceState = vi.hoisted(() => ({
 }));
 
 vi.mock('@/infrastructure/appearance', () => ({
+  SYSTEM_APPEARANCE_ID: 'system',
   appearanceService: {
     getSnapshot: () => appearanceState,
     select: appearanceState.select,
   },
+  getPrismTemperature: (id: string) =>
+    id === 'flint-prism-obsidian' || id === 'flint-prism-crystal' ? 'cool' : 'warm',
 }));
 
 function appearanceEntry(overrides: Partial<AppearanceCatalogEntry>): AppearanceCatalogEntry {
@@ -151,7 +154,7 @@ describe('themeSearchProvider', () => {
       appearanceEntry({}),
     ];
     const result = themeSearchProvider.search(request({}));
-    expect(result.items.map(entry => entry.id)).toEqual(['theme:theme-a', 'theme:theme-b']);
+    expect(result.items.map(entry => entry.id)).toEqual(['theme:theme-a', 'theme:system', 'theme:theme-b']);
     expect(result.truncated).toBe(false);
   });
 

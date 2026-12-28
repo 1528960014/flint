@@ -3,20 +3,17 @@ import type { CSSProperties } from 'react';
 import {
   PRISM_ACCENT_TONES,
   PRISM_ACCENT_TONE_SWATCHES,
-  isPrismAppearanceId,
-  useAppearance,
   usePrismPreferences,
 } from '@/infrastructure/appearance';
 import { useI18n } from '@/infrastructure/i18n';
 import { SettingsRow } from '../primitives';
 
 /**
- * Standard v2 SettingsRow controls for Prism optical tuning, rendered right inside
- * the primary Appearance `.sv-card` whenever a Prism theme is active.
+ * 标准 v2 SettingsRow 外观光学微调控件（氛围光晕 / 减弱毛玻璃 / 强调色），
+ * 统一持久化并对所有官方内置主题自然生效，不再按主题前缀隐藏。
  */
 export function PrismTuningRows() {
   const { t } = useI18n('settings/appearance');
-  const { selectedAppearanceId } = useAppearance();
   const {
     ambientAura,
     accentTone,
@@ -25,8 +22,6 @@ export function PrismTuningRows() {
     setAccentTone,
     setReducedBlur,
   } = usePrismPreferences();
-
-  if (!isPrismAppearanceId(selectedAppearanceId)) return null;
 
   return (
     <>

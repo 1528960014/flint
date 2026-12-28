@@ -9,8 +9,8 @@ import { i18nAPI } from '../../src/infrastructure/api/service-api/I18nAPI';
 import {
   appearanceRuntime,
   buildBuiltinAppearance,
-  openBitFunDarkPalette,
-  openBitFunLightPalette,
+  flintPrismCrystalPalette,
+  flintPrismObsidianPalette,
 } from '../../src/infrastructure/appearance';
 import '@openbitfun/ui/styles.css';
 import architecture from './visualize-architecture.json';
@@ -20,7 +20,7 @@ i18nAPI.getCurrentLanguage = async () => 'en-US';
 await i18nService.initialize();
 await appearanceRuntime.initialize(
   buildBuiltinAppearance(
-    new URLSearchParams(location.search).has('light') ? openBitFunLightPalette : openBitFunDarkPalette,
+    new URLSearchParams(location.search).has('light') ? flintPrismCrystalPalette : flintPrismObsidianPalette,
   ),
 );
 

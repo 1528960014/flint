@@ -11,10 +11,10 @@
  */
 
 :root[data-openbitfun-appearance^='flint-prism-'] {
-  --prism-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --prism-ease-spring: cubic-bezier(0.2, 1.08, 0.32, 1);
-  --prism-dur-fast: 140ms;
-  --prism-dur-mid: 220ms;
+  --prism-ease-out: var(--flint-ease-spring);
+  --prism-ease-spring: var(--flint-ease-gentle);
+  --prism-dur-fast: var(--flint-dur-fast);
+  --prism-dur-mid: var(--flint-dur-mid);
 
   /* Restrained polarized dual-tone optical refraction (Prism Obsidian: ice-cobalt / cool iris) */
   --prism-stop-1: #5e92f3;
@@ -685,6 +685,7 @@
 }
 
 /* Default reducedBlur=on: crisp, dry, opaque architectural surfaces (zero muddy translucency) */
+:root[data-flint-prism-reduced-blur='on'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] {
   --prism-glass-composer: var(--openbitfun-color-surface-raised);
   --prism-glass-popover: var(--openbitfun-color-surface-raised);
@@ -735,6 +736,10 @@
 
 /* ==================== Accent Tone Overrides (Follow / Cobalt / Iris / Amber / Mono) ==================== */
 
+:root[data-flint-prism-accent='cobalt'],
+:root[data-flint-prism-accent='iris'],
+:root[data-flint-prism-accent='amber'],
+:root[data-flint-prism-accent='mono'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-accent='cobalt'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-accent='iris'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-accent='amber'],
@@ -758,6 +763,7 @@
   --openbitfun-component-button-text-content-hover: var(--prism-tone-text-hover);
 }
 
+:root[data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='cobalt'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='cobalt'] {
   --prism-stop-1: #5e92f3;
   --prism-stop-2: #8ab4fa;
@@ -773,6 +779,7 @@
   --prism-tone-secondary-content: var(--prism-tone-text);
 }
 
+:root[data-openbitfun-appearance-mode='light'][data-flint-prism-accent='cobalt'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='cobalt'] {
   --prism-stop-1: #1e50c6;
   --prism-stop-2: #4f7ee8;
@@ -788,6 +795,7 @@
   --prism-tone-secondary-content: var(--prism-tone-hover);
 }
 
+:root[data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='iris'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='iris'] {
   --prism-stop-1: #a884f8;
   --prism-stop-2: #c4a6fc;
@@ -803,6 +811,7 @@
   --prism-tone-secondary-content: var(--prism-tone-text);
 }
 
+:root[data-openbitfun-appearance-mode='light'][data-flint-prism-accent='iris'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='iris'] {
   --prism-stop-1: #6535c9;
   --prism-stop-2: #865ce0;
@@ -818,6 +827,7 @@
   --prism-tone-secondary-content: var(--prism-tone-hover);
 }
 
+:root[data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='amber'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='amber'] {
   --prism-stop-1: #e08e45;
   --prism-stop-2: #f1b36c;
@@ -833,6 +843,7 @@
   --prism-tone-secondary-content: var(--prism-tone-text);
 }
 
+:root[data-openbitfun-appearance-mode='light'][data-flint-prism-accent='amber'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='amber'] {
   --prism-stop-1: #ab4616;
   --prism-stop-2: #d1743c;
@@ -848,6 +859,7 @@
   --prism-tone-secondary-content: var(--prism-tone-hover);
 }
 
+:root[data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='mono'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='mono'] {
   --prism-stop-1: #dfe3ea;
   --prism-stop-2: #9ba7bc;
@@ -864,6 +876,7 @@
   --prism-tone-secondary-content: var(--prism-stop-1);
 }
 
+:root[data-openbitfun-appearance-mode='light'][data-flint-prism-accent='mono'],
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-accent='mono'] {
   --prism-stop-1: #2b3547;
   --prism-stop-2: #607089;
@@ -882,6 +895,7 @@
 
 /* ==================== Ambient Prism Aura (Optional, Zero-rAF GPU Layer) ==================== */
 
+:root[data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after,
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after {
   content: '';
   position: absolute;
@@ -910,6 +924,7 @@
   transition: opacity var(--prism-dur-mid) var(--prism-ease-out);
 }
 
+:root[data-openbitfun-appearance-mode='light'][data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after,
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'][data-flint-prism-aura='on'] .openbitfun-workspace-body__scene-surface::after {
   background:
     radial-gradient(
@@ -930,6 +945,7 @@
     );
 }
 
+:root[data-flint-prism-aura='off'] .openbitfun-workspace-body__scene-surface::after,
 :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-aura='off'] .openbitfun-workspace-body__scene-surface::after {
   opacity: 0;
 }

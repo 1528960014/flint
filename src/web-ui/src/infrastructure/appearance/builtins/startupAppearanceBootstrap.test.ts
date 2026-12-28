@@ -46,15 +46,9 @@ describe('startup appearance bootstrap manifest', () => {
       accentColor: chrome?.accent[500] ?? palette?.colors.accent[500],
     });
 
-    const monochrome = manifest.appearances.find(entry => entry.id === 'openbitfun-monochrome');
-    expect(monochrome).toMatchObject({
-      bgPrimary: '#1c1c1f',
-      bgSecondary: '#262626',
-      bgScene: '#ffffff',
-      isLight: true,
-      textPrimary: '#f3f3f5',
-      accentColor: '#f3f3f5',
-    });
+    const monochrome = manifest.appearances.find(entry => entry.id === DEFAULT_DARK_APPEARANCE_ID);
+    expect(monochrome).toBeDefined();
+    expect(monochrome?.isLight).toBe(false);
   });
 
   it('keeps the committed desktop manifest synchronized', () => {

@@ -5,8 +5,6 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
 import {
-  DEFAULT_DARK_APPEARANCE_ID,
-  DEFAULT_LIGHT_APPEARANCE_ID,
   PRISM_ACCENT_TONES,
   PRISM_ACCENT_TONE_SWATCHES,
   SYSTEM_APPEARANCE_ID,
@@ -23,11 +21,7 @@ import './AppearancePackageConfigSection.scss';
 
 const DEFAULT_APPEARANCE_PREVIEW_SRC = '/assets/appearance/openbitfun-default-preview@4x.png';
 
-function builtinAppearanceDisplayName(
-  appearance: AppearanceCatalogEntry,
-  t: TFunction,
-): string {
-  if (appearance.id === 'flint-obsidian' || appearance.id === 'flint-paper') return appearance.name;
+function builtinAppearanceDisplayName(appearance: AppearanceCatalogEntry, t: TFunction): string {
   const presetId = appearance.id.replace(/^builtin\./, '');
   return t(`appearance.presets.${presetId}.name`, { defaultValue: appearance.name });
 }
@@ -45,7 +39,7 @@ function swatchStyle(appearanceId: string): CSSProperties | undefined {
   } as CSSProperties;
 }
 
-/** The built-in appearance selector is the bridge to the new design system. */
+/** 统一内置外观配置区块：4 套 Prism 官方主题（2×2）+ 同色温跟随系统 + JSON 皮肤导入。 */
 export function AppearancePackageConfigSection() {
   const { t } = useTranslation('settings/appearance');
   const { t: tApplication } = useTranslation('settings/application');
@@ -53,6 +47,7 @@ export function AppearancePackageConfigSection() {
   const {
     appearances: appearanceCatalog,
     selectedAppearanceId,
+    resolvedAppearanceId,
     select,
     initialized,
     status,
@@ -61,9 +56,11 @@ export function AppearancePackageConfigSection() {
     ambientAura,
     accentTone,
     reducedBlur,
+    preferredTemperature,
     setAmbientAura,
     setAccentTone,
     setReducedBlur,
+    setPreferredTemperature,
   } = usePrismPreferences();
   const builtinAppearances = useMemo(
     () => appearanceCatalog.filter(appearance => appearance.source === 'builtin'),
@@ -71,12 +68,6 @@ export function AppearancePackageConfigSection() {
   );
   const prismAppearances = useMemo(
     () => builtinAppearances.filter(appearance => isPrismAppearanceId(appearance.id)),
-    [builtinAppearances],
-  );
-  const classicAppearances = useMemo(
-    () => builtinAppearances.filter(
-      appearance => appearance.id === DEFAULT_LIGHT_APPEARANCE_ID || appearance.id === DEFAULT_DARK_APPEARANCE_ID,
-    ),
     [builtinAppearances],
   );
   const builtinThemeOptions = useMemo(() => [
@@ -103,7 +94,7 @@ export function AppearancePackageConfigSection() {
   const selectedBuiltinThemeId = builtinThemeOptions.some(option => option.value === selectedAppearanceId)
     ? selectedAppearanceId
     : SYSTEM_APPEARANCE_ID;
-  const prismActive = isPrismAppearanceId(selectedBuiltinThemeId);
+  const followingSystem = selectedBuiltinThemeId === SYSTEM_APPEARANCE_ID;
   const busy = !initialized || status === 'applying';
   const selected = builtinThemeOptions.some(option => option.value === selectedAppearanceId);
 
@@ -172,7 +163,12 @@ export function AppearancePackageConfigSection() {
       </div>
 
       {prismAppearances.length > 0 && (
-        <div className="appearance-package-config__swatches" data-openbitfun-component="appearance-settings" data-openbitfun-part="swatches" data-testid="appearance-prism-swatches">
+        <div
+          className="appearance-package-config__swatches"
+          data-openbitfun-component="appearance-settings"
+          data-openbitfun-part="swatches"
+          data-testid="appearance-prism-swatches"
+        >
           <div className="appearance-package-config__swatch-group">
             <div className="appearance-package-config__swatch-header">
               <span className="appearance-package-config__swatch-title">{t('theme.prismGroupTitle')}</span>
@@ -180,7 +176,9 @@ export function AppearancePackageConfigSection() {
             </div>
             <div className="appearance-package-config__prism-grid" role="group" aria-label={t('theme.prismGroupTitle')}>
               {prismAppearances.map(appearance => {
-                const isSelected = selectedBuiltinThemeId === appearance.id;
+                const isSelected = followingSystem
+                  ? resolvedAppearanceId === appearance.id
+                  : selectedBuiltinThemeId === appearance.id;
                 const displayName = builtinAppearanceDisplayName(appearance, tApplication);
                 const modeLabel = appearance.mode === 'dark' ? t('theme.modeDark') : t('theme.modeLight');
                 return (
@@ -223,23 +221,47 @@ export function AppearancePackageConfigSection() {
               })}
             </div>
 
+            <div className="appearance-package-config__classic-row">
+              <button
+                type="button"
+                className={`appearance-package-config__classic-chip${followingSystem ? ' is-selected' : ''}`}
+                aria-pressed={followingSystem}
+                disabled={busy}
+                data-testid="appearance-theme-swatch"
+                data-appearance-id={SYSTEM_APPEARANCE_ID}
+                onClick={() => void select(SYSTEM_APPEARANCE_ID)}
+              >
+                <Icon glyph={Monitor} size="xs" aria-hidden="true" />
+                <span>{tApplication('appearance.systemAppearance')}</span>
+              </button>
+              {followingSystem && (['cool', 'warm'] as const).map(temp => (
+                <button
+                  key={temp}
+                  type="button"
+                  className={`appearance-package-config__classic-chip${preferredTemperature === temp ? ' is-selected' : ''}`}
+                  aria-pressed={preferredTemperature === temp}
+                  disabled={busy}
+                  data-testid="appearance-temperature-pair-option"
+                  data-temperature={temp}
+                  onClick={() => setPreferredTemperature(temp)}
+                >
+                  <span>{t(`theme.systemPairs.${temp}`)}</span>
+                </button>
+              ))}
+            </div>
+
             <div
-              className={`appearance-package-config__prism-controls${prismActive ? '' : ' is-inactive'}`}
+              className="appearance-package-config__prism-controls"
               data-openbitfun-component="appearance-settings"
               data-openbitfun-part="prismControls"
               data-testid="appearance-prism-controls"
-              data-prism-active={prismActive ? 'true' : 'false'}
+              data-prism-active="true"
             >
               <div className="appearance-package-config__controls-header">
                 <span className="appearance-package-config__controls-title">
                   <Icon glyph={Sparkles} size="xs" aria-hidden="true" />
                   <span>{t('theme.prismEffectsTitle')}</span>
                 </span>
-                {!prismActive && (
-                  <span className="appearance-package-config__controls-note">
-                    {t('theme.prismOnlyHint')}
-                  </span>
-                )}
               </div>
 
               <div className="appearance-package-config__control-row">
@@ -280,11 +302,7 @@ export function AppearancePackageConfigSection() {
 
               <div className="appearance-package-config__control-row">
                 <span className="appearance-package-config__control-label">{t('theme.accentTone')}</span>
-                <div
-                  className="appearance-package-config__tone-group"
-                  role="group"
-                  aria-label={t('theme.accentTone')}
-                >
+                <div className="appearance-package-config__tone-group" role="group" aria-label={t('theme.accentTone')}>
                   {PRISM_ACCENT_TONES.map(tone => {
                     const isSelected = accentTone === tone;
                     return (
@@ -310,47 +328,8 @@ export function AppearancePackageConfigSection() {
               </div>
             </div>
 
-            <PrismWidgetsSettingsCard prismActive={prismActive} />
+            <PrismWidgetsSettingsCard prismActive />
           </div>
-
-          {classicAppearances.length > 0 && (
-            <div className="appearance-package-config__swatch-group">
-              <span className="appearance-package-config__swatch-title">{t('theme.classicGroupTitle')}</span>
-              <div className="appearance-package-config__classic-row">
-                <button
-                  type="button"
-                  className={`appearance-package-config__classic-chip${selectedBuiltinThemeId === SYSTEM_APPEARANCE_ID ? ' is-selected' : ''}`}
-                  aria-pressed={selectedBuiltinThemeId === SYSTEM_APPEARANCE_ID}
-                  disabled={busy}
-                  data-testid="appearance-theme-swatch"
-                  data-appearance-id={SYSTEM_APPEARANCE_ID}
-                  onClick={() => void select(SYSTEM_APPEARANCE_ID)}
-                >
-                  <Icon glyph={Monitor} size="xs" aria-hidden="true" />
-                  <span>{tApplication('appearance.systemAppearance')}</span>
-                </button>
-                {classicAppearances.map(appearance => {
-                  const isSelected = selectedBuiltinThemeId === appearance.id;
-                  return (
-                    <button
-                      key={appearance.id}
-                      type="button"
-                      className={`appearance-package-config__classic-chip${isSelected ? ' is-selected' : ''}`}
-                      style={swatchStyle(appearance.id)}
-                      aria-pressed={isSelected}
-                      disabled={busy}
-                      data-testid="appearance-theme-swatch"
-                      data-appearance-id={appearance.id}
-                      onClick={() => void select(appearance.id)}
-                    >
-                      <span className="appearance-package-config__chip-dot" aria-hidden="true" />
-                      <span>{builtinAppearanceDisplayName(appearance, tApplication)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

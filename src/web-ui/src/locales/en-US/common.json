@@ -250,7 +250,12 @@
       },
       "diagnosticTarget": "Search device: {{host}}",
       "retrySource": "Retry this source",
-      "browserAddress": "Enter an HTTP or HTTPS address to preview."
+      "browserAddress": "Enter an HTTP or HTTPS address to preview.",
+      "themes": {
+        "current": "Current",
+        "system": "Match system",
+        "systemSubtitle": "Switch light and dark within the paired color temperature"
+      }
     },
     "displayModes": {
       "pro": "Expert Mode",

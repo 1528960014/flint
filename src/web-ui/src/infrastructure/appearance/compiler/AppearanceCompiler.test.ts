@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { builtinAppearancePalettes, openBitFunDarkPalette } from '../builtins/palettes';
+import { builtinAppearancePalettes, flintPrismObsidianPalette as openBitFunDarkPalette } from '../builtins/palettes';
 import { buildBuiltinAppearance } from '../builtins/buildBuiltinAppearance';
 import { composeAppearancePackage } from '../builtins/composeAppearancePackage';
 import { AppearanceRegistry } from '../registry/AppearanceRegistry';

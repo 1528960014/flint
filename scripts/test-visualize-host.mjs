@@ -51,10 +51,10 @@ async function testHost() {
   }
   async function switchAppearance() {
     await page.evaluate(async () => {
-      const { appearanceRuntime, buildBuiltinAppearance, openBitFunLightPalette, openBitFunMidnightPalette } =
+      const { appearanceRuntime, buildBuiltinAppearance, flintPrismCrystalPalette, flintPrismObsidianPalette } =
         await import('/src/infrastructure/appearance/index.ts');
       const dark = document.documentElement.dataset.openbitfunAppearanceMode !== 'dark';
-      await appearanceRuntime.applyPackage(buildBuiltinAppearance(dark ? openBitFunMidnightPalette : openBitFunLightPalette));
+      await appearanceRuntime.applyPackage(buildBuiltinAppearance(dark ? flintPrismObsidianPalette : flintPrismCrystalPalette));
       document.documentElement.dataset.colorScheme = dark ? 'dark' : 'light';
     });
   }
@@ -413,8 +413,8 @@ async function testHost() {
     await page.$eval('[data-codex-figure]', el => getComputedStyle(el).getPropertyValue('--openbitfun-color-accent-default').trim()),
   ]);
   await page.evaluate(async () => {
-    const { appearanceRuntime, buildBuiltinAppearance, openBitFunMidnightPalette } = await import('/src/infrastructure/appearance/index.ts');
-    await appearanceRuntime.applyPackage(buildBuiltinAppearance(openBitFunMidnightPalette));
+    const { appearanceRuntime, buildBuiltinAppearance, flintPrismObsidianPalette } = await import('/src/infrastructure/appearance/index.ts');
+    await appearanceRuntime.applyPackage(buildBuiltinAppearance(flintPrismObsidianPalette));
     document.documentElement.dataset.colorScheme = 'dark';
   });
   const midnight = await checkPaint();
@@ -529,9 +529,9 @@ async function testHost() {
     }
     const initialColors = await checkAppearance();
     await page.evaluate(async () => {
-      const { appearanceRuntime, buildBuiltinAppearance, openBitFunMidnightPalette } =
+      const { appearanceRuntime, buildBuiltinAppearance, flintPrismObsidianPalette } =
         await import('/src/infrastructure/appearance/index.ts');
-      await appearanceRuntime.applyPackage(buildBuiltinAppearance(openBitFunMidnightPalette));
+      await appearanceRuntime.applyPackage(buildBuiltinAppearance(flintPrismObsidianPalette));
       document.documentElement.dataset.colorScheme = 'dark';
     });
     const midnightColors = await checkAppearance();

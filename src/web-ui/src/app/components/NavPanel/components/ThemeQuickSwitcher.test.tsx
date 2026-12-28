@@ -8,13 +8,13 @@ import { ThemeQuickSwitcher } from './ThemeQuickSwitcher';
 const selectMock = vi.hoisted(() => vi.fn());
 const setAmbientAuraMock = vi.hoisted(() => vi.fn());
 const setAccentToneMock = vi.hoisted(() => vi.fn());
+const setPreferredTemperatureMock = vi.hoisted(() => vi.fn());
 const activateProductActionMock = vi.hoisted(() => vi.fn());
 
 const appearanceStateMock = vi.hoisted(() => ({
   selectedAppearanceId: 'flint-prism-obsidian',
+  resolvedAppearanceId: 'flint-prism-obsidian',
   appearances: [
-    { id: 'flint-paper', name: 'Flint Paper', description: '', version: '1.0.0', mode: 'light' as const, source: 'builtin' as const },
-    { id: 'flint-obsidian', name: 'Flint Obsidian', description: '', version: '1.0.0', mode: 'dark' as const, source: 'builtin' as const },
     { id: 'flint-prism-obsidian', name: 'Prism Obsidian', description: '', version: '1.0.0', mode: 'dark' as const, source: 'builtin' as const },
     { id: 'flint-prism-warm', name: 'Prism Warm', description: '', version: '1.0.0', mode: 'dark' as const, source: 'builtin' as const },
     { id: 'flint-prism-crystal', name: 'Prism Crystal', description: '', version: '1.0.0', mode: 'light' as const, source: 'builtin' as const },
@@ -25,6 +25,7 @@ const appearanceStateMock = vi.hoisted(() => ({
 const prismPrefsMock = vi.hoisted(() => ({
   ambientAura: true,
   accentTone: 'follow' as 'follow' | 'cobalt' | 'iris' | 'amber' | 'mono',
+  preferredTemperature: 'warm' as 'cool' | 'warm',
 }));
 
 vi.mock('react-i18next', async importOriginal => ({
@@ -39,6 +40,7 @@ vi.mock('@/infrastructure/appearance', async importOriginal => ({
   useAppearance: () => ({
     appearances: appearanceStateMock.appearances,
     selectedAppearanceId: appearanceStateMock.selectedAppearanceId,
+    resolvedAppearanceId: appearanceStateMock.resolvedAppearanceId,
     initialized: true,
     status: 'ready',
     select: selectMock,
@@ -46,8 +48,10 @@ vi.mock('@/infrastructure/appearance', async importOriginal => ({
   usePrismPreferences: () => ({
     ambientAura: prismPrefsMock.ambientAura,
     accentTone: prismPrefsMock.accentTone,
+    preferredTemperature: prismPrefsMock.preferredTemperature,
     setAmbientAura: setAmbientAuraMock,
     setAccentTone: setAccentToneMock,
+    setPreferredTemperature: setPreferredTemperatureMock,
   }),
 }));
 
@@ -66,11 +70,14 @@ describe('ThemeQuickSwitcher', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     appearanceStateMock.selectedAppearanceId = 'flint-prism-obsidian';
+    appearanceStateMock.resolvedAppearanceId = 'flint-prism-obsidian';
     prismPrefsMock.ambientAura = true;
     prismPrefsMock.accentTone = 'follow';
+    prismPrefsMock.preferredTemperature = 'warm';
     selectMock.mockReset();
     setAmbientAuraMock.mockReset();
     setAccentToneMock.mockReset();
+    setPreferredTemperatureMock.mockReset();
     activateProductActionMock.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -85,7 +92,7 @@ describe('ThemeQuickSwitcher', () => {
     document.body.innerHTML = '';
   });
 
-  it('shows only the four Prism optical themes with optics tray and settings entry', async () => {
+  it('shows the four Prism themes with system toggle, optics tray, and settings entry', async () => {
     await act(async () => {
       root.render(<ThemeQuickSwitcher />);
     });
@@ -119,6 +126,12 @@ describe('ThemeQuickSwitcher', () => {
     });
     expect(selectMock).toHaveBeenCalledWith('flint-prism-crystal');
 
+    const systemToggle = document.querySelector<HTMLButtonElement>('[data-testid="quick-switch-system-toggle"]');
+    await act(async () => {
+      systemToggle!.click();
+    });
+    expect(selectMock).toHaveBeenCalledWith('system');
+
     const auraToggle = document.querySelector<HTMLButtonElement>('[data-testid="quick-switch-prism-aura-toggle"]');
     await act(async () => {
       auraToggle!.click();
@@ -138,8 +151,9 @@ describe('ThemeQuickSwitcher', () => {
     expect(activateProductActionMock).toHaveBeenCalledWith('settings.open');
   });
 
-  it('dims optics tray and omits active Prism pill when a non-Prism theme is active', async () => {
-    appearanceStateMock.selectedAppearanceId = 'flint-paper';
+  it('shows temperature pair controls and resolved active pill when following system', async () => {
+    appearanceStateMock.selectedAppearanceId = 'system';
+    appearanceStateMock.resolvedAppearanceId = 'flint-prism-alabaster';
 
     await act(async () => {
       root.render(<ThemeQuickSwitcher />);
@@ -150,9 +164,14 @@ describe('ThemeQuickSwitcher', () => {
       trigger!.click();
     });
 
-    expect(document.querySelector('[data-testid="quick-switch-active-theme-pill"]')).toBeNull();
-    const optics = document.querySelector('[data-testid="quick-switch-prism-optics"]');
-    expect(optics?.getAttribute('data-prism-active')).toBe('false');
-    expect(optics?.classList.contains('is-inactive')).toBe(true);
+    const activePill = document.querySelector('[data-testid="quick-switch-active-theme-pill"]');
+    expect(activePill?.textContent).toBe('Prism Alabaster');
+
+    const coolBtn = document.querySelector<HTMLButtonElement>('[data-testid="quick-switch-temperature-option"][data-temperature="cool"]');
+    expect(coolBtn).not.toBeNull();
+    await act(async () => {
+      coolBtn!.click();
+    });
+    expect(setPreferredTemperatureMock).toHaveBeenCalledWith('cool');
   });
 });

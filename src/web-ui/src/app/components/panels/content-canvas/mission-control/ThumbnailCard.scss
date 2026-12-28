@@ -15,7 +15,7 @@
   overflow: hidden;
   cursor: pointer;
   transition:
-    transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms var(--flint-ease-spring),
     background-color 150ms ease,
     border-color 150ms ease,
     box-shadow 150ms ease;
@@ -130,7 +130,7 @@
     cursor: pointer;
     border-radius: 3px;
     transition:
-      transform 100ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 100ms var(--flint-ease-spring),
       background-color 100ms ease,
       color 100ms ease,
       opacity 100ms ease;

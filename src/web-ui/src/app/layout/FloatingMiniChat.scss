@@ -4,8 +4,8 @@
     scene, while the shell's native DOM keeps the `openbitfun-fmc` anatomy. */
 @use '@/shared/styles/surface-recipes' as surfaces;
 
-$fmc-ease: cubic-bezier(0.23, 1, 0.32, 1);
-$fmc-close-ease: cubic-bezier(0.4, 0, 1, 1);
+$fmc-ease: var(--flint-ease-spring);
+$fmc-close-ease: var(--flint-ease-exit);
 $fmc-open-duration: 0.22s;
 $fmc-close-duration: 0.18s;
 $fmc-collapsed-transform: translate(12px, 12px) scale(0.9);

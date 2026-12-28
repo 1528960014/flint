@@ -11,12 +11,18 @@ import { ChatComposer, ChatComposerActionButton } from '@openbitfun/ui/flow-chat
 import { i18nAPI } from '@/infrastructure/api/service-api/I18nAPI';
 import { I18nProvider, i18nService } from '@/infrastructure/i18n';
 import { OpenBitFunDesignSystemProvider } from '@/infrastructure/design-system';
-import { appearanceRuntime, buildBuiltinAppearance, builtinAppearancePalettes } from '@/infrastructure/appearance';
+import {
+  appearanceRuntime,
+  buildBuiltinAppearance,
+  builtinAppearancePalettes,
+  DEFAULT_LIGHT_APPEARANCE_ID,
+  migrateLegacyAppearanceId,
+} from '@/infrastructure/appearance';
 import { ModelSelector, type ExternalModelSelection } from '@/flow_chat/components/ModelSelector';
 import { ComposerEffortSurface } from '@/flow_chat/components/composer/ComposerEffortSurface';
 
 const query = new URLSearchParams(location.search);
-const theme = query.get('theme') ?? 'flint-paper';
+const theme = migrateLegacyAppearanceId(query.get('theme') ?? DEFAULT_LIGHT_APPEARANCE_ID);
 const lang = query.get('lang') === 'en' ? 'en-US' : 'zh-CN';
 const expanded = query.has('expanded');
 const acp = query.has('acp-six');
@@ -78,7 +84,9 @@ async function mount() {
       return options();
     };
   }
-  await appearanceRuntime.initialize(buildBuiltinAppearance(builtinAppearancePalettes.find(p => p.id === theme)!));
+  const palette = builtinAppearancePalettes.find(p => p.id === theme)
+    ?? builtinAppearancePalettes.find(p => p.id === DEFAULT_LIGHT_APPEARANCE_ID)!;
+  await appearanceRuntime.initialize(buildBuiltinAppearance(palette));
   document.documentElement.lang = lang;
   document.documentElement.dir = query.has('rtl') ? 'rtl' : 'ltr';
   document.documentElement.toggleAttribute('data-expanded', expanded);

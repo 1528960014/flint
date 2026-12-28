@@ -42,8 +42,17 @@
     "builtinTheme": "内置主题",
     "description": "调整主题与字体大小",
     "prismGroupTitle": "棱镜光学系列",
-    "prismGroupHint": "四套深浅光学主题，自带烟熏切面毛玻璃与聚焦微光，点击即可一键切换",
+    "prismGroupHint": "四套官方棱镜主题（冷/暖 × 暗/浅），自带烟熏切面毛玻璃与聚焦微光，点击即可一键切换",
     "classicGroupTitle": "Flint 经典主题",
+    "systemPairLabel": "跟随系统色温配对",
+    "systemPairs": {
+      "cool": "冷色组（冷晶 ↔ 黑曜）",
+      "warm": "暖色组（画册 ↔ 暖炭）"
+    },
+    "systemPairsShort": {
+      "cool": "冷色配对",
+      "warm": "暖色配对"
+    },
     "quickSwitch": "一键切换主题",
     "quickSwitchMore": "更多外观设置",
     "modeDark": "深色",
@@ -54,7 +63,7 @@
     "reducedBlur": "减弱毛玻璃（流畅模式）",
     "reducedBlurHint": "关闭输入框与浮层实时毛玻璃模糊并降低装饰画布帧率，减轻高刷屏下的渲染与 GPU 开销",
     "accentTone": "强调色",
-    "prismOnlyHint": "切换任意棱镜光学主题后生效",
+    "prismOnlyHint": "已统一应用于所有官方内置主题",
     "accentTones": {
       "follow": "随主题",
       "cobalt": "钴蓝",

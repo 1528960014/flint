@@ -3,8 +3,8 @@
   "product": "Flint",
   "title": "Flint Playbook",
   "source": "src/shared/interactive-capabilities/catalog.json",
-  "digest": "9e051044df5594981f46f877fc81a2c1ff11bf22fb04678b7ca13c1a5055c7a1",
-  "ownerDigest": "86b2c90fab7b805d3ab49df9d9dcd4513c4988f43593a7e23e3ca01c5f7e1372",
+  "digest": "5760f01ecf36faa2801615f508ae828d94725c5170c42c5df1d838f66f300b01",
+  "ownerDigest": "bdb9787b7393ad937069748588128fdd8e5cccd706a325d68c692b9c8b8b4a71",
   "searchAcceptance": [
     {
       "id": "native-image-generation",
@@ -9353,21 +9353,10 @@
         "type": "string",
         "enum": [
           "system",
-          "flint-paper",
-          "flint-obsidian",
           "flint-prism-obsidian",
           "flint-prism-warm",
           "flint-prism-crystal",
-          "flint-prism-alabaster",
-          "openbitfun-light",
-          "openbitfun-monochrome",
-          "openbitfun-slate",
-          "openbitfun-dark",
-          "openbitfun-midnight",
-          "openbitfun-china-style",
-          "openbitfun-china-night",
-          "openbitfun-cyber",
-          "openbitfun-tokyo-night"
+          "flint-prism-alabaster"
         ]
       },
       "outputSchema": {
@@ -24698,8 +24687,8 @@
       "categoryId": "application",
       "titleZh": "外观",
       "titleEn": "Appearance",
-      "summaryZh": "自由切换跟随系统与 9 套内置主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。",
-      "summaryEn": "Switch between system mode and all 9 built-in themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.",
+      "summaryZh": "自由切换跟随系统（同色温配对）与 4 套 Prism 官方主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。",
+      "summaryEn": "Switch between temperature-paired Follow System and the 4 official Prism themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.",
       "keywordsZh": [
         "外观",
         "外观与语言",
@@ -24728,13 +24717,13 @@
         "font"
       ],
       "highlightsZh": [
-        "跟随系统 + 9 套精选内置主题（暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜）",
+        "跟随系统（同色温自动配对）+ 4 套 Prism 官方主题（冷暗黑曜、暖暗玄岩、冷浅冷晶、暖浅画册）",
         "视觉皮肤包导入与预览（支持 .openbitfun-skin / .zip / .json 及动态视频背景）",
         "全局界面字号档位与 12–20 px 自定义像素微调",
         "左侧导航栏固定排序、对话内容宽度与会话侧边面板（并排 / 覆盖）布局"
       ],
       "highlightsEn": [
-        "Follow System plus all 9 built-in themes (Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, Tokyo Night)",
+        "Follow System (temperature-paired) plus 4 official Prism themes (Obsidian, Warm, Crystal, Alabaster)",
         "Declarative visual skin packs (.openbitfun-skin / .zip / .json) including looping video backdrops",
         "Global UI font-size presets plus custom 12–20 px sizing with live preview",
         "Left sidebar pinning & ordering, preferred chat width, and Side by side vs Overlay session panels"
@@ -24742,8 +24731,8 @@
       "items": [
         {
           "id": "built-in-appearance",
-          "titleZh": "选择跟随系统或暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜等内置主题",
-          "titleEn": "Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance",
+          "titleZh": "选择跟随系统或 Prism 官方四套内置主题（深空黑曜、暖炭玄岩、白昼冷晶、暖白画册）",
+          "titleEn": "Choose Follow System or the 4 official Prism built-in themes (Obsidian, Warm, Crystal, Alabaster)",
           "control": {
             "kind": "direct",
             "operations": [],
@@ -24837,21 +24826,21 @@
       ],
       "stepsZh": [
         "打开设置（⌘, / Ctrl+,），进入“应用与界面 → 外观”",
-        "在顶部主题卡片中点选“跟随系统”或任意 9 套内置主题，或在“视觉皮肤”中导入自定义皮肤包",
+        "在顶部主题卡片中点选“跟随系统”（冷/暖同色温配对）或任意 4 套 Prism 官方主题，或在“视觉皮肤”中导入自定义皮肤包",
         "向下滚动调节全局界面字号、左侧导航栏顺序、对话内容宽度与会话侧边面板（并排 / 覆盖）模式"
       ],
       "stepsEn": [
         "Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Appearance",
-        "Click Follow System or any of the 9 built-in theme cards, or import a custom pack under Visual Skins",
+        "Click Follow System (cool/warm temperature-paired) or any of the 4 official Prism theme cards, or import a custom pack under Visual Skins",
         "Scroll down to tune global UI font size, left sidebar pinned entries, chat content width, and Side by side vs Overlay session panel mode"
       ],
       "agentExamplesZh": [
-        "帮我切换成东京夜主题",
+        "帮我切换成深空黑曜主题",
         "把外观主题改成跟随系统",
         "把界面语言切成英文"
       ],
       "agentExamplesEn": [
-        "Switch to the Tokyo Night theme",
+        "Switch to the Prism Obsidian theme",
         "Set the theme to follow system appearance",
         "Change the interface language to English"
       ],
@@ -24865,27 +24854,16 @@
           "id": "theme",
           "titleZh": "主题",
           "titleEn": "Theme",
-          "descriptionZh": "选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。",
-          "descriptionEn": "Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night.",
+          "descriptionZh": "选择跟随系统（system，支持冷/暖同色温配对）或 4 套 Prism 官方主题：深空黑曜（flint-prism-obsidian）、暖炭玄岩（flint-prism-warm）、白昼冷晶（flint-prism-crystal）、暖白画册（flint-prism-alabaster）。",
+          "descriptionEn": "Choose Follow System (`system`, cool/warm temperature-paired) or any of the 4 official Prism themes: Obsidian (`flint-prism-obsidian`), Warm (`flint-prism-warm`), Crystal (`flint-prism-crystal`), or Alabaster (`flint-prism-alabaster`).",
           "valueSchema": {
             "type": "string",
             "enum": [
               "system",
-              "flint-paper",
-              "flint-obsidian",
               "flint-prism-obsidian",
               "flint-prism-warm",
               "flint-prism-crystal",
-              "flint-prism-alabaster",
-              "openbitfun-light",
-              "openbitfun-monochrome",
-              "openbitfun-slate",
-              "openbitfun-dark",
-              "openbitfun-midnight",
-              "openbitfun-china-style",
-              "openbitfun-china-night",
-              "openbitfun-cyber",
-              "openbitfun-tokyo-night"
+              "flint-prism-alabaster"
             ]
           }
         },
@@ -24964,16 +24942,16 @@
         "side by side",
         "language",
         "font",
-        "跟随系统 + 9 套精选内置主题（暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜）",
+        "跟随系统（同色温自动配对）+ 4 套 Prism 官方主题（冷暗黑曜、暖暗玄岩、冷浅冷晶、暖浅画册）",
         "视觉皮肤包导入与预览（支持 .openbitfun-skin / .zip / .json 及动态视频背景）",
         "全局界面字号档位与 12–20 px 自定义像素微调",
         "左侧导航栏固定排序、对话内容宽度与会话侧边面板（并排 / 覆盖）布局",
-        "Follow System plus all 9 built-in themes (Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, Tokyo Night)",
+        "Follow System (temperature-paired) plus 4 official Prism themes (Obsidian, Warm, Crystal, Alabaster)",
         "Declarative visual skin packs (.openbitfun-skin / .zip / .json) including looping video backdrops",
         "Global UI font-size presets plus custom 12–20 px sizing with live preview",
         "Left sidebar pinning & ordering, preferred chat width, and Side by side vs Overlay session panels",
-        "选择跟随系统或暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜等内置主题",
-        "Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance",
+        "选择跟随系统或 Prism 官方四套内置主题（深空黑曜、暖炭玄岩、白昼冷晶、暖白画册）",
+        "Choose Follow System or the 4 official Prism built-in themes (Obsidian, Warm, Crystal, Alabaster)",
         "导入、预览、启用或停用自定义视觉皮肤包（支持动态视频背景）",
         "Import, preview, activate, or deactivate custom visual skin packs (including video backdrops)",
         "调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览",
@@ -24986,10 +24964,10 @@
         "Switch the session side-panel display mode between Side by side and Overlay",
         "通过智能体直接切换简体中文、English 或繁體中文界面语言",
         "Switch the interface language among Simplified Chinese, English, and Traditional Chinese",
-        "帮我切换成东京夜主题",
+        "帮我切换成深空黑曜主题",
         "把外观主题改成跟随系统",
         "把界面语言切成英文",
-        "Switch to the Tokyo Night theme",
+        "Switch to the Prism Obsidian theme",
         "Set the theme to follow system appearance",
         "Change the interface language to English"
       ]

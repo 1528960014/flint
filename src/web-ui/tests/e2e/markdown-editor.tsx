@@ -6,7 +6,7 @@ import '@openbitfun/theme-openbitfun/default.css';
 import '../../src/app/styles/index.scss';
 import { I18nProvider, i18nService } from '../../src/infrastructure/i18n';
 import { OpenBitFunDesignSystemProvider } from '../../src/infrastructure/design-system';
-import { appearanceRuntime, buildBuiltinAppearance, openBitFunDarkPalette } from '../../src/infrastructure/appearance';
+import { appearanceRuntime, buildBuiltinAppearance, flintPrismObsidianPalette } from '../../src/infrastructure/appearance';
 import { workspaceAPI } from '../../src/infrastructure/api';
 import { ResourceFileContext } from '../../src/infrastructure/api/ResourceFileContext';
 import { getActiveSurfaceId } from '../../src/infrastructure/peer-device/deviceSurface';
@@ -28,7 +28,7 @@ workspaceAPI.writeWorkspaceFile = async (_workspace, _file, content) => {
   if (!response.ok) throw new Error('Fixture file write failed');
 };
 await i18nService.initialize();
-await appearanceRuntime.initialize(buildBuiltinAppearance(openBitFunDarkPalette));
+await appearanceRuntime.initialize(buildBuiltinAppearance(flintPrismObsidianPalette));
 
 const showReference = new URLSearchParams(location.search).has('reference');
 const referenceContent = showReference ? await workspaceAPI.readWorkspaceFile(scope.workspaceId, filePath) : '';

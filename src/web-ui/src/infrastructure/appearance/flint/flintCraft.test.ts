@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+const constitutionCss = readFileSync(
+  fileURLToPath(new URL('../../../app/styles/constitution.scss', import.meta.url)),
+  'utf8',
+);
 const craftCss = readFileSync(
   fileURLToPath(new URL('./flintCraft.css', import.meta.url)),
   'utf8',
@@ -21,22 +25,28 @@ const globalCss = readFileSync(
 
 describe('Flint macOS craft & interaction physics contract', () => {
   it('defines centralized spring motion tokens and honors prefers-reduced-motion', () => {
-    expect(craftCss).toContain('--flint-ease-spring:');
-    expect(craftCss).toContain('--flint-ease-snappy:');
-    expect(craftCss).toContain('--flint-dur-fast: 140ms;');
-    expect(craftCss).toContain('--flint-dur-mid: 220ms;');
-    expect(craftCss).toContain('--flint-dur-panel: 280ms;');
+    expect(constitutionCss).toContain('--flint-ease-spring:');
+    expect(constitutionCss).toContain('--flint-ease-snappy:');
+    expect(constitutionCss).toContain('--flint-ease-gentle:');
+    expect(constitutionCss).toContain('--flint-ease-exit:');
+    expect(constitutionCss).toContain('--flint-dur-fast: 140ms;');
+    expect(constitutionCss).toContain('--flint-dur-mid: 220ms;');
+    expect(constitutionCss).toContain('--flint-dur-slow: 280ms;');
+    expect(constitutionCss).toContain('--flint-dur-panel: var(--flint-dur-slow);');
+    expect(constitutionCss).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(constitutionCss).toContain('--flint-press-scale: 1;');
     expect(craftCss).toContain('@media (prefers-reduced-motion: reduce)');
-    expect(craftCss).toContain('--flint-press-scale: 1;');
   });
 
   it('calibrates dual-layer shadows and specular hairlines separately for dark and light modes', () => {
-    expect(craftCss).toContain(':root[data-openbitfun-appearance-mode=\'light\']');
-    expect(craftCss).toContain('--flint-specular-top:');
-    expect(craftCss).toContain('--flint-shadow-card:');
-    expect(craftCss).toContain('--flint-shadow-composer:');
-    expect(craftCss).toContain('--flint-shadow-floating:');
+    expect(constitutionCss).toContain(':root[data-openbitfun-appearance-mode=\'light\']');
+    expect(constitutionCss).toContain('--flint-specular-top:');
+    expect(constitutionCss).toContain('--flint-shadow-card:');
+    expect(constitutionCss).toContain('--flint-shadow-composer:');
+    expect(constitutionCss).toContain('--flint-shadow-floating:');
     // Must never embed raw hex or rgba color literals; all colors derive from semantic tokens.
+    expect(constitutionCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(constitutionCss).not.toMatch(/\brgba?\(/i);
     expect(craftCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(craftCss).not.toMatch(/\brgba?\(/i);
   });
@@ -100,8 +110,8 @@ describe('Flint macOS craft & interaction physics contract', () => {
   });
 
   it('defines Arc spring shell curve, tonal classic topbar step, and elastic classic tab indicator', () => {
-    expect(craftCss).toContain('--flint-ease-arc:');
-    expect(craftCss).toContain('--flint-topbar-surface:');
+    expect(constitutionCss).toContain('--flint-ease-arc:');
+    expect(constitutionCss).toContain('--flint-topbar-surface:');
     expect(craftCss).toContain(
       ":root[data-openbitfun-appearance^='flint-']:not([data-openbitfun-appearance^='flint-prism-']):not([data-openbitfun-skin-id]) .openbitfun-app-layout:not([data-openbitfun-background-media='video']) .openbitfun-scene-top-bar",
     );

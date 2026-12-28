@@ -1,10 +1,13 @@
 import {
   builtinAppearancePalettes,
   DEFAULT_DARK_APPEARANCE_ID,
-  DEFAULT_LIGHT_APPEARANCE_ID,
+  getPairedPrismAppearanceId,
+  type PrismTemperature,
 } from './palettes';
+import { appearancePreferencesStore } from '../preferences/appearancePreferencesStore';
 import type {
   AppearanceCatalogEntry,
+  AppearanceMode,
   AppearancePackage,
   AppearanceThemeTokenName,
 } from '../types';
@@ -101,11 +104,20 @@ export function getBuiltinAppearanceThemeToken(
   return value;
 }
 
-export function getSystemAppearanceId(): string {
+export function getSystemMode(): AppearanceMode {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return DEFAULT_LIGHT_APPEARANCE_ID;
+    return 'light';
   }
-  return window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? DEFAULT_DARK_APPEARANCE_ID
-    : DEFAULT_LIGHT_APPEARANCE_ID;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+/**
+ * 解析「跟随系统」对应的 Prism 官方主题 ID（同色温配对切换）：
+ * - 冷色组：Crystal ↔ Obsidian
+ * - 暖色组：Alabaster ↔ Warm
+ */
+export function getSystemAppearanceId(temperature?: PrismTemperature): string {
+  const mode = getSystemMode();
+  const resolvedTemperature = temperature ?? appearancePreferencesStore.getState().preferredTemperature;
+  return getPairedPrismAppearanceId(resolvedTemperature, mode);
 }

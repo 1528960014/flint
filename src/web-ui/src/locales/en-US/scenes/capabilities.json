@@ -392,9 +392,9 @@
           },
           "appearance": {
             "title": "Appearance",
-            "summary": "Switch between system mode and all 9 built-in themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.",
+            "summary": "Switch between temperature-paired Follow System and the 4 official Prism themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.",
             "items": {
-              "built-in-appearance": "Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance",
+              "built-in-appearance": "Choose temperature-paired Follow System or the 4 official Prism themes: Obsidian, Warm, Crystal, and Alabaster",
               "visual-skins": "Import, preview, activate, or deactivate custom visual skin packs (including video backdrops)",
               "ui-font-size": "Adjust global UI font-size presets or set a custom 12–20 px size with live preview",
               "sidebar-navigation": "Pin, unpin, reorder, or reset left sidebar navigation entries",

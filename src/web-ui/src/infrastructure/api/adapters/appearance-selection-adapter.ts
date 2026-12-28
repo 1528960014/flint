@@ -4,6 +4,7 @@ import { configAPI } from '../service-api/ConfigAPI';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 
 const SELECTION_PATH = 'appearance.selection';
+const TEMPERATURE_PATH = 'appearance.temperature';
 const PREVIEW_STORAGE_KEY = 'openbitfun_appearance_selection';
 
 function readPreviewSelection(): string | undefined {
@@ -29,6 +30,15 @@ function writePreviewSelection(selection: string): void {
 function isPreviewOfflineError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /WebSocket connection failed/i.test(message);
+}
+
+function isUnsupportedTemperatureFieldError(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const missingConfigPath = message.includes('not found:')
+    && message.includes('config path')
+    && message.includes(`'${TEMPERATURE_PATH}'`);
+  const unknownField = message.includes('unknown field') && message.includes('temperature');
+  return missingConfigPath || unknownField;
 }
 
 /**
@@ -79,6 +89,31 @@ export const appearanceSelectionPersistence = {
       await invokeDesktopHost('set_config', { request: { path: SELECTION_PATH, value: selection } });
     } catch (error) {
       throw createTauriCommandError('set_config', error, { path: SELECTION_PATH });
+    }
+  },
+
+  async readTemperature(): Promise<'cool' | 'warm' | undefined> {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) return undefined;
+    try {
+      const value = await invokeDesktopHost('get_config', {
+        request: { path: TEMPERATURE_PATH, skipRetryOnNotFound: true },
+      });
+      return value === 'cool' || value === 'warm' ? value : undefined;
+    } catch (error) {
+      if (isUnsupportedTemperatureFieldError(error)) return undefined;
+      throw createTauriCommandError('get_config', error, { path: TEMPERATURE_PATH });
+    }
+  },
+
+  async writeTemperature(temperature: 'cool' | 'warm'): Promise<boolean> {
+    if (!isElectronDesktopHost() && !isTauriRuntime()) return false;
+    try {
+      await invokeDesktopHost('set_config', { request: { path: TEMPERATURE_PATH, value: temperature } });
+      return true;
+    } catch (error) {
+      // 仅对明确不支持 `appearance.temperature` 字段的旧宿主降级，不吞真实写入/权限/RPC 失败。
+      if (isUnsupportedTemperatureFieldError(error)) return false;
+      throw createTauriCommandError('set_config', error, { path: TEMPERATURE_PATH });
     }
   },
 };

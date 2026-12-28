@@ -187,6 +187,13 @@ impl AppearanceConfig {
             .unwrap_or("system")
             .to_string();
 
+        let appearance_temperature = config_value
+            .pointer("/appearance/temperature")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| matches!(*value, "cool" | "warm"))
+            .map(str::to_string);
+
         let global_config: GlobalConfig = match serde_json::from_value(config_value) {
             Ok(config) => config,
             Err(e) => {
@@ -198,7 +205,10 @@ impl AppearanceConfig {
             }
         };
 
-        let resolved_id = Self::resolve_builtin_appearance_id(&appearance_selection);
+        let resolved_id = Self::resolve_builtin_appearance_id(
+            &appearance_selection,
+            appearance_temperature.as_deref(),
+        );
 
         let appearance = match Self::get_builtin_appearance(resolved_id) {
             Some(mut config) => {
@@ -221,16 +231,53 @@ impl AppearanceConfig {
         }
     }
 
-    /// Resolves the selected appearance for splash and window chrome.
-    fn resolve_builtin_appearance_id(appearance_id: &str) -> &str {
-        if appearance_id == "system" {
+    /// Maps retired builtin appearance IDs to the 4 official Prism themes so
+    /// upgrades never flash the wrong light/dark background on startup.
+    fn migrate_legacy_appearance_id(appearance_id: &str) -> &str {
+        match appearance_id.trim() {
+            "flint-paper" | "openbitfun-china-style" => "flint-prism-alabaster",
+            "flint-obsidian" | "openbitfun-china-night" => "flint-prism-warm",
+            "openbitfun-light" | "openbitfun-monochrome" => "flint-prism-crystal",
+            "openbitfun-dark"
+            | "openbitfun-slate"
+            | "openbitfun-midnight"
+            | "openbitfun-cyber"
+            | "openbitfun-tokyo-night" => "flint-prism-obsidian",
+            trimmed => trimmed,
+        }
+    }
+
+    fn resolve_builtin_appearance_id_for_mode<'a>(
+        appearance_id: &'a str,
+        temperature: Option<&str>,
+        is_dark: bool,
+    ) -> &'a str {
+        let trimmed = appearance_id.trim();
+        if trimmed == "system" {
+            if temperature == Some("cool") {
+                return if is_dark {
+                    "flint-prism-obsidian"
+                } else {
+                    "flint-prism-crystal"
+                };
+            }
             let manifest = Self::startup_appearance_bootstrap_manifest();
-            return match dark_light::detect() {
-                Mode::Dark => manifest.default_dark_appearance_id.as_str(),
-                Mode::Light | Mode::Default => manifest.default_light_appearance_id.as_str(),
+            return if is_dark {
+                manifest.default_dark_appearance_id.as_str()
+            } else {
+                manifest.default_light_appearance_id.as_str()
             };
         }
-        appearance_id
+        Self::migrate_legacy_appearance_id(trimmed)
+    }
+
+    /// Resolves the selected appearance for splash and window chrome.
+    fn resolve_builtin_appearance_id<'a>(
+        appearance_id: &'a str,
+        temperature: Option<&str>,
+    ) -> &'a str {
+        let is_dark = matches!(dark_light::detect(), Mode::Dark);
+        Self::resolve_builtin_appearance_id_for_mode(appearance_id, temperature, is_dark)
     }
 
     fn generate_init_script(
@@ -431,6 +478,50 @@ mod startup_appearance_tests {
         assert!(
             AppearanceConfig::get_builtin_appearance(&manifest.default_dark_appearance_id)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn resolves_legacy_builtin_ids_and_system_temperature_pairs() {
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("flint-obsidian", None, false),
+            "flint-prism-warm"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode(
+                "openbitfun-tokyo-night",
+                None,
+                false
+            ),
+            "flint-prism-obsidian"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("flint-paper", None, true),
+            "flint-prism-alabaster"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode(
+                "openbitfun-light",
+                None,
+                true
+            ),
+            "flint-prism-crystal"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("system", Some("cool"), true),
+            "flint-prism-obsidian"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("system", Some("cool"), false),
+            "flint-prism-crystal"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("system", Some("warm"), true),
+            "flint-prism-warm"
+        );
+        assert_eq!(
+            AppearanceConfig::resolve_builtin_appearance_id_for_mode("system", None, false),
+            "flint-prism-alabaster"
         );
     }
 }

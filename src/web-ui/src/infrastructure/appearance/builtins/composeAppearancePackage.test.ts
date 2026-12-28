@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { themes } from '@openbitfun/theme-openbitfun';
 import type { AppearancePackage } from '../types';
-import { APPEARANCE_THEME_TOKEN_NAMES, getBuiltinAppearanceThemeTokens } from './catalog';
+import {
+  APPEARANCE_THEME_TOKEN_NAMES,
+  DEFAULT_DARK_APPEARANCE_ID,
+  DEFAULT_LIGHT_APPEARANCE_ID,
+  getBuiltinAppearanceThemeTokens,
+} from './catalog';
 import { composeAppearancePackage } from './composeAppearancePackage';
 
 describe('composeAppearancePackage', () => {
@@ -26,13 +31,18 @@ describe('composeAppearancePackage', () => {
       .toHaveProperty('--openbitfun-component-session-usage-output', '#7766bb');
   });
 
-  it('keeps usage series colorful in the monochrome appearance', () => {
-    const tokens = getBuiltinAppearanceThemeTokens('openbitfun-monochrome');
-    expect(tokens['--openbitfun-component-session-usage-input']).toBe(themes.light['color.status.info.emphasis']);
-    expect(tokens['--openbitfun-component-session-usage-output']).toBe(themes.light['color.accent.secondary']);
-    expect(tokens['--openbitfun-component-session-usage-input']).not.toBe(tokens['--openbitfun-component-session-usage-output']);
-    expect(tokens['--openbitfun-component-session-usage-input']).not.toBe(tokens['--openbitfun-color-accent-default']);
-    expect(tokens['--openbitfun-component-session-usage-output']).not.toBe(tokens['--openbitfun-color-accent-secondary']);
+  it('keeps usage series colorful across official builtin appearances', () => {
+    for (const [id, mode] of [
+      [DEFAULT_LIGHT_APPEARANCE_ID, 'light'],
+      [DEFAULT_DARK_APPEARANCE_ID, 'dark'],
+    ] as const) {
+      const tokens = getBuiltinAppearanceThemeTokens(id);
+      expect(tokens['--openbitfun-component-session-usage-input']).toBe(themes[mode]['color.status.info.emphasis']);
+      expect(tokens['--openbitfun-component-session-usage-output']).toBe(themes[mode]['color.accent.secondary']);
+      expect(tokens['--openbitfun-component-session-usage-input']).not.toBe(tokens['--openbitfun-component-session-usage-output']);
+      expect(tokens['--openbitfun-component-session-usage-input']).not.toBe(tokens['--openbitfun-color-accent-default']);
+      expect(tokens['--openbitfun-component-session-usage-output']).not.toBe(tokens['--openbitfun-color-accent-secondary']);
+    }
   });
 
   it.each(['light', 'dark'] as const)('supplies subagent accents to legacy %s packages and preserves overrides', mode => {
@@ -43,7 +53,9 @@ describe('composeAppearancePackage', () => {
     const payload = JSON.stringify(original);
     const resolved = composeAppearancePackage(JSON.parse(payload));
     const tokens = resolved.renderers!['theme-tokens']!.settings.tokens;
-    const defaults = getBuiltinAppearanceThemeTokens(`openbitfun-${mode}`);
+    const defaults = getBuiltinAppearanceThemeTokens(
+      mode === 'dark' ? DEFAULT_DARK_APPEARANCE_ID : DEFAULT_LIGHT_APPEARANCE_ID,
+    );
     for (const name of APPEARANCE_THEME_TOKEN_NAMES.filter(name => name.startsWith('--openbitfun-domain-subagent-'))) {
       expect(tokens[name as keyof typeof tokens]).toBe(defaults[name as keyof typeof defaults]);
     }
@@ -217,7 +229,8 @@ describe('composeAppearancePackage', () => {
       '--openbitfun-component-button-primary-background': '#123456',
       '--openbitfun-component-button-fill-background': '#eeeeee',
       '--openbitfun-component-button-text-content': '#007766',
-      '--openbitfun-component-button-primary-content-disabled': 'rgba(0, 0, 0, 0.20)',
+      '--openbitfun-component-button-primary-content-disabled':
+        getBuiltinAppearanceThemeTokens(DEFAULT_LIGHT_APPEARANCE_ID)['--openbitfun-component-button-primary-content-disabled'],
     });
     expect(settings?.scopes?.chrome?.['--openbitfun-component-button-content']).toBe('#445566');
     expect(composeAppearancePackage(JSON.parse(JSON.stringify(resolved))).renderers?.['theme-tokens']).toEqual(
@@ -279,7 +292,9 @@ describe('composeAppearancePackage', () => {
     expect(resolved.renderers?.xterm).toBeDefined();
     expect(resolved.renderers?.mermaid).toBeDefined();
     expect(resolved.renderers?.['generative-widget']).toBeDefined();
-    const inherited = getBuiltinAppearanceThemeTokens(`openbitfun-${pkg.mode}`);
+    const inherited = getBuiltinAppearanceThemeTokens(
+      pkg.mode === 'dark' ? DEFAULT_DARK_APPEARANCE_ID : DEFAULT_LIGHT_APPEARANCE_ID,
+    );
     expect(resolved.renderers?.['theme-tokens']?.settings.tokens).toMatchObject({
       '--openbitfun-color-surface-canvas': inherited['--openbitfun-color-surface-canvas'],
       '--openbitfun-color-accent-default': inherited['--openbitfun-color-accent-default'],

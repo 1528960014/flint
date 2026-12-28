@@ -17,8 +17,32 @@ export {
 };
 
 export const WINDOWS_SYSTEM_BACKDROP_MIN_BUILD = 22621;
-export const DEFAULT_LIGHT_APPEARANCE_ID = 'flint-paper';
-export const DEFAULT_DARK_APPEARANCE_ID = 'flint-obsidian';
+export const DEFAULT_LIGHT_APPEARANCE_ID = 'flint-prism-alabaster';
+export const DEFAULT_DARK_APPEARANCE_ID = 'flint-prism-warm';
+export const COOL_LIGHT_APPEARANCE_ID = 'flint-prism-crystal';
+export const COOL_DARK_APPEARANCE_ID = 'flint-prism-obsidian';
+
+const LEGACY_APPEARANCE_MIGRATION: Readonly<Record<string, string>> = {
+  'flint-paper': 'flint-prism-alabaster',
+  'flint-obsidian': 'flint-prism-warm',
+  'openbitfun-light': 'flint-prism-crystal',
+  'openbitfun-monochrome': 'flint-prism-crystal',
+  'openbitfun-china-style': 'flint-prism-alabaster',
+  'openbitfun-dark': 'flint-prism-obsidian',
+  'openbitfun-slate': 'flint-prism-obsidian',
+  'openbitfun-midnight': 'flint-prism-obsidian',
+  'openbitfun-cyber': 'flint-prism-obsidian',
+  'openbitfun-tokyo-night': 'flint-prism-obsidian',
+  'openbitfun-china-night': 'flint-prism-warm',
+};
+
+export function migrateLegacyAppearanceId(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return trimmed;
+  return Object.prototype.hasOwnProperty.call(LEGACY_APPEARANCE_MIGRATION, trimmed)
+    ? LEGACY_APPEARANCE_MIGRATION[trimmed]
+    : trimmed;
+}
 
 /**
  * Mirrors `src/apps/desktop/src/generated/startup_appearance_bootstrap.json`
@@ -26,154 +50,44 @@ export const DEFAULT_DARK_APPEARANCE_ID = 'flint-obsidian';
  */
 export const STARTUP_APPEARANCES: readonly StartupAppearanceEntry[] = [
   {
-    id: 'flint-paper',
-    bgPrimary: '#efeee9',
-    bgSecondary: '#f2f1ec',
-    bgScene: '#f8f7f4',
-    isLight: true,
-    textPrimary: '#1f1e1c',
-    textMuted: '#57534c',
-    accentColor: '#a34612',
-  },
-  {
-    id: 'flint-obsidian',
-    bgPrimary: '#171614',
-    bgSecondary: '#23221f',
-    bgScene: '#1e1d1b',
-    isLight: false,
-    textPrimary: '#eceae6',
-    textMuted: '#aba69e',
-    accentColor: '#e89b52',
-  },
-  {
     id: 'flint-prism-obsidian',
-    bgPrimary: '#09090b',
-    bgSecondary: '#151519',
-    bgScene: '#0e0e11',
+    bgPrimary: '#0b0d12',
+    bgSecondary: '#171c26',
+    bgScene: '#11151d',
     isLight: false,
-    textPrimary: '#f2f2f5',
-    textMuted: '#9898a6',
-    accentColor: '#5b89d6',
+    textPrimary: '#e9ecf2',
+    textMuted: '#9ea9be',
+    accentColor: '#5e92f3',
   },
   {
     id: 'flint-prism-warm',
-    bgPrimary: '#10100f',
-    bgSecondary: '#1b1b19',
-    bgScene: '#141413',
+    bgPrimary: '#120f0c',
+    bgSecondary: '#221c17',
+    bgScene: '#1a1511',
     isLight: false,
-    textPrimary: '#f3f1ec',
-    textMuted: '#a6a196',
-    accentColor: '#d99252',
+    textPrimary: '#efeae1',
+    textMuted: '#b3a594',
+    accentColor: '#e08e45',
   },
   {
     id: 'flint-prism-crystal',
-    bgPrimary: '#e8eef6',
-    bgSecondary: '#ffffff',
-    bgScene: '#f4f7fb',
+    bgPrimary: '#e5ecf5',
+    bgSecondary: '#f8fafe',
+    bgScene: '#f1f5fb',
     isLight: true,
-    textPrimary: '#0f172a',
-    textMuted: '#52627a',
-    accentColor: '#2563eb',
+    textPrimary: '#101828',
+    textMuted: '#4c5b73',
+    accentColor: '#1e50c6',
   },
   {
     id: 'flint-prism-alabaster',
-    bgPrimary: '#ebe6dc',
-    bgSecondary: '#fcfbf7',
-    bgScene: '#f6f4ee',
+    bgPrimary: '#eeece6',
+    bgSecondary: '#fdfcf9',
+    bgScene: '#faf8f4',
     isLight: true,
-    textPrimary: '#1d1b18',
-    textMuted: '#5e584e',
-    accentColor: '#9e5422',
-  },
-  {
-    id: 'openbitfun-light',
-    bgPrimary: '#f8f8f9',
-    bgSecondary: '#ffffff',
-    bgScene: '#ffffff',
-    isLight: true,
-    textPrimary: 'rgba(0, 0, 0, 0.80)',
-    textMuted: '#6a6a6a',
-    accentColor: '#101a27',
-  },
-  {
-    id: 'openbitfun-monochrome',
-    bgPrimary: '#1c1c1f',
-    bgSecondary: '#262626',
-    bgScene: '#ffffff',
-    isLight: true,
-    textPrimary: '#f3f3f5',
-    textMuted: '#858585',
-    accentColor: '#f3f3f5',
-  },
-  {
-    id: 'openbitfun-slate',
-    bgPrimary: '#1c1c1f',
-    bgSecondary: '#262626',
-    bgScene: '#262626',
-    isLight: false,
-    textPrimary: '#e8e8e8',
-    textMuted: '#a1a1aa',
-    accentColor: '#94a3b8',
-  },
-  {
-    id: 'openbitfun-dark',
-    bgPrimary: '#0e0e10',
-    bgSecondary: '#1c1c1f',
-    bgScene: '#1c1c1f',
-    isLight: false,
-    textPrimary: '#e8e8e8',
-    textMuted: '#858585',
-    accentColor: '#60a5fa',
-  },
-  {
-    id: 'openbitfun-midnight',
-    bgPrimary: '#1c1c1f',
-    bgSecondary: '#313335',
-    bgScene: '#2b2d30',
-    isLight: false,
-    textPrimary: '#c8c8c8',
-    textMuted: '#a1a1aa',
-    accentColor: '#60a5fa',
-  },
-  {
-    id: 'openbitfun-china-style',
-    bgPrimary: '#f0ede0',
-    bgSecondary: '#faf8f0',
-    bgScene: '#faf8f0',
-    isLight: true,
-    textPrimary: '#1c1c1f',
-    textMuted: '#6a6a6a',
-    accentColor: '#2e5e8a',
-  },
-  {
-    id: 'openbitfun-china-night',
-    bgPrimary: '#1c1c1f',
-    bgSecondary: '#313335',
-    bgScene: '#262626',
-    isLight: false,
-    textPrimary: '#e8e8e8',
-    textMuted: '#a1a1aa',
-    accentColor: '#73a5cc',
-  },
-  {
-    id: 'openbitfun-cyber',
-    bgPrimary: '#0e0e10',
-    bgSecondary: '#1c1c1f',
-    bgScene: '#1c1c1f',
-    isLight: false,
-    textPrimary: '#e0f2ff',
-    textMuted: '#7fadcc',
-    accentColor: '#00e6ff',
-  },
-  {
-    id: 'openbitfun-tokyo-night',
-    bgPrimary: '#1a1b26',
-    bgSecondary: '#2f334d',
-    bgScene: '#24283b',
-    isLight: false,
-    textPrimary: '#c0caf5',
-    textMuted: '#9aa5ce',
-    accentColor: '#7aa2f7',
+    textPrimary: '#1c1917',
+    textMuted: '#574f47',
+    accentColor: '#ab4616',
   },
 ];
 
@@ -182,7 +96,7 @@ const APPEARANCES_BY_ID = new Map<string, StartupAppearanceEntry>(
 );
 
 export function getBuiltinStartupAppearance(id: string): StartupAppearanceEntry | undefined {
-  return APPEARANCES_BY_ID.get(id);
+  return APPEARANCES_BY_ID.get(migrateLegacyAppearanceId(id));
 }
 
 export function parseWindowsBuildNumber(release: string = os.release()): number {
@@ -296,11 +210,20 @@ export function loadStartupBootstrapState(options?: {
             : 'system';
         selectionId = rawSelection;
 
+        const temperature =
+          appearanceSection?.temperature === 'cool' || appearanceSection?.temperature === 'warm'
+            ? appearanceSection.temperature
+            : undefined;
+
         const resolvedId =
           rawSelection === 'system'
-            ? options?.shouldUseDarkColors
-              ? DEFAULT_DARK_APPEARANCE_ID
-              : DEFAULT_LIGHT_APPEARANCE_ID
+            ? temperature === 'cool'
+              ? options?.shouldUseDarkColors
+                ? COOL_DARK_APPEARANCE_ID
+                : COOL_LIGHT_APPEARANCE_ID
+              : options?.shouldUseDarkColors
+                ? DEFAULT_DARK_APPEARANCE_ID
+                : DEFAULT_LIGHT_APPEARANCE_ID
             : rawSelection;
 
         const matched = getBuiltinStartupAppearance(resolvedId);

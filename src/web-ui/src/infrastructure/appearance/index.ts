@@ -23,6 +23,8 @@ export * from './builtins/buildBuiltinAppearance';
 export * from './builtins/catalog';
 export * from './builtins/AppearancePalette';
 export * from './builtins/palettes';
+export * from './builtins/legacyThemeMigration';
+export * from './preferences/appearancePreferencesStore';
 export * from './flint/prismPreferences';
 export * from './builtins/startupAppearanceBootstrap';
 export * from './adapters/MonacoAppearanceAdapter';

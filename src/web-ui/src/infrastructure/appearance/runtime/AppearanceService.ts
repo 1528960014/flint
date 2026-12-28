@@ -4,9 +4,12 @@ import {
   builtinAppearanceCatalog,
   getBuiltinAppearance,
   getSystemAppearanceId,
+  getSystemMode,
 } from '../builtins/catalog';
 import { composeAppearancePackage } from '../builtins/composeAppearancePackage';
-import { FLINT_OBSIDIAN_ID } from '../builtins/flintPalette';
+import { isLegacyBuiltinAppearanceId, migrateLegacyAppearanceId } from '../builtins/legacyThemeMigration';
+import { getPrismTemperature, isPrismAppearanceId } from '../builtins/prismPalettes';
+import { appearancePreferencesStore } from '../preferences/appearancePreferencesStore';
 import type { FlintSkin } from '../flint/skinTypes';
 import type { AppearancePackageParser } from '../schema/AppearancePackageParser';
 import {
@@ -47,6 +50,8 @@ interface ApplySelectionOptions {
   publish: boolean;
   initializeRuntime?: boolean;
   force?: boolean;
+  temperatureHint?: 'cool' | 'warm';
+  skipTemperatureStoreSync?: boolean;
 }
 
 declare global {
@@ -133,6 +138,23 @@ function createEventId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function hasLocalStoredTemperature(): boolean {
+  try {
+    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return false;
+    for (const key of ['openbitfun:appearance:preferences', 'flint.appearance.prism.prefs.v2']) {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as { preferredTemperature?: unknown } | null;
+      if (parsed && (parsed.preferredTemperature === 'cool' || parsed.preferredTemperature === 'warm')) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export class AppearanceService {
   private snapshot: AppearanceServiceSnapshot = {
     initialized: false,
@@ -148,6 +170,11 @@ export class AppearanceService {
   private mutationQueue: Promise<void> = Promise.resolve();
   private systemMedia: MediaQueryList | null = null;
   private syncUnsubscribe: (() => void) | null = null;
+  private preferencesUnsubscribe: (() => void) | null = null;
+  private lastPreferredTemperature = appearancePreferencesStore.getState().preferredTemperature;
+  private committedPreferredTemperature = appearancePreferencesStore.getState().preferredTemperature;
+  private temperatureMutationEpoch = 0;
+  private suppressingTemperatureEvent = false;
   private reconciliationQueued = false;
   private activeSource: AppearanceSource | null = null;
   private previewingSkin = false;
@@ -169,6 +196,61 @@ export class AppearanceService {
       .catch(error => {
         log.error('Failed to follow system appearance', { error });
       });
+  };
+  private setLocalPreferredTemperature(temperature: 'cool' | 'warm'): void {
+    this.suppressingTemperatureEvent = true;
+    try {
+      appearancePreferencesStore.getState().setPreferredTemperature(temperature);
+      this.lastPreferredTemperature = temperature;
+      this.committedPreferredTemperature = temperature;
+    } finally {
+      this.suppressingTemperatureEvent = false;
+    }
+  }
+
+  private readonly handlePreferredTemperatureChange = () => {
+    if (this.suppressingTemperatureEvent) return;
+    const targetTemp = appearancePreferencesStore.getState().preferredTemperature;
+    if (targetTemp === this.lastPreferredTemperature) return;
+    this.lastPreferredTemperature = targetTemp;
+    if (this.previewingSkin || this.snapshot.selectedAppearanceId !== SYSTEM_APPEARANCE_ID) return;
+    const epoch = ++this.temperatureMutationEpoch;
+    void this.enqueueMutation(async () => {
+      if (this.previewingSkin || this.snapshot.selectedAppearanceId !== SYSTEM_APPEARANCE_ID) return;
+      const rollbackTemp = this.committedPreferredTemperature;
+      let hostTempWriteSucceeded = false;
+      try {
+        hostTempWriteSucceeded = await appearanceSelectionPersistence.writeTemperature(targetTemp);
+        await this.applySelectionTransaction(SYSTEM_APPEARANCE_ID, {
+          persist: false,
+          publish: false,
+          force: true,
+          temperatureHint: targetTemp,
+          skipTemperatureStoreSync: true,
+        });
+        this.committedPreferredTemperature = targetTemp;
+        if (epoch === this.temperatureMutationEpoch) {
+          this.setLocalPreferredTemperature(targetTemp);
+        }
+      } catch (error) {
+        if (hostTempWriteSucceeded) {
+          try {
+            await appearanceSelectionPersistence.writeTemperature(rollbackTemp);
+          } catch (rollbackError) {
+            log.error('Failed to roll back host appearance temperature', { error: rollbackError });
+          }
+        }
+        try {
+          this.setLocalPreferredTemperature(rollbackTemp);
+        } catch {
+          this.lastPreferredTemperature = rollbackTemp;
+          this.committedPreferredTemperature = rollbackTemp;
+        }
+        throw error;
+      }
+    }).catch(error => {
+      log.error('Failed to update system appearance temperature pair', { error });
+    });
   };
   private readonly handleWindowFocus = () => this.scheduleReconciliation();
   private readonly handleVisibilityChange = () => {
@@ -208,10 +290,11 @@ export class AppearanceService {
   }
 
   hasAppliedPendingSelection(id: AppearanceSelectionId): boolean {
-    if (this.snapshot.status !== 'applying' || this.snapshot.pendingSelectionId !== id) {
+    const normalizedId = migrateLegacyAppearanceId(id);
+    if (this.snapshot.status !== 'applying' || this.snapshot.pendingSelectionId !== normalizedId) {
       return false;
     }
-    const resolvedId = id === SYSTEM_APPEARANCE_ID ? getSystemAppearanceId() : id;
+    const resolvedId = normalizedId === SYSTEM_APPEARANCE_ID ? getSystemAppearanceId() : normalizedId;
     return this.runtime.getSnapshot()?.id === resolvedId;
   }
 
@@ -239,7 +322,8 @@ export class AppearanceService {
 
   async select(id: AppearanceSelectionId): Promise<void> {
     await this.initialize();
-    await this.enqueueMutation(() => this.applySelectionTransaction(id, {
+    const normalizedId = migrateLegacyAppearanceId(id);
+    await this.enqueueMutation(() => this.applySelectionTransaction(normalizedId, {
       persist: true,
       publish: true,
     }));
@@ -309,7 +393,7 @@ export class AppearanceService {
     parsed: StoredAppearancePackage,
     options: AppearanceImportOptions = {},
   ): Promise<AppearanceCatalogEntry> {
-    if (getBuiltinAppearance(parsed.manifest.id)) {
+    if (getBuiltinAppearance(parsed.manifest.id) || isLegacyBuiltinAppearanceId(parsed.manifest.id)) {
       throw new Error(`Imported appearance cannot replace a builtin appearance: ${parsed.manifest.id}`);
     }
     const marketOrigin = options.marketOrigin;
@@ -449,7 +533,9 @@ export class AppearanceService {
   async deletePackage(id: string): Promise<void> {
     await this.initialize();
     await this.enqueueMutation(async () => {
-      if (getBuiltinAppearance(id)) throw new Error(`Builtin appearance cannot be deleted: ${id}`);
+      if (getBuiltinAppearance(id) || isLegacyBuiltinAppearanceId(id)) {
+        throw new Error(`Builtin appearance cannot be deleted: ${id}`);
+      }
       const previousStored = await this.storage.get(id);
       const previousSnapshot = this.snapshot;
       const wasActive = previousSnapshot.selectedAppearanceId === id;
@@ -506,6 +592,8 @@ export class AppearanceService {
   async dispose(): Promise<void> {
     this.detachSystemListener();
     this.detachReconciliationListeners();
+    this.preferencesUnsubscribe?.();
+    this.preferencesUnsubscribe = null;
     this.syncUnsubscribe?.();
     this.syncUnsubscribe = null;
     this.syncPort.dispose?.();
@@ -515,12 +603,31 @@ export class AppearanceService {
 
   private async initializeInternal(deferCatalog: boolean): Promise<void> {
     this.attachSyncListener();
+    if (!this.preferencesUnsubscribe) {
+      this.preferencesUnsubscribe = appearancePreferencesStore.subscribe(this.handlePreferredTemperatureChange);
+    }
     const bootstrap = consumeBootstrapAppearance();
     const configuredSelection = bootstrap.selection
       ?? await appearanceSelectionPersistence.read();
-    const selected = typeof configuredSelection === 'string' && configuredSelection.trim()
+    const rawSelected = typeof configuredSelection === 'string' && configuredSelection.trim()
       ? configuredSelection.trim()
       : SYSTEM_APPEARANCE_ID;
+    const selected = migrateLegacyAppearanceId(rawSelected);
+    let initialTemperatureHint: 'cool' | 'warm' | undefined;
+    if (configuredSelection === SYSTEM_APPEARANCE_ID && !hasLocalStoredTemperature()) {
+      const hostTemp = await appearanceSelectionPersistence.readTemperature().catch(error => {
+        log.warn('Failed to read host appearance temperature during cold start', { error });
+        return undefined;
+      });
+      if (hostTemp) {
+        initialTemperatureHint = hostTemp;
+      } else if (bootstrap.resolvedId && isPrismAppearanceId(bootstrap.resolvedId)) {
+        initialTemperatureHint = getPrismTemperature(bootstrap.resolvedId);
+      }
+    } else if (selected === SYSTEM_APPEARANCE_ID && !hasLocalStoredTemperature()
+      && bootstrap.resolvedId && isPrismAppearanceId(bootstrap.resolvedId)) {
+      initialTemperatureHint = getPrismTemperature(bootstrap.resolvedId);
+    }
     this.persistedSelectionId = selected;
     try {
       await this.applySelectionTransaction(selected, {
@@ -528,6 +635,7 @@ export class AppearanceService {
         publish: false,
         initializeRuntime: true,
         force: true,
+        temperatureHint: initialTemperatureHint,
       });
       if (bootstrap.resolvedId && bootstrap.resolvedId !== this.snapshot.resolvedAppearanceId) {
         log.debug('Desktop bootstrap appearance differed from the initialized runtime appearance', {
@@ -567,7 +675,9 @@ export class AppearanceService {
     options: ApplySelectionOptions,
   ): Promise<void> {
     const wasPreview = this.previewingSkin;
-    const resolvedId = selected === SYSTEM_APPEARANCE_ID ? getSystemAppearanceId() : selected;
+    const resolvedId = selected === SYSTEM_APPEARANCE_ID
+      ? getSystemAppearanceId(options.temperatureHint)
+      : selected;
     const unchanged = this.snapshot.initialized
       && this.snapshot.selectedAppearanceId === selected
       && this.snapshot.resolvedAppearanceId === resolvedId
@@ -581,9 +691,19 @@ export class AppearanceService {
     const previousSnapshot = this.snapshot;
     const previousSource = this.activeSource;
     const previousPersistedSelectionId = this.persistedSelectionId;
+    const previousPreferredTemperature = this.lastPreferredTemperature;
+    const nextTemperature = options.temperatureHint ?? (
+      isPrismAppearanceId(selected)
+        ? getPrismTemperature(selected)
+        : selected === SYSTEM_APPEARANCE_ID
+          ? previousPreferredTemperature
+          : null
+    );
     this.setApplying(selected);
     let runtimeApplied = false;
     let persistenceAttempted = false;
+    let temperatureWriteSucceeded = false;
+    let temperatureCommitted = false;
     try {
       const current = options.initializeRuntime
         ? (resolved.skinCss === undefined
@@ -595,6 +715,15 @@ export class AppearanceService {
         persistenceAttempted = true;
         await appearanceSelectionPersistence.write(selected);
         this.persistedSelectionId = selected;
+        if (nextTemperature !== null) {
+          temperatureWriteSucceeded = await appearanceSelectionPersistence.writeTemperature(nextTemperature);
+        }
+      }
+      if (!options.skipTemperatureStoreSync && nextTemperature !== null && nextTemperature !== this.lastPreferredTemperature) {
+        this.setLocalPreferredTemperature(nextTemperature);
+        temperatureCommitted = true;
+      } else if (!options.skipTemperatureStoreSync && nextTemperature !== null) {
+        this.committedPreferredTemperature = nextTemperature;
       }
       this.activeSource = resolved;
       this.previewingSkin = false;
@@ -612,6 +741,20 @@ export class AppearanceService {
       if (options.publish) await this.publishSelection(selected);
     } catch (error) {
       const compensationErrors: string[] = [];
+      if (temperatureCommitted) {
+        try {
+          this.setLocalPreferredTemperature(previousPreferredTemperature);
+        } catch {
+          this.lastPreferredTemperature = previousPreferredTemperature;
+        }
+      }
+      if (temperatureWriteSucceeded) {
+        try {
+          await appearanceSelectionPersistence.writeTemperature(previousPreferredTemperature);
+        } catch (rollbackError) {
+          compensationErrors.push(`temperature rollback failed: ${errorMessage(rollbackError)}`);
+        }
+      }
       if (persistenceAttempted && previousPersistedSelectionId !== null) {
         try {
           await appearanceSelectionPersistence.write(previousPersistedSelectionId);
@@ -695,7 +838,7 @@ export class AppearanceService {
       pkg = skinPackage(
         stored.manifest.id,
         skin,
-        resolveSkinMode(skin, getSystemAppearanceId() === FLINT_OBSIDIAN_ID ? 'dark' : 'light'),
+        resolveSkinMode(skin, getSystemMode()),
       );
     } else {
       pkg = composeAppearancePackage(stored.manifest);
@@ -782,9 +925,10 @@ export class AppearanceService {
 
   private async reconcileExternalState(): Promise<void> {
     const configuredSelection = await appearanceSelectionPersistence.read();
-    const selected = typeof configuredSelection === 'string' && configuredSelection.trim()
+    const rawSelected = typeof configuredSelection === 'string' && configuredSelection.trim()
       ? configuredSelection.trim()
       : SYSTEM_APPEARANCE_ID;
+    const selected = migrateLegacyAppearanceId(rawSelected);
     const appearances = await this.loadCatalog();
     this.persistedSelectionId = selected;
     if (!appearanceCatalogsEqual(this.snapshot.appearances, appearances)
@@ -853,9 +997,10 @@ export class AppearanceService {
 
   private async applySyncEvent(event: AppearanceCommittedEvent): Promise<void> {
     if (event.kind === 'selection-changed') {
-      this.persistedSelectionId = event.selectionId;
+      const normalizedSelection = migrateLegacyAppearanceId(event.selectionId);
+      this.persistedSelectionId = normalizedSelection;
       try {
-        await this.applySelectionTransaction(event.selectionId, {
+        await this.applySelectionTransaction(normalizedSelection, {
           persist: false,
           publish: false,
           force: true,
@@ -869,9 +1014,9 @@ export class AppearanceService {
         this.setSnapshot({
           ...this.snapshot,
           status: 'degraded',
-          unavailableSelectionId: event.selectionId === SYSTEM_APPEARANCE_ID
+          unavailableSelectionId: normalizedSelection === SYSTEM_APPEARANCE_ID
             ? undefined
-            : event.selectionId,
+            : normalizedSelection,
           lastError: errorMessage(error),
         });
       }

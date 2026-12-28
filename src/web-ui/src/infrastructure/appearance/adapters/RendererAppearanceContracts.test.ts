@@ -79,7 +79,7 @@ describe('renderer appearance contracts', () => {
 
   it('passes the projected light theme to Monaco defineTheme', async () => {
     const settings = builtinAppearancePackages
-      .find(pkg => pkg.id === 'openbitfun-light')
+      .find(pkg => pkg.id === 'flint-prism-crystal')
       ?.renderers?.monaco?.settings;
     expect(settings).toBeDefined();
 
@@ -97,7 +97,7 @@ describe('renderer appearance contracts', () => {
     const adapter = new MonacoAppearanceAdapter();
     await adapter.apply(settings!, undefined, {
       revision: 1,
-      appearanceId: 'openbitfun-light',
+      appearanceId: 'flint-prism-crystal',
       mode: 'light',
       globals: {},
       assets: {},
@@ -105,18 +105,18 @@ describe('renderer appearance contracts', () => {
 
     expect(() => adapter.attachMonaco(monaco)).not.toThrow();
     expect(defineTheme).toHaveBeenCalledOnce();
-    expect(receivedTheme?.colors['editor.foreground']).toBe('#333333');
-    expect(receivedTheme?.colors['editor.selectionBackground']).toBe('#101a2724');
+    expect(receivedTheme?.colors['editor.foreground']).toBe('#101828');
+    expect(receivedTheme?.colors['editor.selectionBackground']).toMatch(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i);
   });
 
   it('reuses the runtime theme for new views while applying same-id appearance updates', async () => {
-    const settings = builtinAppearancePackages.find(pkg => pkg.id === 'openbitfun-light')!.renderers!.monaco!.settings;
-    const nextSettings = { ...builtinAppearancePackages.find(pkg => pkg.id === 'openbitfun-dark')!.renderers!.monaco!.settings,
+    const settings = builtinAppearancePackages.find(pkg => pkg.id === 'flint-prism-crystal')!.renderers!.monaco!.settings;
+    const nextSettings = { ...builtinAppearancePackages.find(pkg => pkg.id === 'flint-prism-obsidian')!.renderers!.monaco!.settings,
       id: settings.id };
     const editor = { updateOptions: vi.fn() };
     const defineTheme = vi.fn(), setTheme = vi.fn();
     const monaco = { editor: { defineTheme, setTheme, getEditors: () => [editor] } } as unknown as typeof Monaco;
-    const context = { revision: 1, appearanceId: 'openbitfun-light', mode: 'light' as const, globals: {}, assets: {} };
+    const context = { revision: 1, appearanceId: 'flint-prism-crystal', mode: 'light' as const, globals: {}, assets: {} };
     const adapter = new MonacoAppearanceAdapter();
     await adapter.apply(settings, undefined, context);
     for (let view = 0; view < 4; view++) expect(adapter.attachMonaco(monaco)).toBe(settings.id);
@@ -134,10 +134,10 @@ describe('renderer appearance contracts', () => {
   });
 
   it('applies the current theme to a replacement runtime and retries a failed attachment', async () => {
-    const settings = builtinAppearancePackages.find(pkg => pkg.id === 'openbitfun-light')!.renderers!.monaco!.settings;
+    const settings = builtinAppearancePackages.find(pkg => pkg.id === 'flint-prism-crystal')!.renderers!.monaco!.settings;
     const adapter = new MonacoAppearanceAdapter();
     await adapter.apply(settings, undefined, {
-      revision: 1, appearanceId: 'openbitfun-light', mode: 'light', globals: {}, assets: {},
+      revision: 1, appearanceId: 'flint-prism-crystal', mode: 'light', globals: {}, assets: {},
     });
     const first = { editor: { defineTheme: vi.fn(), setTheme: vi.fn(), getEditors: () => [] } };
     adapter.attachMonaco(first as unknown as typeof Monaco);

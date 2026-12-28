@@ -847,18 +847,22 @@ pub struct NotificationConfig {
     pub enable_startup_tips: bool,
 }
 
-/// Web UI appearance configuration. Rust stores only the selected package id.
+/// Web UI appearance configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     /// Selected appearance/theme ID or `system`.
     pub selection: String,
+    /// Optional color temperature hint (`cool` | `warm`) for `system` first-paint pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<String>,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             selection: "system".to_string(),
+            temperature: None,
         }
     }
 }

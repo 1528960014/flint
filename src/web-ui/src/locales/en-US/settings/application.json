@@ -53,44 +53,8 @@
     "languageRowHint": "Choose one language pack as the active UI language.",
     "appearanceRowHint": "Choose the interface appearance.",
     "systemAppearance": "Match system",
-    "systemAppearanceDescription": "Switch between light and dark themes with the system",
+    "systemAppearanceDescription": "Automatically switch light and dark within the paired color temperature",
     "presets": {
-      "openbitfun-dark": {
-        "name": "Dark",
-        "description": "Default dark appearance"
-      },
-      "openbitfun-light": {
-        "name": "Light",
-        "description": "Light appearance - Crisp white surfaces, soft neutral grays, and deep navy actions"
-      },
-      "openbitfun-monochrome": {
-        "name": "Black & White",
-        "description": "Black-and-white contrast appearance - Deep black chrome, bright white workspace, and soft neutral blocks"
-      },
-      "openbitfun-midnight": {
-        "name": "Midnight",
-        "description": "Midnight gray dark appearance - Professional and elegant, inspired by JetBrains IDE"
-      },
-      "openbitfun-china-style": {
-        "name": "Ink Charm",
-        "description": "Chinese style appearance - Rice paper and ink, blue and vermilion, warm and elegant"
-      },
-      "openbitfun-china-night": {
-        "name": "Ink Night",
-        "description": "Chinese dark appearance - Starlit ink night, moonlight like water, serene and elegant"
-      },
-      "openbitfun-cyber": {
-        "name": "Cyber",
-        "description": "Tech-style appearance - Deep black hole, neon future, ultimate tech aesthetics"
-      },
-      "openbitfun-slate": {
-        "name": "Slate",
-        "description": "Slate gray geometric appearance - Deep immersion, high contrast grayscale aesthetics"
-      },
-      "openbitfun-tokyo-night": {
-        "name": "Tokyo Night",
-        "description": "Popular Tokyo Night palette - Indigo night, blue and violet highlights"
-      },
       "flint-prism-obsidian": {
         "name": "Prism Obsidian",
         "description": "Optical dark theme - Smoked neutral obsidian with specular edges and cobalt highlights"

@@ -12,6 +12,7 @@ import type {
 import { APPEARANCE_SCHEMA_VERSION } from '../types';
 import type { AppearanceRuntime } from './AppearanceRuntime';
 import { AppearanceService, consumeBootstrapAppearance } from './AppearanceService';
+import { appearancePreferencesStore } from '../preferences/appearancePreferencesStore';
 import { activateSurface } from '@/infrastructure/peer-device/deviceSurface';
 
 const configMocks = vi.hoisted(() => ({
@@ -46,6 +47,13 @@ function resolved(pkg: AppearancePackage, revision: number): ResolvedAppearance 
   };
 }
 
+const activeServices: AppearanceService[] = [];
+
+function trackService(service: AppearanceService): AppearanceService {
+  activeServices.push(service);
+  return service;
+}
+
 function createService() {
   let revision = 0;
   let snapshot: ResolvedAppearance | null = null;
@@ -64,10 +72,11 @@ function createService() {
   } as unknown as AppearanceRuntime;
   const parser = {} as AppearancePackageParser;
   const storage = new MemoryAppearanceStorage();
+  const service = trackService(new AppearanceService(runtime, parser, storage));
   return {
     runtime,
     storage,
-    service: new AppearanceService(runtime, parser, storage),
+    service,
   };
 }
 
@@ -102,6 +111,7 @@ describe('AppearanceService', () => {
     configMocks.controllerInvoke.mockReset();
     configMocks.desktop = false;
     activateSurface('local');
+    appearancePreferencesStore.getState().reset();
     delete globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__;
     delete globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__;
     vi.stubGlobal('window', {
@@ -113,7 +123,8 @@ describe('AppearanceService', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(activeServices.splice(0).map(service => service.dispose()));
     activateSurface('local');
     vi.unstubAllGlobals();
     delete globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__;
@@ -121,21 +132,21 @@ describe('AppearanceService', () => {
   });
 
   it('uses and consumes the desktop bootstrap selection before reading config', async () => {
-    globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__ = 'openbitfun-dark';
-    globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__ = 'openbitfun-dark';
+    globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__ = 'flint-prism-obsidian';
+    globalThis.__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__ = 'flint-prism-obsidian';
     const { runtime, service } = createService();
 
     await service.initialize();
 
     expect(configMocks.getConfig).not.toHaveBeenCalled();
     expect(runtime.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'openbitfun-dark' }),
+      expect.objectContaining({ id: 'flint-prism-obsidian' }),
       {},
     );
     expect(service.getSnapshot()).toMatchObject({
       initialized: true,
-      selectedAppearanceId: 'openbitfun-dark',
-      resolvedAppearanceId: 'openbitfun-dark',
+      selectedAppearanceId: 'flint-prism-obsidian',
+      resolvedAppearanceId: 'flint-prism-obsidian',
     });
     expect(Object.prototype.hasOwnProperty.call(globalThis, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_ID__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(globalThis, '__OPENBITFUN_BOOTSTRAP_APPEARANCE_SELECTION__')).toBe(false);
@@ -252,19 +263,19 @@ describe('AppearanceService', () => {
     const { service } = createService();
     await service.initialize();
 
-    await service.select('openbitfun-dark');
+    await service.select('flint-prism-obsidian');
 
-    expect(configMocks.setConfig).toHaveBeenCalledWith('appearance.selection', 'openbitfun-dark');
+    expect(configMocks.setConfig).toHaveBeenCalledWith('appearance.selection', 'flint-prism-obsidian');
     expect(service.getSnapshot()).toMatchObject({
-      selectedAppearanceId: 'openbitfun-dark',
-      resolvedAppearanceId: 'openbitfun-dark',
+      selectedAppearanceId: 'flint-prism-obsidian',
+      resolvedAppearanceId: 'flint-prism-obsidian',
     });
   });
 
-  it.each(['openbitfun-light', 'openbitfun-dark', 'system', 'sample.local'])(
+  it.each(['flint-prism-crystal', 'flint-prism-obsidian', 'system', 'sample.local'])(
     'keeps the local appearance %s after peer switches and window focus', async selection => {
       configMocks.desktop = true;
-      configMocks.getConfig.mockResolvedValue('openbitfun-light'); // The peer's setting must never win.
+      configMocks.getConfig.mockResolvedValue('flint-prism-crystal'); // The peer's setting must never win.
       configMocks.controllerInvoke.mockResolvedValue(selection);
       let focusListener: (() => void) | undefined;
       let systemListener: (() => void) | undefined;
@@ -297,7 +308,7 @@ describe('AppearanceService', () => {
       if (selection === 'system') {
         media.matches = true;
         systemListener?.();
-        await vi.waitFor(() => expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-obsidian'));
+        await vi.waitFor(() => expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-warm'));
       }
       expect(configMocks.getConfig).not.toHaveBeenCalled();
       expect(configMocks.setConfig).not.toHaveBeenCalled();
@@ -312,34 +323,34 @@ describe('AppearanceService', () => {
     configMocks.desktop = true;
     const pending = deferred<void>();
     configMocks.controllerInvoke.mockImplementation((command: string) => command === 'get_config'
-      ? Promise.resolve('openbitfun-dark') : pending.promise);
+      ? Promise.resolve('flint-prism-obsidian') : pending.promise);
     const { service } = createService();
     await service.initialize();
     activateSurface('peer-a');
-    const write = service.select('openbitfun-light');
+    const write = service.select('flint-prism-crystal');
     await vi.waitFor(() => expect(configMocks.controllerInvoke).toHaveBeenCalledWith('set_config', {
-      request: { path: 'appearance.selection', value: 'openbitfun-light' },
+      request: { path: 'appearance.selection', value: 'flint-prism-crystal' },
     }));
     activateSurface('peer-b');
     pending.resolve();
     await write;
-    expect(service.getSnapshot().selectedAppearanceId).toBe('openbitfun-light');
+    expect(service.getSnapshot().selectedAppearanceId).toBe('flint-prism-crystal');
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     await service.dispose();
   });
 
   it('rolls a failed peer-mode theme save back on the controller without writing peer config', async () => {
     configMocks.desktop = true;
-    configMocks.controllerInvoke.mockResolvedValueOnce('openbitfun-dark')
+    configMocks.controllerInvoke.mockResolvedValueOnce('flint-prism-obsidian')
       .mockRejectedValueOnce(new Error('Local settings are read-only'))
       .mockResolvedValueOnce(undefined);
     const { service } = createService();
     await service.initialize();
     activateSurface('peer-a');
-    await expect(service.select('openbitfun-light')).rejects.toThrow('Local settings are read-only');
-    expect(service.getSnapshot().selectedAppearanceId).toBe('openbitfun-dark');
+    await expect(service.select('flint-prism-crystal')).rejects.toThrow('Local settings are read-only');
+    expect(service.getSnapshot().selectedAppearanceId).toBe('flint-prism-obsidian');
     expect(configMocks.controllerInvoke).toHaveBeenLastCalledWith('set_config', {
-      request: { path: 'appearance.selection', value: 'openbitfun-dark' },
+      request: { path: 'appearance.selection', value: 'flint-prism-obsidian' },
     });
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     await service.dispose();
@@ -365,24 +376,24 @@ describe('AppearanceService', () => {
     const { service } = createService();
     await service.initialize();
 
-    const selection = service.select('openbitfun-dark');
+    const selection = service.select('flint-prism-obsidian');
     await vi.waitFor(() => expect(configMocks.setConfig).toHaveBeenCalledOnce());
 
     expect(service.getSnapshot()).toMatchObject({
       status: 'applying',
       selectedAppearanceId: 'system',
-      pendingSelectionId: 'openbitfun-dark',
+      pendingSelectionId: 'flint-prism-obsidian',
     });
-    expect(service.hasAppliedPendingSelection('openbitfun-dark')).toBe(true);
-    expect(service.hasAppliedPendingSelection('openbitfun-light')).toBe(false);
+    expect(service.hasAppliedPendingSelection('flint-prism-obsidian')).toBe(true);
+    expect(service.hasAppliedPendingSelection('flint-prism-crystal')).toBe(false);
 
     pendingWrite.resolve(undefined);
     await selection;
-    expect(service.hasAppliedPendingSelection('openbitfun-dark')).toBe(false);
+    expect(service.hasAppliedPendingSelection('flint-prism-obsidian')).toBe(false);
   });
 
   it('reconciles externally persisted selections without writing them again', async () => {
-    configMocks.getConfig.mockResolvedValueOnce('system').mockResolvedValueOnce('openbitfun-dark');
+    configMocks.getConfig.mockResolvedValueOnce('system').mockResolvedValueOnce('flint-prism-obsidian');
     const { service } = createService();
     await service.initialize();
 
@@ -390,8 +401,8 @@ describe('AppearanceService', () => {
 
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     expect(service.getSnapshot()).toMatchObject({
-      selectedAppearanceId: 'openbitfun-dark',
-      resolvedAppearanceId: 'openbitfun-dark',
+      selectedAppearanceId: 'flint-prism-obsidian',
+      resolvedAppearanceId: 'flint-prism-obsidian',
     });
   });
 
@@ -403,14 +414,14 @@ describe('AppearanceService', () => {
 
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     expect(runtime.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'flint-paper' }),
+      expect.objectContaining({ id: 'flint-prism-alabaster' }),
       {},
     );
     expect(service.getSnapshot()).toMatchObject({
       selectedAppearanceId: 'system',
       persistedSelectionId: 'missing-appearance',
       unavailableSelectionId: 'missing-appearance',
-      resolvedAppearanceId: 'flint-paper',
+      resolvedAppearanceId: 'flint-prism-alabaster',
       status: 'degraded',
     });
   });
@@ -430,7 +441,7 @@ describe('AppearanceService', () => {
     };
     const { runtime } = createService();
     const parser = { parse: vi.fn(async () => stored) } as unknown as AppearancePackageParser;
-    const service = new AppearanceService(runtime, parser, storage);
+    const service = trackService(new AppearanceService(runtime, parser, storage));
 
     await service.initialize();
     expect(service.getSnapshot()).toMatchObject({
@@ -478,7 +489,7 @@ describe('AppearanceService', () => {
         .mockResolvedValueOnce(replacement),
     } as unknown as AppearancePackageParser;
     const { runtime } = createService();
-    const service = new AppearanceService(runtime, parser, storage);
+    const service = trackService(new AppearanceService(runtime, parser, storage));
     const origin: AppearanceMarketOrigin = {
       listingId: 'listing-1',
       slug: 'market-theme',
@@ -522,7 +533,7 @@ describe('AppearanceService', () => {
     };
     const parser = { parse: vi.fn(async () => parsed) } as unknown as AppearancePackageParser;
     const { runtime } = createService();
-    const service = new AppearanceService(runtime, parser, storage);
+    const service = trackService(new AppearanceService(runtime, parser, storage));
     await service.initialize();
 
     await expect(service.importPackage(new ArrayBuffer(4), {
@@ -558,7 +569,7 @@ describe('AppearanceService', () => {
     await storage.put(unsupported);
     const parser = { parse: vi.fn() } as unknown as AppearancePackageParser;
     const { runtime } = createService();
-    const service = new AppearanceService(runtime, parser, storage);
+    const service = trackService(new AppearanceService(runtime, parser, storage));
 
     await service.initialize();
 
@@ -574,22 +585,22 @@ describe('AppearanceService', () => {
     await service.initialize();
     configMocks.setConfig.mockRejectedValueOnce(new Error('config unavailable'));
 
-    await expect(service.select('openbitfun-dark')).rejects.toThrow('config unavailable');
+    await expect(service.select('flint-prism-obsidian')).rejects.toThrow('config unavailable');
 
     expect(runtime.applyPackage).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ id: 'openbitfun-dark' }),
+      expect.objectContaining({ id: 'flint-prism-obsidian' }),
       {},
     );
     expect(runtime.applyPackage).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ id: 'flint-paper' }),
+      expect.objectContaining({ id: 'flint-prism-alabaster' }),
       {},
     );
     expect(service.getSnapshot()).toMatchObject({
       status: 'ready',
       selectedAppearanceId: 'system',
-      resolvedAppearanceId: 'flint-paper',
+      resolvedAppearanceId: 'flint-prism-alabaster',
     });
   });
 
@@ -602,8 +613,8 @@ describe('AppearanceService', () => {
     const { runtime, service } = createService();
     await service.initialize();
 
-    const first = service.select('openbitfun-dark');
-    const second = service.select('openbitfun-light');
+    const first = service.select('flint-prism-obsidian');
+    const second = service.select('flint-prism-crystal');
     await vi.waitFor(() => expect(configMocks.setConfig).toHaveBeenCalledTimes(1));
     expect(runtime.applyPackage).toHaveBeenCalledTimes(1);
 
@@ -611,13 +622,13 @@ describe('AppearanceService', () => {
     await Promise.all([first, second]);
 
     expect(configMocks.setConfig.mock.calls).toEqual([
-      ['appearance.selection', 'openbitfun-dark'],
-      ['appearance.selection', 'openbitfun-light'],
+      ['appearance.selection', 'flint-prism-obsidian'],
+      ['appearance.selection', 'flint-prism-crystal'],
     ]);
     expect(service.getSnapshot()).toMatchObject({
       status: 'ready',
-      selectedAppearanceId: 'openbitfun-light',
-      resolvedAppearanceId: 'openbitfun-light',
+      selectedAppearanceId: 'flint-prism-crystal',
+      resolvedAppearanceId: 'flint-prism-crystal',
     });
   });
 
@@ -689,21 +700,21 @@ describe('AppearanceService', () => {
         getSnapshot: vi.fn(() => null),
         dispose: vi.fn(async () => undefined),
       } as unknown as AppearanceRuntime;
-      return new AppearanceService(runtime, {} as AppearancePackageParser, storage, syncPort);
+      return trackService(new AppearanceService(runtime, {} as AppearancePackageParser, storage, syncPort));
     };
     const first = createSyncedService();
     const second = createSyncedService();
     await Promise.all([first.initialize(), second.initialize()]);
 
-    await first.select('openbitfun-dark');
+    await first.select('flint-prism-obsidian');
     await vi.waitFor(() => {
-      expect(second.getSnapshot().selectedAppearanceId).toBe('openbitfun-dark');
+      expect(second.getSnapshot().selectedAppearanceId).toBe('flint-prism-obsidian');
     });
 
     expect(configMocks.setConfig).toHaveBeenCalledTimes(1);
     expect(second.getSnapshot()).toMatchObject({
       status: 'ready',
-      resolvedAppearanceId: 'openbitfun-dark',
+      resolvedAppearanceId: 'flint-prism-obsidian',
     });
   });
 
@@ -730,7 +741,7 @@ describe('AppearanceService', () => {
         getSnapshot: vi.fn(() => null),
         dispose: vi.fn(async () => undefined),
       } as unknown as AppearanceRuntime;
-      return new AppearanceService(runtime, parser, storage, syncPort);
+      return trackService(new AppearanceService(runtime, parser, storage, syncPort));
     };
     const first = createWindowService({
       parse: vi.fn(async () => stored),
@@ -785,7 +796,7 @@ describe('AppearanceService', () => {
       dispose: vi.fn(async () => undefined),
     } as unknown as AppearanceRuntime;
     const parser = { parse: vi.fn(async () => newPackage) } as unknown as AppearancePackageParser;
-    const service = new AppearanceService(runtime, parser, storage);
+    const service = trackService(new AppearanceService(runtime, parser, storage));
     await service.initialize();
     vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('storage unavailable'));
 
@@ -817,7 +828,7 @@ describe('AppearanceService', () => {
     await storage.put(stored);
     configMocks.getConfig.mockResolvedValue('system');
     const { runtime } = createService();
-    const service = new AppearanceService(runtime, {} as AppearancePackageParser, storage);
+    const service = trackService(new AppearanceService(runtime, {} as AppearancePackageParser, storage));
     await service.initialize();
     vi.spyOn(storage, 'listCatalog').mockRejectedValueOnce(new Error('catalog unavailable'));
 
@@ -846,7 +857,7 @@ describe('AppearanceService', () => {
     await storage.put(stored);
     configMocks.getConfig.mockResolvedValue('sample.active-delete');
     const { runtime } = createService();
-    const service = new AppearanceService(runtime, {} as AppearancePackageParser, storage);
+    const service = trackService(new AppearanceService(runtime, {} as AppearancePackageParser, storage));
     await service.initialize();
     configMocks.setConfig
       .mockRejectedValueOnce(new Error('config unavailable'))
@@ -897,7 +908,7 @@ describe('AppearanceService', () => {
       getSnapshot: vi.fn(() => runtimeSnapshot),
       dispose: vi.fn(async () => undefined),
     } as unknown as AppearanceRuntime;
-    const service = new AppearanceService(runtime, {} as AppearancePackageParser, storage);
+    const service = trackService(new AppearanceService(runtime, {} as AppearancePackageParser, storage));
     await service.initialize();
     configMocks.setConfig
       .mockRejectedValueOnce(new Error('config unavailable'))
@@ -909,8 +920,8 @@ describe('AppearanceService', () => {
     expect(service.getSnapshot()).toMatchObject({
       status: 'degraded',
       selectedAppearanceId: 'system',
-      resolvedAppearanceId: 'flint-paper',
-      current: expect.objectContaining({ id: 'flint-paper' }),
+      resolvedAppearanceId: 'flint-prism-alabaster',
+      current: expect.objectContaining({ id: 'flint-prism-alabaster' }),
     });
   });
 
@@ -927,19 +938,19 @@ describe('AppearanceService', () => {
       }),
       removeEventListener: vi.fn(),
     });
-    configMocks.getConfig.mockResolvedValueOnce('system').mockResolvedValueOnce('openbitfun-dark');
+    configMocks.getConfig.mockResolvedValueOnce('system').mockResolvedValueOnce('flint-prism-obsidian');
     const { service } = createService();
     await service.initialize();
 
     focusListener?.();
     await vi.waitFor(() => {
-      expect(service.getSnapshot().selectedAppearanceId).toBe('openbitfun-dark');
+      expect(service.getSnapshot().selectedAppearanceId).toBe('flint-prism-obsidian');
     });
 
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     expect(service.getSnapshot()).toMatchObject({
       status: 'ready',
-      resolvedAppearanceId: 'openbitfun-dark',
+      resolvedAppearanceId: 'flint-prism-obsidian',
     });
   });
 
@@ -1038,7 +1049,7 @@ describe('AppearanceService', () => {
     expect(configMocks.setConfig).not.toHaveBeenCalled();
     expect(await storage.listCatalog()).toEqual([]);
     await service.cancelSkinPreview();
-    expect(runtime.getSnapshot()).toMatchObject({ id: 'flint-paper' });
+    expect(runtime.getSnapshot()).toMatchObject({ id: 'flint-prism-alabaster' });
 
     const id = 'flint-skin.example';
     await service.importSkin(skin, id);
@@ -1051,6 +1062,357 @@ describe('AppearanceService', () => {
     media.matches = true;
     change?.();
     await vi.waitFor(() => expect(service.getSnapshot().current).toMatchObject({ id, mode: 'dark' }));
+    await service.dispose();
+  });
+
+  it('smoothly migrates legacy builtin theme ids on startup without entering degraded state', async () => {
+    configMocks.getConfig.mockResolvedValue('openbitfun-tokyo-night');
+    const { service } = createService();
+    await service.initialize();
+
+    expect(service.getSnapshot()).toMatchObject({
+      status: 'ready',
+      selectedAppearanceId: 'flint-prism-obsidian',
+      resolvedAppearanceId: 'flint-prism-obsidian',
+    });
+    expect(service.getSnapshot().unavailableSelectionId).toBeUndefined();
+    expect(appearancePreferencesStore.getState().preferredTemperature).toBe('cool');
+    await service.dispose();
+  });
+
+  it('switches system appearance within the same color temperature pair', async () => {
+    configMocks.getConfig.mockResolvedValue('system');
+    let systemListener: (() => void) | undefined;
+    const media = {
+      matches: false,
+      addEventListener: vi.fn((_type: string, listener: () => void) => { systemListener = listener; }),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('window', { matchMedia: () => media });
+
+    const { service } = createService();
+    await service.initialize();
+    expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-alabaster');
+
+    // Switch to cool pair while staying on system
+    appearancePreferencesStore.getState().setPreferredTemperature('cool');
+    await vi.waitFor(() => expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-crystal'));
+
+    media.matches = true;
+    systemListener?.();
+    await vi.waitFor(() => expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-obsidian'));
+
+    // Switch back to warm pair while OS stays dark
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    await vi.waitFor(() => expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-warm'));
+    await service.dispose();
+  });
+
+  it('keeps previous preferredTemperature when selecting a cool theme fails persistence', async () => {
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    configMocks.getConfig.mockResolvedValue('flint-prism-alabaster');
+    configMocks.setConfig.mockRejectedValueOnce(new Error('disk full'));
+    const { service } = createService();
+    await service.initialize();
+
+    await expect(service.select('flint-prism-obsidian')).rejects.toThrow('disk full');
+
+    expect(appearancePreferencesStore.getState().preferredTemperature).toBe('warm');
+    expect(service.getSnapshot()).toMatchObject({
+      status: 'ready',
+      selectedAppearanceId: 'flint-prism-alabaster',
+      resolvedAppearanceId: 'flint-prism-alabaster',
+    });
+    await service.dispose();
+  });
+
+  it('rejects importing or deleting retired legacy builtin theme ids', async () => {
+    configMocks.getConfig.mockResolvedValue('system');
+    const storage = new MemoryAppearanceStorage();
+    const retiredPackage: StoredAppearancePackage = {
+      manifest: {
+        schema: 'openbitfun.appearance',
+        schemaVersion: APPEARANCE_SCHEMA_VERSION,
+        id: 'openbitfun-dark',
+        name: 'Shadowed Legacy',
+        version: '1.0.0',
+        mode: 'dark',
+      },
+      archive: new ArrayBuffer(1),
+      archiveSchemaVersion: APPEARANCE_SCHEMA_VERSION,
+      assets: {},
+      importedAt: '2026-12-28T00:00:00.000Z',
+    };
+    const { runtime } = createService();
+    const parser = { parse: vi.fn(async () => retiredPackage) } as unknown as AppearancePackageParser;
+    const service = new AppearanceService(runtime, parser, storage);
+    await service.initialize();
+
+    await expect(service.importPackage(new ArrayBuffer(1)))
+      .rejects.toThrow('cannot replace a builtin appearance: openbitfun-dark');
+    await expect(service.deletePackage('openbitfun-dark'))
+      .rejects.toThrow('Builtin appearance cannot be deleted: openbitfun-dark');
+    await service.dispose();
+  });
+
+  it.each(['flint-prism-crystal', 'flint-prism-obsidian'] as const)(
+    'persists cool temperature when legacy %s user switches to system and restarts',
+    async legacyCoolId => {
+      configMocks.desktop = true;
+      let persistedSelection = legacyCoolId as string;
+      let persistedTemperature: string | undefined;
+      configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string; value?: string } }) => {
+        if (command === 'get_config' && args?.request?.path === 'appearance.selection') {
+          return persistedSelection;
+        }
+        if (command === 'set_config' && args?.request?.path === 'appearance.selection') {
+          persistedSelection = String(args.request.value);
+          return undefined;
+        }
+        if (command === 'set_config' && args?.request?.path === 'appearance.temperature') {
+          persistedTemperature = String(args.request.value);
+          return undefined;
+        }
+        return undefined;
+      });
+
+      const first = createService();
+      await first.service.initialize();
+      expect(appearancePreferencesStore.getState().preferredTemperature).toBe('cool');
+
+      await first.service.select('system');
+      expect(persistedSelection).toBe('system');
+      expect(persistedTemperature).toBe('cool');
+      await first.service.dispose();
+
+      // 模拟重启后 OS 处于暗色模式，系统配对仍保持冷色 Obsidian
+      vi.stubGlobal('window', {
+        matchMedia: vi.fn(() => ({
+          matches: true,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      });
+      const restarted = createService();
+      await restarted.service.initialize();
+      expect(restarted.service.getSnapshot()).toMatchObject({
+        selectedAppearanceId: 'system',
+        resolvedAppearanceId: 'flint-prism-obsidian',
+      });
+      await restarted.service.dispose();
+    },
+  );
+
+  it('rolls back selection, local temperature, and host temperature when host temperature persistence fails', async () => {
+    configMocks.desktop = true;
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    let persistedSelection = 'flint-prism-alabaster';
+    let persistedTemperature = 'warm';
+    let failTempWriteOnce = true;
+    configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string; value?: string } }) => {
+      if (command === 'get_config' && args?.request?.path === 'appearance.selection') {
+        return persistedSelection;
+      }
+      if (command === 'set_config' && args?.request?.path === 'appearance.selection') {
+        persistedSelection = String(args.request.value);
+        return undefined;
+      }
+      if (command === 'set_config' && args?.request?.path === 'appearance.temperature') {
+        if (failTempWriteOnce) {
+          failTempWriteOnce = false;
+          throw new Error('temperature write denied');
+        }
+        persistedTemperature = String(args.request.value);
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { service } = createService();
+    await service.initialize();
+
+    await expect(service.select('flint-prism-obsidian')).rejects.toThrow('temperature write denied');
+
+    expect(persistedSelection).toBe('flint-prism-alabaster');
+    expect(persistedTemperature).toBe('warm');
+    expect(appearancePreferencesStore.getState().preferredTemperature).toBe('warm');
+    expect(service.getSnapshot()).toMatchObject({
+      status: 'ready',
+      selectedAppearanceId: 'flint-prism-alabaster',
+      resolvedAppearanceId: 'flint-prism-alabaster',
+    });
+    await service.dispose();
+  });
+
+  it('compensates host temperature when publish or runtime fails after temperature write succeeds', async () => {
+    configMocks.desktop = true;
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    let persistedSelection = 'flint-prism-alabaster';
+    let persistedTemperature = 'warm';
+    configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string; value?: string } }) => {
+      if (command === 'get_config' && args?.request?.path === 'appearance.selection') {
+        return persistedSelection;
+      }
+      if (command === 'set_config' && args?.request?.path === 'appearance.selection') {
+        persistedSelection = String(args.request.value);
+        return undefined;
+      }
+      if (command === 'set_config' && args?.request?.path === 'appearance.temperature') {
+        persistedTemperature = String(args.request.value);
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { service } = createService();
+    await service.initialize();
+    // 强制在 writeTemperature 之后抛错（通过 setPreferredTemperature 抛一次异常）
+    const originalSetTemp = appearancePreferencesStore.getState().setPreferredTemperature;
+    const spy = vi.spyOn(appearancePreferencesStore.getState(), 'setPreferredTemperature')
+      .mockImplementationOnce(() => {
+        throw new Error('store commit failed');
+      })
+      .mockImplementation(originalSetTemp);
+
+    await expect(service.select('flint-prism-obsidian')).rejects.toThrow('store commit failed');
+
+    spy.mockRestore();
+    expect(persistedSelection).toBe('flint-prism-alabaster');
+    expect(persistedTemperature).toBe('warm');
+    expect(appearancePreferencesStore.getState().preferredTemperature).toBe('warm');
+    // 内部 lastPreferredTemperature 未脏写：恢复后再次切换至 obsidian 仍会正常触发写入与提交
+    await service.select('flint-prism-obsidian');
+    expect(persistedSelection).toBe('flint-prism-obsidian');
+    expect(persistedTemperature).toBe('cool');
+    expect(appearancePreferencesStore.getState().preferredTemperature).toBe('cool');
+    await service.dispose();
+  });
+
+  it('recovers host temperature on cold start when localStorage is empty and store is rebuilt', async () => {
+    vi.resetModules();
+    configMocks.desktop = true;
+    const storageData = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storageData.get(key) ?? null,
+        setItem: (key: string, value: string) => { storageData.set(key, value); },
+        removeItem: (key: string) => { storageData.delete(key); },
+        clear: () => { storageData.clear(); },
+      },
+      matchMedia: vi.fn(() => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string } }) => {
+      if (command === 'get_config' && args?.request?.path === 'appearance.selection') return 'system';
+      if (command === 'get_config' && args?.request?.path === 'appearance.temperature') return 'cool';
+      return undefined;
+    });
+
+    const { AppearanceService: FreshService } = await import('./AppearanceService');
+    const { appearancePreferencesStore: freshStore } = await import('../preferences/appearancePreferencesStore');
+    let rev = 0;
+    let snap: ResolvedAppearance | null = null;
+    const freshRuntime = {
+      preflight: vi.fn((pkg: AppearancePackage) => resolved(pkg, rev + 1)),
+      initialize: vi.fn(async (pkg: AppearancePackage) => { snap = resolved(pkg, ++rev); return snap; }),
+      applyPackage: vi.fn(async (pkg: AppearancePackage) => { snap = resolved(pkg, ++rev); return snap; }),
+      getSnapshot: vi.fn(() => snap),
+      dispose: vi.fn(async () => undefined),
+    } as unknown as AppearanceRuntime;
+    const coldService = new FreshService(freshRuntime, {} as AppearancePackageParser, new MemoryAppearanceStorage());
+    await coldService.initialize();
+
+    expect(freshStore.getState().preferredTemperature).toBe('cool');
+    expect(coldService.getSnapshot()).toMatchObject({
+      selectedAppearanceId: 'system',
+      resolvedAppearanceId: 'flint-prism-obsidian',
+    });
+    await coldService.dispose();
+  });
+
+  it('rolls back host temperature, store, and cache when direct temperature tuning fails to apply', async () => {
+    configMocks.desktop = true;
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    let persistedTemperature = 'warm';
+    configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string; value?: string } }) => {
+      if (command === 'get_config' && args?.request?.path === 'appearance.selection') return 'system';
+      if (command === 'set_config' && args?.request?.path === 'appearance.temperature') {
+        persistedTemperature = String(args.request.value);
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { runtime, service } = createService();
+    await service.initialize();
+    vi.mocked(runtime.applyPackage).mockRejectedValueOnce(new Error('apply failed'));
+
+    appearancePreferencesStore.getState().setPreferredTemperature('cool');
+    await vi.waitFor(() => {
+      expect(persistedTemperature).toBe('warm');
+      expect(appearancePreferencesStore.getState().preferredTemperature).toBe('warm');
+    });
+
+    // 内部缓存也已回滚：再次直接切回 cool 能够成功触发宿主更新
+    appearancePreferencesStore.getState().setPreferredTemperature('cool');
+    await vi.waitFor(() => {
+      expect(persistedTemperature).toBe('cool');
+      expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-crystal');
+    });
+    await service.dispose();
+  });
+
+  it('keeps rendered theme, store, host, and cache consistent across rapid cool -> warm tuning when the second apply fails', async () => {
+    configMocks.desktop = true;
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    let persistedTemperature = 'warm';
+    const hostWriteOrder: string[] = [];
+    const firstWrite = deferred<void>();
+    let tempWrites = 0;
+    configMocks.controllerInvoke.mockImplementation(async (command: string, args?: { request?: { path: string; value?: string } }) => {
+      if (command === 'get_config' && args?.request?.path === 'appearance.selection') return 'system';
+      if (command === 'set_config' && args?.request?.path === 'appearance.temperature') {
+        tempWrites += 1;
+        const value = String(args.request.value);
+        hostWriteOrder.push(value);
+        persistedTemperature = value;
+        if (tempWrites === 1) await firstWrite.promise;
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { runtime, service } = createService();
+    await service.initialize();
+    // 首笔委托默认实现以真实更新 runtime.getSnapshot() 闭包快照，仅第二笔（warm）渲染失败
+    const defaultApply = vi.mocked(runtime.applyPackage).getMockImplementation()!;
+    vi.mocked(runtime.applyPackage)
+      .mockImplementationOnce(defaultApply)
+      .mockRejectedValueOnce(new Error('second apply failed'));
+
+    appearancePreferencesStore.getState().setPreferredTemperature('cool');
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    firstWrite.resolve();
+
+    await vi.waitFor(() => {
+      expect(hostWriteOrder).toEqual(['cool', 'warm', 'cool']);
+      expect(persistedTemperature).toBe('cool');
+      expect(appearancePreferencesStore.getState().preferredTemperature).toBe('cool');
+      expect(runtime.getSnapshot()?.id).toBe('flint-prism-crystal');
+      expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-crystal');
+    });
+
+    // 重试切换为 warm：验证 lastPreferredTemperature 缓存已回滚、不会被错误去重
+    appearancePreferencesStore.getState().setPreferredTemperature('warm');
+    await vi.waitFor(() => {
+      expect(hostWriteOrder).toEqual(['cool', 'warm', 'cool', 'warm']);
+      expect(persistedTemperature).toBe('warm');
+      expect(runtime.getSnapshot()?.id).toBe('flint-prism-alabaster');
+      expect(service.getSnapshot().resolvedAppearanceId).toBe('flint-prism-alabaster');
+    });
     await service.dispose();
   });
 });

@@ -5,7 +5,7 @@ import { i18nAPI } from '../../src/infrastructure/api/service-api/I18nAPI';
 import {
   appearanceRuntime,
   buildBuiltinAppearance,
-  openBitFunDarkPalette,
+  flintPrismObsidianPalette,
 } from '../../src/infrastructure/appearance';
 import { GenerativeWidgetInline } from '../../src/flow_chat/components/GenerativeWidgetInline';
 import { flowChatStore } from '../../src/flow_chat/store/FlowChatStore';
@@ -15,7 +15,7 @@ import '@openbitfun/ui/styles.css';
 
 i18nAPI.getCurrentLanguage = async () => 'en-US';
 await i18nService.initialize();
-await appearanceRuntime.initialize(buildBuiltinAppearance(openBitFunDarkPalette));
+await appearanceRuntime.initialize(buildBuiltinAppearance(flintPrismObsidianPalette));
 const params = new URLSearchParams(location.search);
 let content: React.ReactNode;
 if (params.has('streaming')) {

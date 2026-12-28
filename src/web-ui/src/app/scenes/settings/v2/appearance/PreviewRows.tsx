@@ -4,13 +4,13 @@ import type { CSSProperties } from 'react';
 import { useStore } from 'zustand';
 import { sessionPaneLayoutStore } from '@/app/scenes/session/sessionPaneLayoutStore';
 import {
-  DEFAULT_DARK_APPEARANCE_ID,
-  DEFAULT_LIGHT_APPEARANCE_ID,
   SYSTEM_APPEARANCE_ID,
   getBuiltinAppearanceSwatch,
   isPrismAppearanceId,
   useAppearance,
+  usePrismPreferences,
   type AppearanceCatalogEntry,
+  type PrismTemperature,
 } from '@/infrastructure/appearance';
 import { useI18n } from '@/infrastructure/i18n';
 import { useSettingsApply } from '../../hooks/useSettingsApply';
@@ -60,25 +60,22 @@ function Tile({ name, theme, mode, selected, disabled, choose }: {
   );
 }
 
+const TEMPERATURE_OPTIONS: readonly PrismTemperature[] = ['cool', 'warm'];
+
 export function SkinRow() {
   const { t } = useI18n('settings/appearance');
   const { t: application } = useI18n('settings/application');
-  const { selectedAppearanceId, select, appearances, initialized, status } = useAppearance();
+  const { selectedAppearanceId, resolvedAppearanceId, select, appearances, initialized, status } = useAppearance();
+  const { preferredTemperature, setPreferredTemperature } = usePrismPreferences();
   const theme = useSettingsApply({ value: selectedAppearanceId, onCommit: select });
   const busy = !initialized || status === 'applying' || theme.pending;
   const builtin = appearances.filter(item => item.source === 'builtin');
-  const prism = builtin.filter(item => isPrismAppearanceId(item.id));
-  // Show Paper, Obsidian, and all Prism built-in themes together in a clean 3×2 grid.
-  const featured = [
-    builtin.find(item => item.id === DEFAULT_LIGHT_APPEARANCE_ID),
-    builtin.find(item => item.id === DEFAULT_DARK_APPEARANCE_ID),
-    ...prism,
-  ].filter((item): item is AppearanceCatalogEntry => !!item);
+  // 2×2 官方主题矩阵：冷/暖 × 暗/浅（Prism Obsidian / Warm / Crystal / Alabaster）
+  const featured = builtin.filter(item => isPrismAppearanceId(item.id));
+  const followingSystem = theme.value === SYSTEM_APPEARANCE_ID;
 
   function label(entry: AppearanceCatalogEntry) {
-    if (entry.source !== 'builtin' || entry.id === DEFAULT_LIGHT_APPEARANCE_ID || entry.id === DEFAULT_DARK_APPEARANCE_ID) {
-      return entry.name;
-    }
+    if (entry.source !== 'builtin') return entry.name;
     return application(`appearance.presets.${entry.id.replace(/^builtin\./, '')}.name`, { defaultValue: entry.name });
   }
 
@@ -91,19 +88,56 @@ export function SkinRow() {
         group: item.source === 'builtin' ? t('theme.builtinTheme') : t(item.isFlintSkin ? 'flintSkin.title' : 'skin.title'),
       })),
   ];
+
   return (
     <SettingsRow id="appearance.skin" width="block" feedback={theme}>
       <div className="flint-appearance-themes">
         <div className="flint-appearance-tiles" role="group" aria-label={t('theme.quickSwitch')}>
-          {featured.map(item => (
-            <Tile key={item.id} theme={item.id} name={label(item)} selected={theme.value === item.id}
-              disabled={busy} choose={() => void theme.apply(item.id)} />
-          ))}
+          {featured.map(item => {
+            const isActive = followingSystem ? resolvedAppearanceId === item.id : theme.value === item.id;
+            return (
+              <Tile
+                key={item.id}
+                theme={item.id}
+                name={label(item)}
+                selected={isActive}
+                disabled={busy}
+                choose={() => void theme.apply(item.id)}
+              />
+            );
+          })}
         </div>
-        <div className="flint-appearance-themes__picker">
-          <Select size="sm" aria-label={t('theme.builtinTheme')} data-testid="appearance-builtin-theme-select"
-            options={options} value={theme.value} disabled={busy} popupWidth="content"
-            onValueChange={value => void theme.apply(String(value))} />
+        <div className="flint-appearance-themes__controls">
+          {followingSystem && (
+            <div className="flint-appearance-temp-pair" role="group" aria-label={t('theme.systemPairLabel')}>
+              {TEMPERATURE_OPTIONS.map(temp => (
+                <button
+                  key={temp}
+                  type="button"
+                  className={`flint-prism-tone${preferredTemperature === temp ? ' is-selected' : ''}`}
+                  aria-pressed={preferredTemperature === temp}
+                  data-testid="appearance-temperature-pair-option"
+                  data-temperature={temp}
+                  disabled={busy}
+                  onClick={() => setPreferredTemperature(temp)}
+                >
+                  <span>{t(`theme.systemPairs.${temp}`)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flint-appearance-themes__picker">
+            <Select
+              size="sm"
+              aria-label={t('theme.builtinTheme')}
+              data-testid="appearance-builtin-theme-select"
+              options={options}
+              value={theme.value}
+              disabled={busy}
+              popupWidth="content"
+              onValueChange={value => void theme.apply(String(value))}
+            />
+          </div>
         </div>
       </div>
     </SettingsRow>

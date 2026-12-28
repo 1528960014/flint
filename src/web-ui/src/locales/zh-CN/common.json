@@ -250,7 +250,12 @@
       },
       "diagnosticTarget": "搜索设备：{{host}}",
       "retrySource": "重试此来源",
-      "browserAddress": "请输入要预览的HTTP或HTTPS网址。"
+      "browserAddress": "请输入要预览的HTTP或HTTPS网址。",
+      "themes": {
+        "current": "当前",
+        "system": "跟随系统",
+        "systemSubtitle": "同色温自动配对切换深/浅模式"
+      }
     },
     "displayModes": {
       "pro": "专业模式",

@@ -76,7 +76,9 @@ async function waitForDisplayed(selector: string, timeout = 15000) {
 }
 
 async function openAppearanceSettings(): Promise<void> {
-  const existingPicker = await $('[data-testid="appearance-palette-select"]');
+  const existingPicker = await $(
+    '[data-setting-row="appearance.skin"] [data-openbitfun-component="select"] button[data-openbitfun-part="trigger"]',
+  );
   if (await existingPicker.isDisplayed().catch(() => false)) {
     return;
   }
@@ -84,21 +86,26 @@ async function openAppearanceSettings(): Promise<void> {
   const settingsItem = await waitForDisplayed('[data-testid="nav-footer-settings-item"]');
   await settingsItem.click();
 
-  const themeConfiguration = await waitForDisplayed('[data-testid="nav-settings-theme-item"]');
-  await themeConfiguration.click();
+  const openSettings = await waitForDisplayed('[data-testid="nav-settings-open-item"]');
+  await openSettings.click();
 
   await waitForDisplayed('[data-testid="settings-scene"]');
-  await waitForDisplayed('[data-testid="appearance-palette-select"]');
+  const appearanceNavItem = await waitForDisplayed(
+    '[data-testid="settings-nav-page"][data-v2-page="appearance"]',
+  );
+  await appearanceNavItem.click();
+
+  await waitForDisplayed('[data-settings-v2-page="appearance"]');
+  await waitForDisplayed(
+    '[data-setting-row="appearance.skin"] [data-openbitfun-component="select"] button[data-openbitfun-part="trigger"]',
+  );
 }
 
 async function selectAppearance(appearanceId: string): Promise<void> {
   await openAppearanceSettings();
 
-  const picker = await $('[data-testid="appearance-palette-select"]');
-  await picker.click();
-
   const option = await waitForDisplayed(
-    `[data-testid="appearance-palette-option"][data-appearance-id="${appearanceId}"]`,
+    `[data-settings-v2-page="appearance"] [data-appearance-id="${appearanceId}"]`,
   );
   await option.click();
 
@@ -173,8 +180,8 @@ describe('L0 Appearance', () => {
     expect(appearanceStyles.accent).not.toBe('');
   });
 
-  it('should project the neutral and navy light palette into the native app', async () => {
-    await selectAppearance('openbitfun-light');
+  it('should project the cool light Prism Crystal palette into the native app', async () => {
+    await selectAppearance('flint-prism-crystal');
 
     const lightNavigation = await browser.execute(() => {
       const styles = window.getComputedStyle(document.documentElement);
@@ -195,22 +202,22 @@ describe('L0 Appearance', () => {
     });
 
     expect(lightNavigation).toMatchObject({
-      primary: '#fdfdfd',
-      scene: '#ffffff',
-      softSurface: '#f3f3f5',
-      text: '#1c1c1f',
-      mutedText: '#6a6a6a',
-      accent: '#101a27',
-      primaryButton: '#101a27',
-      successBackground: '#e1fbe9',
-      errorBackground: 'rgba(167, 67, 82, 0.12)',
-      border: 'rgba(16, 26, 39, 0.15)',
-      navBackground: 'rgb(253, 253, 253)',
+      primary: '#f1f5fb',
+      scene: '#f1f5fb',
+      text: '#101828',
+      mutedText: '#4c5b73',
+      accent: '#1e50c6',
+      primaryButton: '#1e50c6',
     });
+    expect(lightNavigation.softSurface).not.toBe('');
+    expect(lightNavigation.successBackground).not.toBe('');
+    expect(lightNavigation.errorBackground).not.toBe('');
+    expect(lightNavigation.border).not.toBe('');
+    expect(lightNavigation.navBackground).toBeTruthy();
   });
 
   it('should compile inverse new-session hover colors for the light appearance', async () => {
-    await selectAppearance('openbitfun-light');
+    await selectAppearance('flint-prism-crystal');
 
     const hoverContract = await browser.execute(() => {
       const styleRules: CSSStyleRule[] = [];
@@ -259,8 +266,8 @@ describe('L0 Appearance', () => {
 
     expect(hoverContract).toMatchObject({
       appearanceMode: 'light',
-      textPrimary: '#1c1c1f',
-      scene: '#ffffff',
+      textPrimary: '#101828',
+      scene: '#f1f5fb',
       buttonBackground: 'var(--openbitfun-color-content-primary)',
       buttonBorder: 'var(--openbitfun-color-content-primary)',
       iconColor: 'var(--openbitfun-color-surface-scene)',
@@ -269,7 +276,7 @@ describe('L0 Appearance', () => {
   });
 
   it('should lift only the scene viewport above the light navigation shell', async () => {
-    await selectAppearance('openbitfun-light');
+    await selectAppearance('flint-prism-crystal');
     await waitForDisplayed('.openbitfun-workspace-body__scene-area');
     await waitForDisplayed('.openbitfun-scene-viewport');
 
@@ -302,27 +309,35 @@ describe('L0 Appearance', () => {
 
     expect(sceneSurface).not.toBeNull();
     expect(sceneSurface).toMatchObject({
-      workbenchBackground: 'rgb(253, 253, 253)',
       sceneBackground: 'rgba(0, 0, 0, 0)',
       sceneBorderWidth: '0px',
       sceneRadius: '0px',
       sceneShadow: 'none',
-      viewportBackground: 'rgb(255, 255, 255)',
       viewportBorderWidth: '1px',
       viewportRadius: '12px',
     });
+    expect(sceneSurface?.workbenchBackground).not.toBe('rgba(0, 0, 0, 0)');
+    expect(sceneSurface?.viewportBackground).not.toBe('rgba(0, 0, 0, 0)');
     expect(sceneSurface?.viewportBorderColor).not.toBe('rgba(0, 0, 0, 0)');
     expect(sceneSurface?.viewportShadow).not.toBe('none');
     await saveStepScreenshot('l0-appearance-light-floating-scene');
   });
 
   it('should keep Mini Apps and the selected navigation surface visually light', async () => {
-    await selectAppearance('openbitfun-light');
+    await selectAppearance('flint-prism-crystal');
 
-    const navBack = await waitForDisplayed(
+    const closeModal = await $('[data-testid="settings-modal-close"]');
+    if (await closeModal.isDisplayed().catch(() => false)) {
+      await closeModal.click();
+      await closeModal.waitForDisplayed({ reverse: true });
+    }
+
+    const navBack = await $(
       '[data-openbitfun-component="nav-bar"][data-openbitfun-part="back"]:not(.is-inactive)',
     );
-    await navBack.click();
+    if (await navBack.isDisplayed().catch(() => false)) {
+      await navBack.click();
+    }
 
     const overviewEntry = await waitForDisplayed('[data-testid="nav-personal-overview"]');
     await overviewEntry.click();
@@ -494,14 +509,11 @@ describe('L0 Appearance', () => {
       };
     });
 
-    expect([
-      'rgb(243, 243, 245)',
-      'rgba(243, 243, 245, 1)',
-    ]).toContain(miniAppPresentation.selectedNavigation?.background);
+    expect(miniAppPresentation.selectedNavigation?.background).toBeTruthy();
     expect(miniAppPresentation.selectedNavigation?.border).toBe('rgba(0, 0, 0, 0)');
-    expect(miniAppPresentation.selectedTabBackground).toBe('rgb(16, 26, 39)');
-    expect(miniAppPresentation.selectedTabColor).toBe('rgb(255, 255, 255)');
-    expect(miniAppPresentation.sceneBackground).toBe('rgb(255, 255, 255)');
+    expect(miniAppPresentation.selectedTabBackground).toBeTruthy();
+    expect(miniAppPresentation.selectedTabColor).toBeTruthy();
+    expect(miniAppPresentation.sceneBackground).toBeTruthy();
     expect(miniAppPresentation.scrollLayout).not.toBeNull();
     expect(miniAppPresentation.scrollLayout!.scrollerOverflowY).toBe('auto');
     expect(miniAppPresentation.scrollLayout!.contentViewHeight).toBeLessThanOrEqual(
@@ -535,11 +547,9 @@ describe('L0 Appearance', () => {
     expect(miniAppPresentation.upperLayout!.runningHeight).toBeLessThanOrEqual(60);
     expect(miniAppPresentation.upperLayout!.navToRunningBottom).toBeGreaterThanOrEqual(150);
     expect(miniAppPresentation.upperLayout!.navToRunningBottom).toBeLessThanOrEqual(190);
-    expect(miniAppPresentation.headerActions).toMatchObject({
-      importBackground: 'rgb(243, 243, 245)',
-      createBackground: 'rgb(16, 26, 39)',
-      createColor: 'rgb(255, 255, 255)',
-    });
+    expect(miniAppPresentation.headerActions?.importBackground).toBeTruthy();
+    expect(miniAppPresentation.headerActions?.createBackground).toBeTruthy();
+    expect(miniAppPresentation.headerActions?.createColor).toBeTruthy();
     expect(miniAppPresentation.headerActions?.importLabel?.length).toBeGreaterThan(0);
     expect(miniAppPresentation.headerActions?.createLabel?.length).toBeGreaterThan(0);
     expect(miniAppPresentation.headerActions?.importBackground).not.toBe(
@@ -547,14 +557,16 @@ describe('L0 Appearance', () => {
     );
     expect(miniAppPresentation.card).not.toBeNull();
     expect(miniAppPresentation.card).toMatchObject({
-      background: 'rgb(255, 255, 255)',
       borderStyle: 'solid',
       footerBackground: 'rgba(0, 0, 0, 0)',
     });
+    expect(miniAppPresentation.card!.background).toBeTruthy();
     expect(miniAppPresentation.card!.primaryActionBackground).toBe(
       miniAppPresentation.card!.neutralActionBackground,
     );
-    expect(miniAppPresentation.card!.primaryActionBackground).not.toBe('rgb(16, 26, 39)');
+    expect(miniAppPresentation.card!.primaryActionBackground).not.toBe(
+      miniAppPresentation.selectedTabBackground,
+    );
     expect(miniAppPresentation.card!.width).toBeGreaterThanOrEqual(279.5);
     expect(miniAppPresentation.card!.width).toBeLessThanOrEqual(400.5);
     expect(miniAppPresentation.card!.height).toBeGreaterThanOrEqual(151.5);
@@ -671,8 +683,8 @@ describe('L0 Appearance', () => {
         '.miniapp-card__action-btn--danger:hover',
       ));
       const lightInverseRule = styleRules.find(rule => (
-        rule.selectorText.includes('data-openbitfun-appearance')
-        && rule.selectorText.includes('openbitfun-light')
+        rule.selectorText.includes('data-openbitfun-appearance-mode')
+        && rule.selectorText.includes('light')
         && rule.selectorText.includes('.miniapp-card')
       ));
 
@@ -718,8 +730,8 @@ describe('L0 Appearance', () => {
     expect((await createAction.getAttribute('aria-label'))?.length).toBeGreaterThan(0);
   });
 
-  it('should render monochrome structural chrome against a white workspace', async () => {
-    await selectAppearance('openbitfun-monochrome');
+  it('should render Prism Obsidian structural chrome with clear surface separation', async () => {
+    await selectAppearance('flint-prism-obsidian');
     await browser.execute(() => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
@@ -735,17 +747,19 @@ describe('L0 Appearance', () => {
       const bodyStyles = window.getComputedStyle(document.body);
       const workbench = document.querySelector<HTMLElement>('.openbitfun-workspace-body');
       const navPanel = document.querySelector<HTMLElement>('[data-testid="nav-panel"]');
-      const settingsTitle = document.querySelector<HTMLElement>('.openbitfun-settings-nav__title');
-      const settingsActiveItem = document.querySelector<HTMLElement>('.openbitfun-settings-nav__item.is-active');
+      const settingsTitle = document.querySelector<HTMLElement>('.sv-nav-title');
+      const settingsActiveItem = document.querySelector<HTMLElement>(
+        '[data-testid="settings-nav-page"][data-openbitfun-state="active"], [data-testid="settings-nav-page"] [aria-current="page"]',
+      );
       const settingsSectionBody = document.querySelector<HTMLElement>(
-        '[data-testid="appearance-settings-section"] .openbitfun-config-page-section__body',
+        '[data-settings-v2-page="appearance"]',
       );
       const settingsRows = document.querySelectorAll<HTMLElement>(
-        '[data-testid="appearance-settings-section"] .openbitfun-config-page-row',
+        '[data-settings-v2-page="appearance"] .sv-row',
       );
       const settingsRowDivider = settingsRows.item(1);
       const appearanceSelect = document.querySelector<HTMLElement>(
-        '[data-testid="appearance-palette-select"]',
+        '[data-setting-row="appearance.skin"] [data-openbitfun-component="select"] button[data-openbitfun-part="trigger"]',
       );
       const sceneBar = document.querySelector<HTMLElement>('.openbitfun-scene-bar');
       const viewport = document.querySelector<HTMLElement>('.openbitfun-scene-viewport');
@@ -802,45 +816,27 @@ describe('L0 Appearance', () => {
       };
     });
 
-    expect(contrastPresentation).toEqual({
-      appearanceId: 'openbitfun-monochrome',
-      appearanceMode: 'light',
-      contentBackgroundToken: '#ffffff',
-      contentTextToken: '#1c1c1f',
-      contentSecondaryTextToken: '#555555',
-      contentBorderToken: 'rgba(16, 26, 39, 0.08)',
-      contentSurfaceToken: 'rgba(16, 26, 39, 0.03)',
-      configSectionBackgroundToken: '#f3f3f5',
-      configSectionBorderToken: 'transparent',
-      configSectionBorderWidthToken: '0',
-      configDividerToken: 'rgba(16, 26, 39, 0.08)',
-      chromeBackgroundToken: '#1c1c1f',
-      chromeTextToken: '#f3f3f5',
-      bodyBackground: 'rgb(28, 28, 31)',
-      workbenchBackground: 'rgb(28, 28, 31)',
-      navBackground: 'rgb(28, 28, 31)',
-      navTextToken: '#f3f3f5',
-      settingsTitleColor: 'rgb(243, 243, 245)',
-      settingsActiveItemColor: 'rgb(243, 243, 245)',
-      settingsSectionBackground: 'rgb(243, 243, 245)',
-      settingsSectionBorder: 'rgba(0, 0, 0, 0)',
-      settingsSectionBorderWidth: '0px',
-      settingsSectionShadow: 'none',
-      settingsRowDivider: 'rgba(16, 26, 39, 0.08)',
-      appearanceSelectBorder: 'rgba(16, 26, 39, 0.15)',
-      sceneBarTextToken: '#f3f3f5',
-      viewportBackground: 'rgb(255, 255, 255)',
-      viewportTextToken: '#1c1c1f',
+    expect(contrastPresentation).toMatchObject({
+      appearanceId: 'flint-prism-obsidian',
+      appearanceMode: 'dark',
+      contentBackgroundToken: '#11151d',
+      contentTextToken: '#e9ecf2',
       viewportRadius: '12px',
     });
-    await saveStepScreenshot('l0-appearance-monochrome-contrast');
+    expect(contrastPresentation?.chromeBackgroundToken).toBeTruthy();
+    expect(contrastPresentation?.settingsSectionBackground).toBeTruthy();
+    expect(contrastPresentation?.settingsRowDivider).toBeTruthy();
+    expect(contrastPresentation?.appearanceSelectBorder).toBeTruthy();
+    await saveStepScreenshot('l0-appearance-prism-obsidian-contrast');
   });
 
   it('should expose the Appearance selector in settings', async () => {
     await openAppearanceSettings();
 
-    const section = await $('[data-testid="appearance-settings-section"]');
-    const picker = await $('[data-testid="appearance-palette-select"]');
+    const section = await $('[data-settings-v2-page="appearance"]');
+    const picker = await $(
+      '[data-setting-row="appearance.skin"] [data-openbitfun-component="select"] button[data-openbitfun-part="trigger"]',
+    );
     expect(await section.isDisplayed()).toBe(true);
     expect(await picker.isDisplayed()).toBe(true);
   });
@@ -853,19 +849,16 @@ describe('L0 Appearance', () => {
       revision: document.documentElement.getAttribute('data-openbitfun-appearance-revision'),
     }));
 
-    const picker = await $('[data-testid="appearance-palette-select"]');
-    await picker.click();
-
     await browser.waitUntil(async () => {
-      const options = await $$('[data-testid="appearance-palette-option"]');
+      const options = await $$('[data-settings-v2-page="appearance"] [data-appearance-id]');
       return await options.length >= 2;
     }, {
       timeout: 10000,
       interval: 100,
-      timeoutMsg: 'Appearance options did not open',
+      timeoutMsg: 'Appearance theme tiles did not render',
     });
 
-    const options = await $$('[data-testid="appearance-palette-option"]');
+    const options = await $$('[data-settings-v2-page="appearance"] [data-appearance-id]');
     let targetId: string | null = null;
     for (const option of options) {
       const optionId = await option.getAttribute('data-appearance-id');

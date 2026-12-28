@@ -97,34 +97,13 @@ type ThemeValue = string | number | boolean;
 
 function themeValuesToCssTokens(
   values: Readonly<Record<ThemeTokenName, ThemeValue>>,
-  palette: AppearancePalette,
+  _palette: AppearancePalette,
 ): Record<AppearanceThemeTokenName, string> {
   const tokens = Object.fromEntries(
     (Object.entries(values) as [ThemeTokenName, ThemeValue][])
       .map(([name, value]) => [themeCssVariables[name], String(value)]),
   ) as Record<AppearanceThemeTokenName, string>;
-  if (palette.id === 'openbitfun-light' || palette.id === 'openbitfun-dark') {
-    if (palette.id === 'openbitfun-light') {
-      // Neutral action labels are primary text in the public theme. The generic
-      // palette's secondary text projection used to make product menus too faint.
-      tokens['--openbitfun-color-action-neutral-content'] = String(themes.light['color.action.neutral.content']);
-      tokens['--openbitfun-color-scrollbar-thumb'] = String(themes.light['color.scrollbar.thumb']);
-      tokens['--openbitfun-color-number-badge-background'] = String(themes.light['color.numberBadge.background']);
-      tokens['--openbitfun-color-key-hint-content'] = String(themes.light['color.keyHint.content']);
-      tokens['--openbitfun-color-action-card-background'] = String(themes.light['color.actionCard.background']);
-      tokens['--openbitfun-color-content-caption'] = String(themes.light['color.content.caption']);
-      // Default light fields use the published neutral states in both root and
-      // chrome. Branded palettes and imported overrides retain their own colors.
-      for (const name of Object.keys(themes.light) as ThemeTokenName[]) {
-        if (name.startsWith('color.field.') || name.startsWith('color.composer.')) {
-          tokens[themeCssVariables[name] as AppearanceThemeTokenName] = String(themes.light[name]);
-        }
-      }
-    }
-    return tokens;
-  }
-  // Branded presets retain their existing action palette; the default product
-  // themes consume the component colors published by the design system.
+  // 统一保留各内置与导入主题的按钮动作色契约
   const legacyTokens = Object.fromEntries(
     Object.entries(tokens).filter(([name]) => !name.startsWith('--openbitfun-component-button-')),
   );

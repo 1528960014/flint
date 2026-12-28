@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "9e051044df5594981f46f877fc81a2c1ff11bf22fb04678b7ca13c1a5055c7a1",
+  "catalogDigest": "5760f01ecf36faa2801615f508ae828d94725c5170c42c5df1d838f66f300b01",
   "count": 182,
   "reasonCounts": {
     "externalAuth": 4,
@@ -1847,7 +1847,7 @@
         "pageId": "application.general"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/settings/pages/application/RemoteDevicesSettingsPage.tsx#RemoteDevicesSettingsPage"
+        "source:src/web-ui/src/app/scenes/settings/v2/ConnectivityPage.tsx#ConnectivityPage"
       ]
     },
     {
@@ -2067,9 +2067,9 @@
         "pageId": "ai.models"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/ModelSettingsPage.tsx#custom_headers",
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/ModelSettingsPage.tsx#custom_request_body",
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/ModelSettingsPage.tsx#skip_ssl_verify"
+        "source:src/web-ui/src/app/scenes/settings/v2/models/modelsState.ts#custom_headers",
+        "source:src/web-ui/src/app/scenes/settings/v2/models/modelsState.ts#custom_request_body",
+        "source:src/web-ui/src/app/scenes/settings/v2/models/modelsState.ts#skip_ssl_verify"
       ]
     },
     {
@@ -2103,7 +2103,7 @@
         "pageId": "ai.models"
       },
       "evidence": [
-        "source:src/web-ui/src/app/scenes/settings/pages/ai/MediaVoiceSettingsPage.tsx#MediaVoiceSettingsPage"
+        "source:src/web-ui/src/app/scenes/settings/v2/media/MediaPage.tsx#MediaPage"
       ]
     },
     {

@@ -53,44 +53,8 @@
     "languageRowHint": "选择一个语言包作为当前界面语言",
     "appearanceRowHint": "选择界面外观",
     "systemAppearance": "跟随系统",
-    "systemAppearanceDescription": "跟随系统自动切换浅色或暗色外观",
+    "systemAppearanceDescription": "同色温自动配对切换深色或浅色外观",
     "presets": {
-      "openbitfun-dark": {
-        "name": "暗色",
-        "description": "默认暗色外观"
-      },
-      "openbitfun-light": {
-        "name": "浅色",
-        "description": "浅色外观 - 纯白界面、柔和中性灰与深海军蓝操作色"
-      },
-      "openbitfun-monochrome": {
-        "name": "黑白撞色",
-        "description": "黑白撞色外观 - 深黑结构层、明亮白色工作区与柔和中性灰块面"
-      },
-      "openbitfun-midnight": {
-        "name": "午夜",
-        "description": "午夜灰暗色外观 - 专业优雅，灵感来自 JetBrains IDE"
-      },
-      "openbitfun-china-style": {
-        "name": "墨韵",
-        "description": "中国风外观 - 宣纸墨香，青花朱砂，温润典雅"
-      },
-      "openbitfun-china-night": {
-        "name": "墨夜",
-        "description": "中国风暗色外观 - 墨夜星辰，月华如水，沉静典雅"
-      },
-      "openbitfun-cyber": {
-        "name": "赛博",
-        "description": "科技感外观 - 深邃黑洞，霓虹未来，极致科技美学"
-      },
-      "openbitfun-slate": {
-        "name": "石板灰",
-        "description": "石板灰几何外观 - 极深沉浸，高对比度灰度美学"
-      },
-      "openbitfun-tokyo-night": {
-        "name": "东京夜",
-        "description": "Tokyo Night 经典配色 - 靛蓝夜色，蓝紫高光"
-      },
       "flint-prism-obsidian": {
         "name": "深空黑曜",
         "description": "棱镜光学深色 - 烟熏中性黑灰与冷钴蓝受光切面"

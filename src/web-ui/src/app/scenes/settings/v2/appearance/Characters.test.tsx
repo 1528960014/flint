@@ -110,7 +110,7 @@ describe('Characters & PrismTuningRows', () => {
     expect(mocks.createChatDraft).not.toHaveBeenCalled();
   });
 
-  it('shows PrismTuningRows only when a Prism theme is active and wires all 3 controls', async () => {
+  it('always renders PrismTuningRows controls for unified appearance tuning across all builtin themes', async () => {
     await act(async () => root.render(<PrismTuningRows />));
     expect(document.querySelector('[data-testid="prism-ambient-aura-toggle"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="prism-reduced-blur-toggle"]')).not.toBeNull();
@@ -121,6 +121,6 @@ describe('Characters & PrismTuningRows', () => {
 
     mocks.selectedAppearanceId = 'builtin.paper';
     await act(async () => root.render(<PrismTuningRows />));
-    expect(document.querySelector('[data-testid="prism-ambient-aura-toggle"]')).toBeNull();
+    expect(document.querySelector('[data-testid="prism-ambient-aura-toggle"]')).not.toBeNull();
   });
 });

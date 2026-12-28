@@ -1,0 +1,123 @@
+/**
+ * Flint Visual & Motion Constitution (Single Source of Truth)
+ *
+ * Canonical radii, surface elevation, top-edge specular hairlines, shadows,
+ * 4 motion curves, 3 standard durations, and reduced-motion fallbacks.
+ * Loaded first from `src/app/styles/index.scss`.
+ *
+ * All colors derive strictly from `--openbitfun-*` semantic tokens via
+ * `color-mix()` so Light, Dark, Prism, and imported JSON skins flow through.
+ */
+
+:root {
+  /* ---- Concentric radii (outerRadius = innerRadius + gap) ---- */
+  --flint-radius-xs: 4px;
+  --flint-radius-sm: 6px;
+  --flint-radius-md: 10px;
+  --flint-radius-lg: 14px;
+  --flint-radius-pill: 9999px;
+
+  /* ---- Motion Constitution: 4 standard curves + 3 standard durations ---- */
+  --flint-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --flint-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --flint-ease-gentle: cubic-bezier(0.2, 1.08, 0.32, 1);
+  --flint-ease-exit: cubic-bezier(0.3, 0, 1, 1);
+
+  /* Backward-compatible semantic alias used across Settings v2 & craft rules */
+  --flint-ease-arc: var(--flint-ease-gentle);
+
+  --flint-dur-fast: 140ms;
+  --flint-dur-mid: 220ms;
+  --flint-dur-slow: 280ms;
+
+  /* Backward-compatible alias for panel/drawer entrance duration */
+  --flint-dur-panel: var(--flint-dur-slow);
+
+  --flint-press-scale: 0.97;
+  --flint-press-scale-row: 0.988;
+  --flint-press-scale-icon: 0.92;
+
+  /* ---- Vibrancy & Materiality (165Hz calibrated) ---- */
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: blur(12px) saturate(145%);
+
+  /* ---- Surface Elevation, Hairlines & Shadows (Dark default) ---- */
+  --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
+  --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 5%, transparent);
+  --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 70%, transparent);
+  --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 11%, var(--openbitfun-color-border-subtle));
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 92%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 92%, transparent);
+  --flint-topbar-surface: color-mix(in srgb, var(--openbitfun-color-surface-scene) 76%, var(--openbitfun-color-surface-chrome));
+
+  --flint-shadow-card:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 18%, transparent),
+    var(--flint-specular-subtle);
+  --flint-shadow-composer:
+    0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 22%, transparent),
+    0 6px 16px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 34%, transparent);
+  --flint-shadow-composer-focus:
+    0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent),
+    0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-on-light) 24%, transparent),
+    0 8px 20px -8px color-mix(in srgb, var(--openbitfun-color-content-on-light) 36%, transparent);
+  --flint-shadow-floating:
+    0 4px 10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+    0 14px 28px -10px color-mix(in srgb, var(--openbitfun-color-content-on-light) 44%, transparent),
+    var(--flint-specular-top);
+  --flint-shadow-tab: none;
+  --flint-shadow-switch-thumb:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent),
+    0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent);
+  --flint-shadow-scene-edge:
+    -1px 0 0 var(--flint-hairline),
+    -8px 0 22px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 42%, transparent);
+}
+
+:root, [data-openbitfun-theme-scope='chrome'] {
+  --flint-glass-floating: color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, transparent);
+}
+
+/* ---- Light Theme Calibration (Paper / Daylight) ---- */
+:root[data-openbitfun-appearance-mode='light'] {
+  --flint-specular-top: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  --flint-specular-subtle: inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-surface-raised) 74%, transparent);
+  --flint-hairline: color-mix(in srgb, var(--openbitfun-color-border-subtle) 78%, transparent);
+  --flint-hairline-elevated: color-mix(in srgb, var(--openbitfun-color-border-default) 84%, transparent);
+  --flint-glass-chrome: color-mix(in srgb, var(--openbitfun-color-surface-chrome) 94%, transparent);
+  --flint-glass-topbar: color-mix(in srgb, var(--openbitfun-color-surface-scene) 94%, transparent);
+  --flint-topbar-surface: color-mix(in srgb, var(--openbitfun-color-surface-scene) 70%, var(--openbitfun-color-surface-chrome));
+
+  --flint-shadow-card:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 4%, transparent);
+  --flint-shadow-composer:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 5%, transparent),
+    0 6px 14px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+  --flint-shadow-composer-focus:
+    0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 14%, transparent),
+    0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent),
+    0 8px 18px -8px color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
+  --flint-shadow-floating:
+    0 2px 8px color-mix(in srgb, var(--openbitfun-color-content-primary) 6%, transparent),
+    0 12px 26px -10px color-mix(in srgb, var(--openbitfun-color-content-primary) 13%, transparent),
+    var(--flint-specular-top);
+  --flint-shadow-tab: none;
+  --flint-shadow-switch-thumb:
+    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent),
+    0 2px 4px color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
+  --flint-shadow-scene-edge:
+    -1px 0 0 var(--flint-hairline),
+    -6px 0 18px -12px color-mix(in srgb, var(--openbitfun-color-content-primary) 12%, transparent);
+}
+
+/* ---- Reduced Motion Constitution ---- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --flint-dur-fast: 0.01ms;
+    --flint-dur-mid: 0.01ms;
+    --flint-dur-slow: 0.01ms;
+    --flint-dur-panel: 0.01ms;
+    --flint-press-scale: 1;
+    --flint-press-scale-row: 1;
+    --flint-press-scale-icon: 1;
+  }
+}

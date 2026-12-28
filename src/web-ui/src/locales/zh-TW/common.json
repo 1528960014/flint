@@ -250,7 +250,12 @@
       },
       "diagnosticTarget": "搜尋裝置：{{host}}",
       "retrySource": "重試此來源",
-      "browserAddress": "請輸入要預覽的 HTTP 或 HTTPS 網址。"
+      "browserAddress": "請輸入要預覽的 HTTP 或 HTTPS 網址。",
+      "themes": {
+        "current": "目前",
+        "system": "跟隨系統",
+        "systemSubtitle": "同色溫自動配對切換深/淺模式"
+      }
     },
     "displayModes": {
       "pro": "專業模式",

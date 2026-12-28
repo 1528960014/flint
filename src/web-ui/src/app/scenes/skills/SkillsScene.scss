@@ -5,7 +5,7 @@
 // ══════════════════════════════════════════════════════════════════════════════
 
 .openbitfun-skills-scene {
-  --skills-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --skills-ease: var(--flint-ease-spring);
   --skills-accent: var(--openbitfun-color-accent-default, #2563eb);
   --skills-accent-soft: color-mix(in srgb, var(--skills-accent) 10%, transparent);
   --skills-accent-border: color-mix(in srgb, var(--skills-accent) 24%, transparent);

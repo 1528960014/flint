@@ -102,7 +102,7 @@
     font-size: var(--openbitfun-type-meta-font-size);
     font-weight: var(--openbitfun-type-label-sm-font-weight);
     transition:
-      transform 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 140ms var(--flint-ease-spring),
       background-color 140ms ease,
       border-color 140ms ease,
       color 140ms ease;

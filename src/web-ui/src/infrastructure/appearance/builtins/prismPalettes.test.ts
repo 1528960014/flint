@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   FLINT_PRISM_ALABASTER_ID,
@@ -228,27 +228,128 @@ describe('Prism ambient aura and accent tone preferences', () => {
     expect(document.documentElement.getAttribute('data-flint-prism-accent')).toBe('iris');
     expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
 
-    const stored = JSON.parse(window.localStorage.getItem('flint.appearance.prism.prefs.v2') ?? '{}');
+    const stored = JSON.parse(window.localStorage.getItem('openbitfun:appearance:preferences') ?? '{}');
     expect(stored).toMatchObject({ ambientAura: true, accentTone: 'iris', reducedBlur: false });
+
+    const legacyStored = JSON.parse(window.localStorage.getItem('flint.appearance.prism.prefs.v2') ?? '{}');
+    expect(legacyStored).not.toHaveProperty('ambientAura');
+    expect(legacyStored).not.toHaveProperty('accentTone');
+    expect(legacyStored).not.toHaveProperty('reducedBlur');
+    expect(legacyStored).not.toHaveProperty('preferredTemperature');
 
     unsubscribe();
   });
 
-  it('defaults reducedBlur to true when reading legacy stored preferences', () => {
+  it('ignores shared preference fields when a legacy storage event fires', () => {
+    setPrismAmbientAura(true);
+    setPrismAccentTone('cobalt');
     const legacyPayload = JSON.stringify({
       ambientAura: false,
       accentTone: 'amber',
-      mascot: false,
+      reducedBlur: false,
+      preferredTemperature: 'cool',
+      mascot: true,
     });
     window.localStorage.setItem('flint.appearance.prism.prefs.v2', legacyPayload);
     window.dispatchEvent(new StorageEvent('storage', { key: 'flint.appearance.prism.prefs.v2' }));
 
     expect(getPrismPreferences()).toMatchObject({
-      ambientAura: false,
-      accentTone: 'amber',
-      mascot: false,
+      ambientAura: true,
+      accentTone: 'cobalt',
       reducedBlur: true,
+      preferredTemperature: 'warm',
+      mascot: true,
     });
-    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('on');
+    const unified = JSON.parse(window.localStorage.getItem('openbitfun:appearance:preferences') ?? '{}');
+    expect(unified).toMatchObject({
+      ambientAura: true,
+      accentTone: 'cobalt',
+      reducedBlur: true,
+      preferredTemperature: 'warm',
+    });
+  });
+
+  it('keeps shared preferences intact when only a widget preference changes during first migration', async () => {
+    vi.resetModules();
+    window.localStorage.clear();
+    window.localStorage.setItem('flint.appearance.prism.prefs.v2', JSON.stringify({
+      ambientAura: true,
+      accentTone: 'iris',
+      reducedBlur: false,
+      preferredTemperature: 'cool',
+      mascot: false,
+    }));
+
+    const { updatePrismPreferences: freshUpdate } = await import('../flint/prismPreferences');
+    const {
+      APPEARANCE_PREFERENCES_STORAGE_KEY: unifiedKey,
+      LEGACY_PRISM_PREFERENCES_STORAGE_KEY: legacyKey,
+      createAppearancePreferencesStore: createFreshStore,
+    } = await import('../preferences/appearancePreferencesStore');
+
+    freshUpdate({ mascot: true });
+
+    const unified = JSON.parse(window.localStorage.getItem(unifiedKey) ?? '{}');
+    expect(unified).toEqual({
+      ambientAura: true,
+      accentTone: 'iris',
+      reducedBlur: false,
+      preferredTemperature: 'cool',
+    });
+    const legacy = JSON.parse(window.localStorage.getItem(legacyKey) ?? '{}');
+    expect(legacy).toMatchObject({ mascot: true });
+    expect(legacy).not.toHaveProperty('accentTone');
+
+    const rebuilt = createFreshStore(window.localStorage);
+    expect(rebuilt.getState().accentTone).toBe('iris');
+    expect(rebuilt.getState().preferredTemperature).toBe('cool');
+  });
+
+  it('preserves legacy shared fields and still emits when unified key is corrupt and write fails', async () => {
+    vi.resetModules();
+    window.localStorage.clear();
+    const corrupt = '{corrupt-json';
+    const legacySnapshot = JSON.stringify({
+      ambientAura: true,
+      accentTone: 'iris',
+      reducedBlur: false,
+      preferredTemperature: 'cool',
+      mascot: false,
+    });
+    window.localStorage.setItem('openbitfun:appearance:preferences', corrupt);
+    window.localStorage.setItem('flint.appearance.prism.prefs.v2', legacySnapshot);
+
+    const originalSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === 'openbitfun:appearance:preferences') {
+        throw new Error('QuotaExceededError');
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    try {
+      const {
+        updatePrismPreferences: freshUpdate,
+        subscribePrismPreferences: freshSubscribe,
+        getPrismPreferences: freshGet,
+      } = await import('../flint/prismPreferences');
+
+      let notified = 0;
+      const unsub = freshSubscribe(() => { notified += 1; });
+      freshUpdate({ mascot: true });
+      unsub();
+
+      expect(notified).toBe(1);
+      expect(freshGet().mascot).toBe(true);
+      expect(setItemSpy).not.toHaveBeenCalledWith('flint.appearance.prism.prefs.v2', expect.anything());
+      expect(window.localStorage.getItem('openbitfun:appearance:preferences')).toBe(corrupt);
+      expect(window.localStorage.getItem('flint.appearance.prism.prefs.v2')).toBe(legacySnapshot);
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });

@@ -574,10 +574,38 @@ test('startup bootstrap loads appearance & locale, detects Win11 acrylic, encode
       env: {},
     });
     assert.equal(cfg.locale, 'en-US');
-    assert.equal(cfg.appearance.id, 'flint-obsidian');
-    assert.equal(cfg.appearance.bgPrimary, '#171614');
+    assert.equal(cfg.appearanceSelection, 'flint-obsidian');
+    assert.equal(cfg.appearance.id, 'flint-prism-warm');
+    assert.equal(cfg.appearance.bgPrimary, '#120f0c');
     assert.equal(cfg.showStartupWindowControls, true);
     assert.equal(cfg.nativeSidebarMaterial, false);
+
+    fs.writeFileSync(
+      configFile,
+      JSON.stringify({
+        app: { language: 'en-US' },
+        appearance: { selection: 'system', temperature: 'cool' },
+      }),
+      'utf8',
+    );
+    const coolDark = loadStartupBootstrapConfig({
+      configPath: configFile,
+      shouldUseDarkColors: true,
+      platform: 'win32',
+      release: '10.0.22631',
+      env: {},
+    });
+    assert.equal(coolDark.appearanceSelection, 'system');
+    assert.equal(coolDark.appearance.id, 'flint-prism-obsidian');
+    const coolLight = loadStartupBootstrapConfig({
+      configPath: configFile,
+      shouldUseDarkColors: false,
+      platform: 'win32',
+      release: '10.0.22631',
+      env: {},
+    });
+    assert.equal(coolLight.appearanceSelection, 'system');
+    assert.equal(coolLight.appearance.id, 'flint-prism-crystal');
 
     const arg = encodeBootstrapArg(cfg);
     assert.deepEqual(decodeBootstrapArg(['--other', arg]), cfg);

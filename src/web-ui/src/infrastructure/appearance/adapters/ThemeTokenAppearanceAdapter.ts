@@ -1,4 +1,6 @@
 import { themeCssVariables } from '@openbitfun/theme-openbitfun';
+import { appearancePreferencesStore } from '../preferences/appearancePreferencesStore';
+import { ACCENT_TONE_TOKEN_NAMES, resolveAccentToneTokens } from './accentToneTokens';
 import { resolveHighlightColor, resolveHighlightPaintColors } from './highlightPaintColors';
 import './highlightPaintColors.scss';
 
@@ -8,6 +10,7 @@ import {
   APPEARANCE_THEME_SCOPE_SELECTORS,
 } from '../appearanceTokenContract';
 import type {
+  AppearanceMode,
   AppearanceRendererAdapter,
   AppearanceThemeScopeId,
   AppearanceThemeTokenName,
@@ -60,6 +63,44 @@ function validateToken(
   return null;
 }
 
+let lastAppliedSettings: Readonly<ThemeTokenAppearanceSettings> | null = null;
+let lastAppliedMode: AppearanceMode = 'light';
+let lastAccentTone = appearancePreferencesStore.getState().accentTone;
+let accentSubscriptionBound = false;
+
+function projectAccentToneToRoot(
+  settings: Readonly<ThemeTokenAppearanceSettings>,
+  mode: AppearanceMode,
+): void {
+  const rootStyle = document.documentElement.style;
+  const tone = appearancePreferencesStore.getState().accentTone;
+  const overrides = resolveAccentToneTokens(tone, mode, settings.tokens);
+  ACCENT_TONE_TOKEN_NAMES.forEach(name => {
+    const override = overrides[name];
+    if (override !== undefined) {
+      rootStyle.setProperty(name, override);
+      return;
+    }
+    const baseValue = settings.tokens[name];
+    if (baseValue !== undefined) {
+      rootStyle.setProperty(name, projectHighlightToken(name, baseValue));
+    } else {
+      rootStyle.removeProperty(name);
+    }
+  });
+}
+
+function ensureAccentToneSubscription(): void {
+  if (accentSubscriptionBound) return;
+  accentSubscriptionBound = true;
+  appearancePreferencesStore.subscribe(state => {
+    if (state.accentTone === lastAccentTone) return;
+    lastAccentTone = state.accentTone;
+    if (!lastAppliedSettings || typeof document === 'undefined' || !document.documentElement) return;
+    projectAccentToneToRoot(lastAppliedSettings, lastAppliedMode);
+  });
+}
+
 function removeAppliedTokens(): void {
   const rootStyle = document.documentElement.style;
   APPEARANCE_ROOT_TOKEN_NAMES.forEach(name => rootStyle.removeProperty(name));
@@ -102,17 +143,28 @@ export const themeTokenAppearanceAdapter: AppearanceRendererAdapter<'theme-token
     });
     return errors;
   },
-  apply(next) {
+  apply(next, _assets, context) {
+    ensureAccentToneSubscription();
     removeAppliedTokens();
     const rootStyle = document.documentElement.style;
     if (!isSettings(next)) {
+      lastAppliedSettings = null;
       rootStyle.backgroundColor = '';
       if (document.body) document.body.style.backgroundColor = '';
       return;
     }
+    const resolvedMode: AppearanceMode = context?.mode === 'dark' || context?.mode === 'light'
+      ? context.mode
+      : document.documentElement.getAttribute('data-openbitfun-appearance-mode') === 'dark'
+        ? 'dark'
+        : 'light';
+    lastAppliedSettings = next;
+    lastAppliedMode = resolvedMode;
+    lastAccentTone = appearancePreferencesStore.getState().accentTone;
     Object.entries(next.tokens).forEach(([name, value]) => {
       if (value !== undefined) rootStyle.setProperty(name, projectHighlightToken(name, value));
     });
+    projectAccentToneToRoot(next, resolvedMode);
     const accent = next.tokens['--openbitfun-component-conversation-excerpt-accent'];
     if (accent) {
       const paint = resolveHighlightPaintColors(document, accent);

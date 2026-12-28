@@ -2,18 +2,6 @@ declare module './vendor/obsidian-prism/vial-core.js' {
   const mod: any;
   export default mod;
 }
-declare module './vendor/obsidian-prism/crystal-prism-core.js' {
-  const mod: any;
-  export default mod;
-}
-declare module './vendor/obsidian-prism/ripple-core.js' {
-  const mod: any;
-  export default mod;
-}
-declare module './vendor/obsidian-prism/prism-rim-canvas.js' {
-  const mod: any;
-  export default mod;
-}
 declare module './vendor/obsidian-prism/dual-mascot-rig.js' {
   const mod: any;
   export default mod;

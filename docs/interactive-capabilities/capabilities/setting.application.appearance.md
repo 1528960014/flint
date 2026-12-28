@@ -11,14 +11,14 @@ title_en: "Appearance"
 
 > 设置 / Setting
 
-自由切换跟随系统与 9 套内置主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。
+自由切换跟随系统（同色温配对）与 4 套 Prism 官方主题、导入动态视觉皮肤包，并定制全局字号、左侧导航栏、对话宽度与侧边面板布局。
 
-Switch between system mode and all 9 built-in themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.
+Switch between temperature-paired Follow System and the 4 official Prism themes, import visual skin packs with video backdrops, and customize UI font size, left sidebar items, chat width, and Side by side / Overlay session panels.
 
 ## 适用场景 / When to use it
 
-- 白天在明亮屏幕下用“浅色”或国风“墨韵”，晚上切到低眩光的“东京夜”“午夜”或直接选“跟随系统”自动日夜切换。
-  - Use Light or Ink Charm during bright daytime hours, switch to low-glare Tokyo Night or Midnight at night, or let Follow System match your OS automatically.
+- 白天在明亮屏幕下用“白昼冷晶”或“暖白画册”，晚上切到低眩光的“深空黑曜”“暖炭玄岩”，或直接选“跟随系统”在同色温组内自动日夜切换。
+  - Use Prism Crystal or Prism Alabaster in bright daylight, switch to low-glare Prism Obsidian or Prism Warm at night, or let Follow System toggle within the same color temperature pair.
 - 换上大尺寸高分屏后觉得聊天气泡太窄或界面字偏小，把全局字号调到“中等 / 16 px”并拉宽对话内容区，长段代码与方案对照更舒展。
   - On an ultrawide or high-DPI monitor, bump UI font size to Medium or a custom 16 px value and widen the chat column so code blocks and tables have room to breathe.
 - 想精简工作台左侧图标栏，把不常用的入口取消固定、把高频场景挪到顺手位置，并在小屏笔记本上将会话侧边面板改为“覆盖”模式节省横向空间。
@@ -26,10 +26,10 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 选择跟随系统或暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜等内置主题
-  - Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance
-  - 说明：提供“跟随系统”及全部 9 套官方调校主题，涵盖经典深浅色、高对比黑白撞色、东方水墨质感（墨韵 / 墨夜）与夜间编程配色（午夜 / 赛博 / 石板灰 / 东京夜），点击即刻生效。
-  - Why & how: Includes Follow System plus all 9 crafted built-in themes — Dark, Light, high-contrast Black & White, Ink Charm, Ink Night, Midnight, Cyber, Slate, and Tokyo Night — applied instantaneously.
+- **智能体可直接控制 / Direct Agent control** · 选择跟随系统或 Prism 官方四套内置主题（深空黑曜、暖炭玄岩、白昼冷晶、暖白画册）
+  - Choose Follow System or the 4 official Prism built-in themes (Obsidian, Warm, Crystal, Alabaster)
+  - 说明：提供“跟随系统”（冷色组：冷晶 ↔ 黑曜；暖色组：画册 ↔ 暖炭）及全部 4 套官方 Prism 光学主题，同时平滑迁移旧版内置主题配置并支持强调色/光晕/毛玻璃统一微调。
+  - Why & how: Includes temperature-paired Follow System (Cool: Crystal ↔ Obsidian; Warm: Alabaster ↔ Warm) plus all 4 official Prism themes with seamless legacy migration and unified accent/aura/blur tuning.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 导入、预览、启用或停用自定义视觉皮肤包（支持动态视频背景）
   - Import, preview, activate, or deactivate custom visual skin packs (including video backdrops)
   - 说明：支持导入 `.openbitfun-skin`、`.zip` 或 `.json` 格式的声明式皮肤包，先预览静态或循环视频背景效果再正式启用，也可随时一键停用回退到内置主题。
@@ -59,8 +59,8 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 
 1. 打开设置（⌘, / Ctrl+,），进入“应用与界面 → 外观”
    Open Settings (⌘, / Ctrl+,) and go to Application & Interface → Appearance
-2. 在顶部主题卡片中点选“跟随系统”或任意 9 套内置主题，或在“视觉皮肤”中导入自定义皮肤包
-   Click Follow System or any of the 9 built-in theme cards, or import a custom pack under Visual Skins
+2. 在顶部主题卡片中点选“跟随系统”（冷/暖同色温配对）或任意 4 套 Prism 官方主题，或在“视觉皮肤”中导入自定义皮肤包
+   Click Follow System (cool/warm temperature-paired) or any of the 4 official Prism theme cards, or import a custom pack under Visual Skins
 3. 向下滚动调节全局界面字号、左侧导航栏顺序、对话内容宽度与会话侧边面板（并排 / 覆盖）模式
    Scroll down to tune global UI font size, left sidebar pinned entries, chat content width, and Side by side vs Overlay session panel mode
 
@@ -76,15 +76,15 @@ Switch between system mode and all 9 built-in themes, import visual skin packs w
 
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
-| 主题 / Theme | `system` / `flint-paper` / `flint-obsidian` / `flint-prism-obsidian` / `flint-prism-warm` / `flint-prism-crystal` / `flint-prism-alabaster` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。 | Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night. |
+| 主题 / Theme | `system` / `flint-prism-obsidian` / `flint-prism-warm` / `flint-prism-crystal` / `flint-prism-alabaster` | 选择跟随系统（system，支持冷/暖同色温配对）或 4 套 Prism 官方主题：深空黑曜（flint-prism-obsidian）、暖炭玄岩（flint-prism-warm）、白昼冷晶（flint-prism-crystal）、暖白画册（flint-prism-alabaster）。 | Choose Follow System (`system`, cool/warm temperature-paired) or any of the 4 official Prism themes: Obsidian (`flint-prism-obsidian`), Warm (`flint-prism-warm`), Crystal (`flint-prism-crystal`), or Alabaster (`flint-prism-alabaster`). |
 | 界面语言 / Interface language | `zh-CN` / `en-US` / `zh-TW` | 在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形界面入口位于“应用与界面 → 通用”）。 | Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Application & Interface → General). |
 | 界面字号档位 / UI font size preset | `compact` / `small` / `default` / `medium` / `large` / `custom` | 选择全局界面字号档位：compact（紧凑）、small（小）、default（默认）、medium（中等）、large（大）或 custom（自定义像素）。 | Choose the global UI font-size preset: `compact`, `small`, `default`, `medium`, `large`, or `custom`. |
 | 自定义界面字号（px） / Custom UI font size (px) | `integer` (12–20) / `null` | 设置 12–20 px 的自定义全局界面字号（设置非空值时会自动切换为 custom 档位；设为 null 清除自定义像素）。 | Set a custom global UI font size from 12 to 20 px (setting a non-null pixel value selects the `custom` level; `null` clears it). |
 
 ## 可以直接对智能体说 / Try saying
 
-- “帮我切换成东京夜主题”
-  - “Switch to the Tokyo Night theme”
+- “帮我切换成深空黑曜主题”
+  - “Switch to the Prism Obsidian theme”
 - “把外观主题改成跟随系统”
   - “Set the theme to follow system appearance”
 - “把界面语言切成英文”

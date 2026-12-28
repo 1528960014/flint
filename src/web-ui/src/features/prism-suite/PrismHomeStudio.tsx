@@ -11,7 +11,7 @@ import './PrismHomeStudio.scss';
 export interface PrismHomeStudioProps {
   workspaceName?: string;
   branchName?: string | null;
-  /** When true, parent scene owns the full-viewport PrismRippleBackdrop. */
+  /** When true, parent scene owns the outer backdrop container. */
   embedded?: boolean;
   /** Optional real persistent usage statistics (e.g. from usePersonalOverview). */
   usageStats?: UsageStatistics | null;
@@ -219,7 +219,7 @@ function buildMetricsFromBackend(
 
 /**
  * 1:1 Obsidian Prism Studio Home Dashboard & WebGL2 Horizon Glyph Ripple Matrix (Ch12).
- * Driven by vendored `ripple-core.js` (`mountBrandHorizonGlow` + `createGlyphField` + `createWaveField`).
+ * Lightweight studio overview rendered on empty sessions when opted in under Prism themes.
  * Mounted on PersonalOverviewScene (首页) and empty chat surfaces ONLY when a Prism Optical theme is active.
  */
 export const PrismHomeStudio: React.FC<PrismHomeStudioProps> = ({

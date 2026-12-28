@@ -9,7 +9,7 @@
   padding: var(--openbitfun-space-3);
   min-width: 280px;
   max-width: 320px;
-  animation: openbitfun-progress-notification-slide-in 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  animation: openbitfun-progress-notification-slide-in 0.3s var(--flint-ease-snappy);
   font-family: var(--openbitfun-type-body-sm-font-family);
 
   
@@ -115,7 +115,7 @@
     background: var(--openbitfun-color-status-info-emphasis);
     border-radius: 2px;
     transform-origin: left center;
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform 0.3s var(--flint-ease-snappy);
   }
 
   
