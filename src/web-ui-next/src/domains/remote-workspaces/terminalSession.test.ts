@@ -86,4 +86,52 @@ describe('SSH-only PTY lease', () => {
     expect(port.close).toHaveBeenCalledTimes(1);
     expect(port.getHistoryPage).not.toHaveBeenCalled();
   });
+  it('serializes rapid writes, resets on truncated pages, and drains final output on close', async () => {
+    let closedCb = (_id: string) => {};
+    const { port, observer, life } = fixture();
+    const portWithClose: RemotePtyPort = {
+      ...port,
+      onClosed: fn => { closedCb = fn; return vi.fn(); },
+    };
+    let resolveFirstWrite!: () => void;
+    const writes: string[] = [];
+    port.write.mockImplementation((_id, data) => {
+      writes.push(data);
+      if (writes.length === 1) return new Promise<void>(resolve => { resolveFirstWrite = resolve; });
+      return Promise.resolve();
+    });
+
+    // Ensure sessionId matches the minted sessionId dynamically.
+    let mintedId = '';
+    port.create.mockImplementationOnce(async r => {
+      mintedId = r.sessionId!;
+      return {
+        ...size, id: mintedId, connectionId: r.connectionId, workspaceId: r.workspaceId!,
+        title: 'Remote terminal', cwd: '/work', shell: 'sh', alive: true,
+      };
+    });
+    port.getHistoryPage.mockReset()
+      .mockImplementationOnce(async id => ({
+        sessionId: id, events: [], data: 'trunc-tail', historySize: 10, nextOffset: 10,
+        cursor: 10, truncated: true, ...size,
+      }))
+      .mockImplementationOnce(async id => ({
+        sessionId: id, events: [], data: 'final-bye', historySize: 19, nextOffset: 19,
+        cursor: 19, truncated: false, ...size,
+      }));
+
+    const pty = await openRemotePty(scope, size, observer, life.signal, portWithClose);
+    expect(observer.output).toHaveBeenCalledWith('\x1bctrunc-tail');
+
+    pty.write('x');
+    pty.write('y');
+    pty.write('z');
+    expect(writes).toEqual(['x']);
+    resolveFirstWrite();
+    await vi.waitFor(() => expect(writes).toEqual(['x', 'yz']));
+
+    closedCb(mintedId);
+    await vi.waitFor(() => expect(observer.output).toHaveBeenCalledWith('final-bye'));
+    expect(observer.ended).toHaveBeenCalledTimes(1);
+  });
 });

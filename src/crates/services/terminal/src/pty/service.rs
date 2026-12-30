@@ -9,7 +9,7 @@
 //! - Write and control operations don't require locks
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use log::{info, warn};
@@ -19,7 +19,7 @@ use crate::config::{ShellConfig, TerminalConfig};
 use crate::shell::ShellType;
 use crate::{TerminalError, TerminalResult};
 
-use super::data_bufferer::DataBufferer;
+use super::data_bufferer::{BufferQueueItem, DataBufferer};
 use super::process::{spawn_pty, FlowControl, PtyController, PtyEvent, PtyInfo, PtyWriter};
 
 /// Events emitted by the PTY service
@@ -93,6 +93,9 @@ pub struct PtyService {
 
     /// Event receiver
     event_rx: Arc<Mutex<mpsc::Receiver<PtyServiceEvent>>>,
+
+    /// Per-instance guard ensuring buffer forwarding starts once per `PtyService`
+    buffer_forwarding_started: AtomicBool,
 }
 
 impl PtyService {
@@ -108,6 +111,7 @@ impl PtyService {
             next_id: AtomicU32::new(1),
             event_tx,
             event_rx: Arc::new(Mutex::new(event_rx)),
+            buffer_forwarding_started: AtomicBool::new(false),
         }
     }
 
@@ -141,13 +145,13 @@ impl PtyService {
             processes.insert(id, managed);
         }
 
+        // Start buffered data forwarding before event forwarding so exit barriers always complete
+        self.start_buffer_forwarding().await;
+
         // Start event forwarding for this process
         // The event stream is MOVED here (no locks needed during event wait!)
         self.start_event_forwarding(id, result.events, result.flow_control)
             .await;
-
-        // Start buffered data forwarding
-        self.start_buffer_forwarding().await;
 
         Ok(id)
     }
@@ -183,6 +187,10 @@ impl PtyService {
                     }
                     PtyEvent::Exit { exit_code } => {
                         info!("PTY process {} exited with code {:?}", id, exit_code);
+                        // Flush buffered output and wait for the buffer-forwarding task to
+                        // deliver it to `event_tx` strictly before emitting `ProcessExit`.
+                        bufferer.stop_buffering(id).await;
+                        bufferer.sync().await;
                         let _ = event_tx
                             .send(PtyServiceEvent::ProcessExit { id, exit_code })
                             .await;
@@ -219,10 +227,7 @@ impl PtyService {
 
     /// Start forwarding buffered data as events
     async fn start_buffer_forwarding(&self) {
-        // Only start once
-        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-        if STARTED.swap(true, Ordering::Relaxed) {
+        if self.buffer_forwarding_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
@@ -230,14 +235,23 @@ impl PtyService {
         let event_tx = self.event_tx.clone();
 
         tokio::spawn(async move {
-            loop {
-                if let Some(buffered) = bufferer.recv().await {
-                    let _ = event_tx
-                        .send(PtyServiceEvent::ProcessData {
-                            id: buffered.process_id,
-                            data: buffered.data,
-                        })
-                        .await;
+            while let Some(item) = bufferer.recv_item().await {
+                match item {
+                    BufferQueueItem::Data(buffered) => {
+                        if event_tx
+                            .send(PtyServiceEvent::ProcessData {
+                                id: buffered.process_id,
+                                data: buffered.data,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    BufferQueueItem::Barrier(done) => {
+                        let _ = done.send(());
+                    }
                 }
             }
         });
@@ -435,5 +449,78 @@ mod tests {
             .await
             .expect("stale process eviction must be idempotent");
         assert!(!service.has_process(process_id).await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn multiple_pty_service_instances_forward_buffered_data_before_exit() {
+        use super::PtyServiceEvent;
+        use std::time::Duration;
+
+        // Regression test:
+        // 1) A second PtyService instance must still start its own buffer forwarder
+        //    (previously blocked by a process-global `static STARTED`).
+        // 2) Buffered `ProcessData` must be delivered strictly before `ProcessExit`
+        //    even with a long flush interval.
+        for instance_idx in 0..2 {
+            let mut config = TerminalConfig::default();
+            config.buffering.enabled = true;
+            config.buffering.flush_interval_ms = 500;
+            let service = PtyService::new(config);
+            let marker = format!("FLINT_PTY_ORDER_{instance_idx}");
+            let (shell_config, shell_type) = if cfg!(windows) {
+                (
+                    ShellConfig {
+                        executable: "cmd.exe".to_string(),
+                        args: vec!["/C".to_string(), format!("echo {marker}")],
+                        ..ShellConfig::default()
+                    },
+                    ShellType::Cmd,
+                )
+            } else {
+                (
+                    ShellConfig {
+                        executable: "/bin/sh".to_string(),
+                        args: vec!["-c".to_string(), format!("printf '{marker}\\n'")],
+                        ..ShellConfig::default()
+                    },
+                    ShellType::Sh,
+                )
+            };
+
+            let process_id = service
+                .create_process(shell_config, shell_type, 80, 24)
+                .await
+                .expect("create short-lived test PTY");
+
+            let mut output = String::new();
+            let mut saw_exit = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(500), service.recv_event()).await {
+                    Ok(Some(PtyServiceEvent::ProcessData { id, data })) if id == process_id => {
+                        assert!(
+                            !saw_exit,
+                            "instance {instance_idx}: received ProcessData after ProcessExit"
+                        );
+                        output.push_str(&String::from_utf8_lossy(&data));
+                    }
+                    Ok(Some(PtyServiceEvent::ProcessExit { id, .. })) if id == process_id => {
+                        saw_exit = true;
+                        break;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => {}
+                }
+            }
+
+            assert!(
+                saw_exit,
+                "instance {instance_idx}: did not receive ProcessExit"
+            );
+            assert!(
+                output.contains(&marker),
+                "instance {instance_idx}: expected '{marker}' before ProcessExit, got '{output}'"
+            );
+        }
     }
 }

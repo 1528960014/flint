@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 
 use crate::config::BufferingConfig;
 
@@ -22,6 +22,12 @@ pub struct BufferedData {
     pub start_time: Instant,
 }
 
+/// Internal FIFO queue item preserving ordering between flushed output and exit barriers.
+pub(crate) enum BufferQueueItem {
+    Data(BufferedData),
+    Barrier(oneshot::Sender<()>),
+}
+
 /// Data bufferer that accumulates PTY output before sending
 pub struct DataBufferer {
     /// Buffering configuration
@@ -30,11 +36,14 @@ pub struct DataBufferer {
     /// Active buffers per process
     buffers: Arc<RwLock<HashMap<u32, ProcessBuffer>>>,
 
-    /// Channel for flushed data
-    output_tx: mpsc::Sender<BufferedData>,
+    /// Serializes take+send in `do_flush` so concurrent timer/size/resize flushes stay in order.
+    flush_lock: Arc<Mutex<()>>,
 
-    /// Channel receiver for flushed data
-    output_rx: Arc<RwLock<mpsc::Receiver<BufferedData>>>,
+    /// Channel for flushed data and ordering barriers
+    output_tx: mpsc::Sender<BufferQueueItem>,
+
+    /// Channel receiver for flushed data and ordering barriers
+    output_rx: Arc<RwLock<mpsc::Receiver<BufferQueueItem>>>,
 }
 
 /// Per-process buffer
@@ -65,6 +74,7 @@ impl DataBufferer {
         Self {
             config,
             buffers: Arc::new(RwLock::new(HashMap::new())),
+            flush_lock: Arc::new(Mutex::new(())),
             output_tx,
             output_rx: Arc::new(RwLock::new(output_rx)),
         }
@@ -88,14 +98,15 @@ impl DataBufferer {
     /// Add data to the buffer
     pub async fn buffer_data(&self, process_id: u32, data: &[u8]) {
         if !self.config.enabled {
-            // Buffering disabled, send immediately
+            // Buffering disabled, send immediately under flush_lock to preserve FIFO order.
+            let _flush_guard = self.flush_lock.lock().await;
             let _ = self
                 .output_tx
-                .send(BufferedData {
+                .send(BufferQueueItem::Data(BufferedData {
                     process_id,
                     data: data.to_vec(),
                     start_time: Instant::now(),
-                })
+                }))
                 .await;
             return;
         }
@@ -128,27 +139,36 @@ impl DataBufferer {
         } else if should_schedule_flush {
             // Schedule a flush after the interval
             let buffers = self.buffers.clone();
+            let flush_lock = self.flush_lock.clone();
             let output_tx = self.output_tx.clone();
             let flush_interval = Duration::from_millis(self.config.flush_interval_ms);
 
             tokio::spawn(async move {
                 tokio::time::sleep(flush_interval).await;
-                Self::do_flush(process_id, buffers, output_tx).await;
+                Self::do_flush(process_id, buffers, flush_lock, output_tx).await;
             });
         }
     }
 
     /// Flush the buffer for a process
     pub async fn flush_buffer(&self, process_id: u32) {
-        Self::do_flush(process_id, self.buffers.clone(), self.output_tx.clone()).await;
+        Self::do_flush(
+            process_id,
+            self.buffers.clone(),
+            self.flush_lock.clone(),
+            self.output_tx.clone(),
+        )
+        .await;
     }
 
     /// Internal flush implementation
     async fn do_flush(
         process_id: u32,
         buffers: Arc<RwLock<HashMap<u32, ProcessBuffer>>>,
-        output_tx: mpsc::Sender<BufferedData>,
+        flush_lock: Arc<Mutex<()>>,
+        output_tx: mpsc::Sender<BufferQueueItem>,
     ) {
+        let _flush_guard = flush_lock.lock().await;
         let data = {
             let mut buffers = buffers.write().await;
             if let Some(buffer) = buffers.get_mut(&process_id) {
@@ -172,20 +192,52 @@ impl DataBufferer {
         };
 
         if let Some(buffered_data) = data {
-            let _ = output_tx.send(buffered_data).await;
+            let _ = output_tx.send(BufferQueueItem::Data(buffered_data)).await;
         }
+    }
+
+    /// Wait until all previously flushed items have been forwarded by the consumer task.
+    pub(crate) async fn sync(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .output_tx
+            .send(BufferQueueItem::Barrier(tx))
+            .await
+            .is_ok()
+        {
+            let _ = rx.await;
+        }
+    }
+
+    /// Receive the next queue item (data or ordering barrier).
+    pub(crate) async fn recv_item(&self) -> Option<BufferQueueItem> {
+        let mut rx = self.output_rx.write().await;
+        rx.recv().await
     }
 
     /// Receive the next batch of buffered data
     pub async fn recv(&self) -> Option<BufferedData> {
-        let mut rx = self.output_rx.write().await;
-        rx.recv().await
+        loop {
+            match self.recv_item().await? {
+                BufferQueueItem::Data(data) => return Some(data),
+                BufferQueueItem::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
     }
 
     /// Try to receive buffered data without blocking
     pub async fn try_recv(&self) -> Option<BufferedData> {
         let mut rx = self.output_rx.write().await;
-        rx.try_recv().ok()
+        loop {
+            match rx.try_recv().ok()? {
+                BufferQueueItem::Data(data) => return Some(data),
+                BufferQueueItem::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
     }
 }
 
@@ -258,5 +310,47 @@ mod tests {
             .await
             .expect("expected immediate flush when max buffer size is exceeded");
         assert_eq!(data.data.len(), 12);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_flushes_and_sync_preserve_order() {
+        let config = BufferingConfig {
+            enabled: true,
+            flush_interval_ms: 1000,
+            max_buffer_size: 4096,
+        };
+
+        let bufferer = Arc::new(DataBufferer::new(config));
+        bufferer.start_buffering(7).await;
+
+        let expected: String = (0..40).map(|i| format!("[{i:02}]")).collect();
+        for i in 0..40 {
+            bufferer
+                .buffer_data(7, format!("[{i:02}]").as_bytes())
+                .await;
+            if i % 5 == 0 {
+                bufferer.flush_buffer(7).await;
+            }
+        }
+        bufferer.stop_buffering(7).await;
+
+        let consumer = Arc::clone(&bufferer);
+        let reader = tokio::spawn(async move {
+            let mut combined = Vec::new();
+            while let Some(item) = consumer.recv_item().await {
+                match item {
+                    BufferQueueItem::Data(chunk) => combined.extend_from_slice(&chunk.data),
+                    BufferQueueItem::Barrier(done) => {
+                        let _ = done.send(());
+                        break;
+                    }
+                }
+            }
+            combined
+        });
+
+        bufferer.sync().await;
+        let received = reader.await.expect("reader task");
+        assert_eq!(String::from_utf8(received).unwrap(), expected);
     }
 }

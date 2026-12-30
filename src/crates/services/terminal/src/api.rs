@@ -350,7 +350,9 @@ impl TerminalApi {
         } else {
             match init_session_manager(config).await {
                 Ok(manager) => manager,
-                Err(_) => panic!("Failed to initialize SessionManager"),
+                // Another task may have initialized the global singleton concurrently;
+                // reuse it instead of panicking on startup race.
+                Err(_) => get_session_manager().expect("Failed to initialize SessionManager"),
             }
         };
 

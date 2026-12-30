@@ -575,7 +575,7 @@ function createWeb({ call, step, warn, note = () => {}, flags = [], fetchPage, t
     if (!at) {
       const beside = options?.near === undefined ? '' : ' beside "' + options.near + '"';
       const missing = Object.assign(new Error('No visible control is named "' + target + '"' + beside + ' on this page.'), { code: 'ELEMENT_NOT_FOUND' });
-      if (!fallback || options?.near !== undefined || options?.nth !== undefined) throw missing;
+      if (!fallback || wispEngine() || options?.near !== undefined || options?.nth !== undefined) throw missing;
       try { return await fallback(); } catch (err) { throw MISS.test(err.message) || HIDDEN.test(err.message) ? missing : err; }
     }
     try { return await run(at); } catch (err) {

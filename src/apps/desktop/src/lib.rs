@@ -44,10 +44,10 @@ mod spark_web_host;
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
+pub mod fingerprint_browser_runtime;
 mod openbitfun_control_host;
 pub mod runtime;
 pub mod sleep_prevention;
-pub mod fingerprint_browser_runtime;
 pub mod slipwing_runtime;
 pub mod spark_pip_host;
 pub mod spark_protocol;
@@ -60,9 +60,9 @@ mod window_state_support;
 mod window_webview_geometry;
 
 use openbitfun_agent_runtime::sdk::SessionEventJournal;
-use openbitfun_core::service::host_bridges::computer_use_capability::set_computer_use_host_available;
 use openbitfun_core::infrastructure::ai::AIClientFactory;
 use openbitfun_core::infrastructure::{get_path_manager_arc, try_get_path_manager_arc};
+use openbitfun_core::service::host_bridges::computer_use_capability::set_computer_use_host_available;
 use openbitfun_core::service::search::get_global_workspace_search_service;
 use openbitfun_core::service::session_projection_store::{
     runtime_event_log_dir, FileSessionProjectionStore,
@@ -85,7 +85,6 @@ use api::acp_client_api::*;
 use api::clipboard_file_api::*;
 use api::commands::*;
 use api::computer_use_api::*;
-use api::fingerprint_browser_api::*;
 use api::config_api::*;
 use api::cron_api::*;
 use api::custom_agent_api::{
@@ -93,6 +92,7 @@ use api::custom_agent_api::{
     update_custom_agent,
 };
 use api::diff_api::*;
+use api::fingerprint_browser_api::*;
 use api::git_agent_api::*;
 use api::git_api::*;
 use api::i18n_api::*;
@@ -690,10 +690,12 @@ pub async fn run() {
         step_started,
     );
 
-    let cron_dispatcher = Arc::new(kernel_host::cron_dispatcher::DesktopCronTurnDispatcher::new(
-        Arc::clone(&desktop_kernel_manager),
-        Arc::clone(&app_state.workspace_service),
-    ));
+    let cron_dispatcher = Arc::new(
+        kernel_host::cron_dispatcher::DesktopCronTurnDispatcher::new(
+            Arc::clone(&desktop_kernel_manager),
+            Arc::clone(&app_state.workspace_service),
+        ),
+    );
     match openbitfun_core::service::cron::CronService::new_with_dispatcher(
         path_manager.clone(),
         cron_dispatcher,
@@ -726,11 +728,9 @@ pub async fn run() {
         openbitfun_core::flint_automations::AutomationService::product()
             .expect("Flint automations service initialization"),
     );
-    let voice_input_service = Arc::new(
-        api::flint_voice_input::service::VoiceInputService::new(
-            path_manager.user_data_dir().to_path_buf(),
-        ),
-    );
+    let voice_input_service = Arc::new(api::flint_voice_input::service::VoiceInputService::new(
+        path_manager.user_data_dir().to_path_buf(),
+    ));
     let sparks_root = path_manager.sparks_dir();
     let spark_protocol = spark_protocol::SparkProtocol::new(sparks_root.clone());
     let spark_db_manager = Arc::new(openbitfun_core::flint_spark_runtime::SparkDbManager::new(
@@ -1151,9 +1151,9 @@ pub async fn run() {
 
             {
                 let step_started = Instant::now();
-                let _terminal_state: tauri::State<'_, api::terminal_api::TerminalState> =
+                let terminal_state: tauri::State<'_, api::terminal_api::TerminalState> =
                     app.state();
-                let terminal_state_inner = api::terminal_api::TerminalState::new();
+                let terminal_state_inner = terminal_state.inner().clone();
                 let app_handle_clone = app_handle.clone();
                 tokio::spawn(async move {
                     api::terminal_api::start_terminal_event_loop(
@@ -2035,7 +2035,10 @@ fn init_mcp_servers(app_handle: tauri::AppHandle) {
         )
         .await
         {
-            log::warn!("Failed to initialize managed Slipwing MCP runtime: {}", error);
+            log::warn!(
+                "Failed to initialize managed Slipwing MCP runtime: {}",
+                error
+            );
         }
         fingerprint_browser_runtime::spawn_startup_bootstrap(app_handle.clone());
     });

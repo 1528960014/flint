@@ -24,10 +24,10 @@ use openbitfun_core::service::fingerprint_browser::{
     build_slipwing_browser_env_for_engine, load_active_manifest_for_engine,
     remove_active_manifest_for_engine, resolve_effective_executable_with_bundled,
     resolve_engine_runtime_root, resolve_profiles_root, resolve_runtime_root,
-    save_active_manifest_for_engine, should_recycle_idle_instance,
+    save_active_manifest_for_engine, should_recycle_idle_instance, BrowserEngineKind,
     FingerprintBrowserDownloadProgress, FingerprintBrowserStatus, FingerprintProfile,
     FingerprintProfileStore, FingerprintProfileUpsert, KernelManifest, KernelSource, LaunchMode,
-    RunningBrowserInstance, BrowserEngineKind, BROWSER_PROTOCOL_BIDI, BROWSER_PROTOCOL_CDP,
+    RunningBrowserInstance, BROWSER_PROTOCOL_BIDI, BROWSER_PROTOCOL_CDP,
     DEFAULT_FINGERPRINT_PROFILE_ID,
 };
 use openbitfun_core::service::remote_connect::ensure_rustls_crypto_provider;
@@ -348,7 +348,10 @@ impl Drop for InstallGuard {
         if let Some(dir) = self.staging.take() {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
                 if err.kind() != std::io::ErrorKind::NotFound {
-                    warn!("Failed to remove install staging directory {}: {err}", dir.display());
+                    warn!(
+                        "Failed to remove install staging directory {}: {err}",
+                        dir.display()
+                    );
                 }
             }
         }
@@ -430,11 +433,14 @@ impl DaemonFingerprintBrowserRuntime {
             loop {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let Some(runtime) = weak.upgrade() else { break };
-                if runtime.instances.lock().is_ok_and(|m| m.is_empty()) { continue; }
+                if runtime.instances.lock().is_ok_and(|m| m.is_empty()) {
+                    continue;
+                }
                 let cfg = runtime.load_config().await;
                 let _ = tokio::task::spawn_blocking(move || {
                     runtime.prune_and_list_running_with_timeout(cfg.idle_timeout_secs)
-                }).await;
+                })
+                .await;
             }
         });
     }
@@ -486,8 +492,11 @@ impl DaemonFingerprintBrowserRuntime {
         &self,
         custom_executable_path: Option<&str>,
     ) -> Option<(PathBuf, KernelSource, Option<String>)> {
-        self.resolve_effective_kernel_for_engine(BrowserEngineKind::Chromium, custom_executable_path)
-            .map(|(exe, src, ver, _)| (exe, src, ver))
+        self.resolve_effective_kernel_for_engine(
+            BrowserEngineKind::Chromium,
+            custom_executable_path,
+        )
+        .map(|(exe, src, ver, _)| (exe, src, ver))
     }
 
     /// Engine-aware kernel resolution with priority:
@@ -572,20 +581,30 @@ impl DaemonFingerprintBrowserRuntime {
             let BrowserSlot::Ready(p) = slot else {
                 return true;
             };
-            let wisp_port = p.info.cdp_port.filter(|_| p.info.effective_engine() == BrowserEngineKind::Camoufox);
+            let wisp_port = p
+                .info
+                .cdp_port
+                .filter(|_| p.info.effective_engine() == BrowserEngineKind::Camoufox);
             match p.child.try_wait(p.info.cdp_port) {
                 Ok(None) => {
                     if should_recycle_idle_instance(p.last_used_at, idle_timeout_secs, now)
-                        && !flint_kernel::browser_guard::recent_bidi(&self.user_data_dir.join("slipwing"), wisp_port, idle_timeout_secs) {
+                        && !flint_kernel::browser_guard::recent_bidi(
+                            &self.user_data_dir.join("slipwing"),
+                            wisp_port,
+                            idle_timeout_secs,
+                        )
+                    {
                         info!(
                             "Recycling idle fingerprint browser profile '{}' after {}s without use",
                             profile, idle_timeout_secs
                         );
                         match slot.stop() {
                             Ok(()) => {
-                                if let Some(port) = wisp_port { self.clear_wisp_route_for_port(port); }
+                                if let Some(port) = wisp_port {
+                                    self.clear_wisp_route_for_port(port);
+                                }
                                 return false;
-                            },
+                            }
                             Err(e) => {
                                 warn!("Failed to recycle idle fingerprint browser: {e}");
                                 return true;
@@ -596,7 +615,9 @@ impl DaemonFingerprintBrowserRuntime {
                 }
                 Ok(Some(_)) => match slot.stop() {
                     Ok(()) => {
-                        if let Some(port) = wisp_port { self.clear_wisp_route_for_port(port); }
+                        if let Some(port) = wisp_port {
+                            self.clear_wisp_route_for_port(port);
+                        }
                         return false;
                     }
                     Err(e) => warn!("Failed to clean up exited fingerprint browser: {e}"),
@@ -617,12 +638,18 @@ impl DaemonFingerprintBrowserRuntime {
         let home = self.user_data_dir.join("slipwing");
         let _ = std::fs::remove_file(home.join(format!("wisp-live-{port}")));
         let route = crate::slipwing_runtime::web_route_file(&home);
-        let Ok(raw) = std::fs::read_to_string(&route) else { return };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+        let Ok(raw) = std::fs::read_to_string(&route) else {
+            return;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
         if json.get("engine").and_then(|v| v.as_str()) != Some("wisp") {
             return;
         }
-        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else { return };
+        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else {
+            return;
+        };
         let route_port = reqwest::Url::parse(bidi).ok().and_then(|u| u.port());
         if route_port == Some(port) {
             let _ = std::fs::remove_file(&route);
@@ -635,9 +662,7 @@ impl DaemonFingerprintBrowserRuntime {
             return Ok(false);
         };
         let wisp_port = match slot {
-            BrowserSlot::Ready(p)
-                if p.info.effective_engine() == BrowserEngineKind::Camoufox =>
-            {
+            BrowserSlot::Ready(p) if p.info.effective_engine() == BrowserEngineKind::Camoufox => {
                 p.info.cdp_port
             }
             _ => None,
@@ -797,8 +822,8 @@ impl DaemonFingerprintBrowserRuntime {
         if !cfg.enabled || !cfg.use_with_slipwing {
             return Vec::new();
         }
-        let Some((executable, _, _, effective_engine)) =
-            self.resolve_effective_kernel_for_engine(cfg.engine, cfg.custom_executable_path.as_deref())
+        let Some((executable, _, _, effective_engine)) = self
+            .resolve_effective_kernel_for_engine(cfg.engine, cfg.custom_executable_path.as_deref())
         else {
             return Vec::new();
         };
@@ -853,15 +878,16 @@ impl DaemonFingerprintBrowserRuntime {
             .await
             .map_err(|e| format!("Failed to join fingerprint profiles task: {e}"))??;
 
-        let effective = self.resolve_effective_kernel_for_engine(
-            cfg.engine,
-            cfg.custom_executable_path.as_deref(),
-        );
+        let effective = self
+            .resolve_effective_kernel_for_engine(cfg.engine, cfg.custom_executable_path.as_deref());
         let installed = effective.is_some();
         let (executable_path, kernel_source, kernel_version, status_engine) = match effective {
-            Some((exe, src, ver, engine)) => {
-                (Some(exe.to_string_lossy().to_string()), Some(src), ver, engine)
-            }
+            Some((exe, src, ver, engine)) => (
+                Some(exe.to_string_lossy().to_string()),
+                Some(src),
+                ver,
+                engine,
+            ),
             None => (None, None, None, cfg.engine),
         };
 
@@ -1117,7 +1143,9 @@ impl DaemonFingerprintBrowserRuntime {
             }),
             version: None,
         };
-        let result = self.install_kernel_inner(events, mirror_override, &mut attempt).await;
+        let result = self
+            .install_kernel_inner(events, mirror_override, &mut attempt)
+            .await;
         attempt.finish(result, |progress| emit_progress(events, progress))
     }
 
@@ -1127,7 +1155,6 @@ impl DaemonFingerprintBrowserRuntime {
         mirror_override: Option<String>,
         attempt: &mut InstallAttempt,
     ) -> Result<(KernelManifest, FingerprintBrowserDownloadProgress), String> {
-
         ensure_rustls_crypto_provider();
 
         let cfg = self.load_config().await;
@@ -1141,9 +1168,7 @@ impl DaemonFingerprintBrowserRuntime {
 
         let (releases_api, repo_label) = match engine {
             BrowserEngineKind::Camoufox => (CAMOUFOX_GITHUB_RELEASES_API, CAMOUFOX_REPO_LABEL),
-            BrowserEngineKind::Chromium => {
-                (GITHUB_RELEASES_API, "adryfish/fingerprint-chromium")
-            }
+            BrowserEngineKind::Chromium => (GITHUB_RELEASES_API, "adryfish/fingerprint-chromium"),
         };
 
         emit_progress(
@@ -1189,9 +1214,7 @@ impl DaemonFingerprintBrowserRuntime {
                     .find(|a| asset_filter(&a.name))
                     .map(|a| (r.tag_name, a.name, a.browser_download_url, a.size))
             })
-            .ok_or_else(|| {
-                format!("No matching {repo_label} release asset found for this OS")
-            })?;
+            .ok_or_else(|| format!("No matching {repo_label} release asset found for this OS"))?;
 
         attempt.version = Some(release_tag.clone());
         let safe_release_tag = validate_release_path_segment(&release_tag, "release tag")?;
@@ -1315,15 +1338,13 @@ impl DaemonFingerprintBrowserRuntime {
                             final_dir.display()
                         ));
                     }
-                    let safe_existing =
-                        resolve_confined_uninstall_dir(&runtime_root, &final_dir).ok_or_else(
-                            || {
-                                format!(
-                                    "Refusing to overwrite unconfined target directory: {}",
-                                    final_dir.display()
-                                )
-                            },
-                        )?;
+                    let safe_existing = resolve_confined_uninstall_dir(&runtime_root, &final_dir)
+                        .ok_or_else(|| {
+                        format!(
+                            "Refusing to overwrite unconfined target directory: {}",
+                            final_dir.display()
+                        )
+                    })?;
                     std::fs::remove_dir_all(&safe_existing).map_err(|e| e.to_string())?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1514,9 +1535,14 @@ impl DaemonFingerprintBrowserRuntime {
         };
         let cdp_port = match mode {
             #[cfg(all(test, unix))]
-            LaunchMode::Cdp if fixture_socket.is_some() => {
-                Some(fixture_socket.as_ref().unwrap().local_addr().unwrap().port())
-            }
+            LaunchMode::Cdp if fixture_socket.is_some() => Some(
+                fixture_socket
+                    .as_ref()
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port(),
+            ),
             LaunchMode::Cdp => Some(allocate_loopback_port()?),
             LaunchMode::Login => None,
         };
@@ -1631,7 +1657,13 @@ impl DaemonFingerprintBrowserRuntime {
             .map(validate_cdp_target_id)
             .transpose()?;
         let instance = self
-            .launch_profile(profile_id, LaunchMode::Cdp, false, None)
+            .launch_profile_with_engine(
+                profile_id,
+                LaunchMode::Cdp,
+                false,
+                None,
+                Some(BrowserEngineKind::Chromium),
+            )
             .await?;
         let port = instance
             .cdp_port
@@ -2074,15 +2106,7 @@ fn camoufox_asset_matches(name: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         const WIN_BANNED: [&str; 9] = [
-            "android",
-            "arm64",
-            "aarch64",
-            "i686",
-            "win32",
-            "lin.",
-            "linux",
-            "mac.",
-            "darwin",
+            "android", "arm64", "aarch64", "i686", "win32", "lin.", "linux", "mac.", "darwin",
         ];
         lower.contains("win")
             && (lower.contains("x86_64") || lower.contains("win64") || lower.contains("x64"))
@@ -2103,7 +2127,11 @@ fn camoufox_asset_matches(name: &str) -> bool {
         (lower.contains("mac.") || lower.contains("macos"))
             && !MAC_BANNED.iter().any(|banned| lower.contains(banned))
     }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "linux"), not(target_os = "macos")))]
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "linux"),
+        not(target_os = "macos")
+    ))]
     {
         false
     }
@@ -2464,9 +2492,7 @@ fn extract_archive_with_limits(
         let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         if archive.len() > max_files {
-            return Err(format!(
-                "Archive exceeds maximum entry count ({max_files})"
-            ));
+            return Err(format!("Archive exceeds maximum entry count ({max_files})"));
         }
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
@@ -2493,9 +2519,7 @@ fn extract_archive_with_limits(
                 }
                 file_count += 1;
                 if file_count > max_files {
-                    return Err(format!(
-                        "Archive exceeds maximum file count ({max_files})"
-                    ));
+                    return Err(format!("Archive exceeds maximum file count ({max_files})"));
                 }
                 if entry.size() > max_single_file_bytes {
                     return Err(format!(
@@ -2744,7 +2768,9 @@ mod tests {
             assert!(camoufox_asset_matches("camoufox-1350.5.1-win64.zip"));
             assert!(camoufox_asset_matches("Camoufox-1350.5.1-win.x86_64.zip"));
             // Real current assets (repo renamed to daijro/camoucat).
-            assert!(camoufox_asset_matches("camoucat-159.0-beta.48-win.x86_64.zip"));
+            assert!(camoufox_asset_matches(
+                "camoucat-159.0-beta.48-win.x86_64.zip"
+            ));
             for bad in [
                 "camoufox-1350.5.1-win64.tar.gz",
                 "camoufox-1350.5.1-win64.zip.sig",
@@ -2767,8 +2793,12 @@ mod tests {
             assert!(camoufox_asset_matches("camoufox-1350.5.1-linux-x86_64.zip"));
             // Regression guard: real `lin.` assets (v129 through today) must
             // match — the old `contains("linux")` rule never matched them.
-            assert!(camoufox_asset_matches("camoufox-158.0.1-beta.41-lin.x86_64.zip"));
-            assert!(camoufox_asset_matches("camoucat-159.0-beta.48-lin.x86_64.zip"));
+            assert!(camoufox_asset_matches(
+                "camoufox-158.0.1-beta.41-lin.x86_64.zip"
+            ));
+            assert!(camoufox_asset_matches(
+                "camoucat-159.0-beta.48-lin.x86_64.zip"
+            ));
             for bad in [
                 "camoufox-1350.5.1-win64.zip",
                 "camoufox-1350.5.1-linux-x86_64.zip.sig",
@@ -2784,22 +2814,38 @@ mod tests {
             }
         } else {
             assert!(camoufox_asset_matches("camoufox-1350.5.1-macos.zip"));
-            assert!(camoufox_asset_matches("camoucat-159.0-beta.48-mac.x86_64.zip"));
-            assert!(camoufox_asset_matches("camoucat-159.0-beta.48-mac.arm64.zip"));
+            assert!(camoufox_asset_matches(
+                "camoucat-159.0-beta.48-mac.x86_64.zip"
+            ));
+            assert!(camoufox_asset_matches(
+                "camoucat-159.0-beta.48-mac.arm64.zip"
+            ));
             assert!(!camoufox_asset_matches("camoufox-1350.5.1-win64.zip"));
-            assert!(!camoufox_asset_matches("camoucat-159.0-beta.48-win.x86_64.zip"));
-            assert!(!camoufox_asset_matches("camoucat-159.0-beta.48-lin.x86_64.zip"));
+            assert!(!camoufox_asset_matches(
+                "camoucat-159.0-beta.48-win.x86_64.zip"
+            ));
+            assert!(!camoufox_asset_matches(
+                "camoucat-159.0-beta.48-lin.x86_64.zip"
+            ));
         }
     }
 
     /// Kernel binary names differ per host finder: Windows uses `.exe`
     /// suffixed names, other hosts use bare stems.
     fn camoufox_kernel_file_name() -> &'static str {
-        if cfg!(windows) { "camoufox.exe" } else { "camoufox" }
+        if cfg!(windows) {
+            "camoufox.exe"
+        } else {
+            "camoufox"
+        }
     }
 
     fn chromium_kernel_file_name() -> &'static str {
-        if cfg!(windows) { "chrome.exe" } else { "chrome" }
+        if cfg!(windows) {
+            "chrome.exe"
+        } else {
+            "chrome"
+        }
     }
 
     #[test]
@@ -2901,12 +2947,22 @@ mod tests {
         assert_eq!(imported, chrome.to_string_lossy().to_string());
         let cfg = runtime.load_config().await;
         assert_eq!(cfg.engine, BrowserEngineKind::Chromium);
-        assert_eq!(cfg.custom_executable_path.as_deref(), Some(chrome.to_string_lossy().as_ref()));
+        assert_eq!(
+            cfg.custom_executable_path.as_deref(),
+            Some(chrome.to_string_lossy().as_ref())
+        );
 
         // Switching to camoufox must drop the chromium import (it can never
         // serve as the camoufox kernel) and persist the engine target.
         runtime
-            .update_settings(None, None, None, Some(BrowserEngineKind::Camoufox), None, &events)
+            .update_settings(
+                None,
+                None,
+                None,
+                Some(BrowserEngineKind::Camoufox),
+                None,
+                &events,
+            )
             .await
             .unwrap();
         let cfg = runtime.load_config().await;
@@ -2933,7 +2989,14 @@ mod tests {
 
         // Switching back keeps working (no import left to conflict).
         runtime
-            .update_settings(None, None, None, Some(BrowserEngineKind::Chromium), None, &events)
+            .update_settings(
+                None,
+                None,
+                None,
+                Some(BrowserEngineKind::Chromium),
+                None,
+                &events,
+            )
             .await
             .unwrap();
         let cfg = runtime.load_config().await;
@@ -2982,7 +3045,11 @@ mod tests {
 
         // An explicit engine that conflicts with the path is rejected.
         let err = runtime
-            .import_local_executable(chromium_dir.to_string_lossy().as_ref(), Some(BrowserEngineKind::Camoufox), &events)
+            .import_local_executable(
+                chromium_dir.to_string_lossy().as_ref(),
+                Some(BrowserEngineKind::Camoufox),
+                &events,
+            )
             .await
             .unwrap_err();
         assert!(err.contains("chromium"), "unexpected error: {err}");
@@ -2991,10 +3058,17 @@ mod tests {
         let empty = dir.join("empty");
         fs::create_dir_all(&empty).unwrap();
         let err = runtime
-            .import_local_executable(empty.to_string_lossy().as_ref(), Some(BrowserEngineKind::Camoufox), &events)
+            .import_local_executable(
+                empty.to_string_lossy().as_ref(),
+                Some(BrowserEngineKind::Camoufox),
+                &events,
+            )
             .await
             .unwrap_err();
-        assert!(err.contains("Camoufox executable"), "unexpected error: {err}");
+        assert!(
+            err.contains("Camoufox executable"),
+            "unexpected error: {err}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3038,12 +3112,20 @@ mod tests {
         let route = crate::slipwing_runtime::web_route_file(&home);
         let pulse = home.join("wisp-live-12345");
         fs::write(&pulse, "").unwrap();
-        fs::write(&route, r#"{"engine":"wisp","bidi":"ws://127.0.0.1:12345/session"}"#).unwrap();
+        fs::write(
+            &route,
+            r#"{"engine":"wisp","bidi":"ws://127.0.0.1:12345/session"}"#,
+        )
+        .unwrap();
         runtime.clear_wisp_route_for_port(12346);
         assert!(route.exists() && pulse.exists());
         runtime.clear_wisp_route_for_port(12345);
         assert!(!route.exists() && !pulse.exists());
-        fs::write(&route, r#"{"browser":"edge","flags":["--cdp","http://127.0.0.1:12345"]}"#).unwrap();
+        fs::write(
+            &route,
+            r#"{"browser":"edge","flags":["--cdp","http://127.0.0.1:12345"]}"#,
+        )
+        .unwrap();
         runtime.clear_wisp_route_for_port(12345);
         assert!(route.exists());
         let _ = fs::remove_dir_all(dir);
@@ -3057,11 +3139,14 @@ mod tests {
 
         let spawn_live = |profile_id: &str| {
             let mut cmd = process_manager::create_command(std::env::current_exe().unwrap());
-            cmd.args(["--exact", "fingerprint_browser_runtime::tests::idle_recycler_child"])
-                .env("FLINT_TEST_IDLE_CHILD", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            cmd.args([
+                "--exact",
+                "fingerprint_browser_runtime::tests::idle_recycler_child",
+            ])
+            .env("FLINT_TEST_IDLE_CHILD", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
             let (root, tree) = spawn_std(&mut cmd).expect("spawn live idle child");
             runtime.insert_live_child_for_test(
                 profile_id.to_string(),
@@ -3091,7 +3176,11 @@ mod tests {
 
         // Timeout 0 disables idle recycling entirely.
         let listed = runtime.prune_and_list_running_with_timeout(0);
-        assert_eq!(listed.len(), 2, "idle_timeout_secs=0 must disable recycling");
+        assert_eq!(
+            listed.len(),
+            2,
+            "idle_timeout_secs=0 must disable recycling"
+        );
 
         // The 300s sweep recycles only the expired instance; the profile data
         // dir is never touched (logins survive on disk).
@@ -3158,16 +3247,10 @@ mod tests {
                 "fingerprint_browser_runtime::tests::offline_chromium_child",
             ])
             .arg("--nocapture")
-            .env(
-                "FLINT_TEST_BROWSER_DIR",
-                flag_value("--profile"),
-            )
+            .env("FLINT_TEST_BROWSER_DIR", flag_value("--profile"))
             .env_remove("FLINT_TEST_BROWSER_PORT");
             // Login-mode launches omit the debugging port entirely.
-            if args
-                .iter()
-                .any(|v| v == "--remote-debugging-port")
-            {
+            if args.iter().any(|v| v == "--remote-debugging-port") {
                 cmd.env(
                     "FLINT_TEST_BROWSER_PORT",
                     flag_value("--remote-debugging-port"),
@@ -3185,7 +3268,12 @@ mod tests {
     async fn camoufox_launch_reports_bidi_channel_and_reads_env() {
         let (r, dir) = camoufox_launch_fixture().await;
         let ready = r
-            .launch_profile(Some(DEFAULT_FINGERPRINT_PROFILE_ID), LaunchMode::Cdp, false, None)
+            .launch_profile(
+                Some(DEFAULT_FINGERPRINT_PROFILE_ID),
+                LaunchMode::Cdp,
+                false,
+                None,
+            )
             .await
             .unwrap_or_else(|error| {
                 let details = fs::read_to_string(dir.join("fixture.stderr")).unwrap_or_default();
@@ -3198,7 +3286,10 @@ mod tests {
             ready.bidi_url.as_deref(),
             Some(bidi_url_for_port(port).as_str())
         );
-        assert!(ready.ws_endpoint.is_none(), "camoufox serves no CDP ws endpoint");
+        assert!(
+            ready.ws_endpoint.is_none(),
+            "camoufox serves no CDP ws endpoint"
+        );
         // An unrelated loopback listener must not satisfy this fixture's probe.
         let marker = dir.join(format!("spawned-{}", ready.pid));
         #[cfg(not(unix))]
@@ -3253,15 +3344,25 @@ mod tests {
             assert_eq!(addr, ([127, 0, 0, 1], port).into());
             // A second binder must fail before listen, and nothing can yet
             // report BiDi readiness. Publish identity before enabling connect.
-            assert_eq!(TcpListener::bind(addr).unwrap_err().kind(), io::ErrorKind::AddrInUse);
-            assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+            assert_eq!(
+                TcpListener::bind(addr).unwrap_err().kind(),
+                io::ErrorKind::AddrInUse
+            );
+            assert!(
+                std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err()
+            );
             fs::write(&marker, port.to_string()).unwrap();
-            let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .unwrap();
             let _enter = rt.enter();
             let listener = socket.listen(128).unwrap().into_std().unwrap();
             listener.set_nonblocking(false).unwrap();
             Some(listener)
-        } else { None };
+        } else {
+            None
+        };
         #[cfg(not(unix))]
         let inherited: Option<TcpListener> = None;
         let listener = inherited.unwrap_or_else(|| {
@@ -4017,14 +4118,17 @@ mod tests {
                 version: None,
             };
             let outcome = if phase == "completed" {
-                Ok(((), FingerprintBrowserDownloadProgress {
-                    phase: phase.into(),
-                    version: None,
-                    downloaded_bytes: 1,
-                    total_bytes: Some(1),
-                    percent: Some(100.0),
-                    message: None,
-                }))
+                Ok((
+                    (),
+                    FingerprintBrowserDownloadProgress {
+                        phase: phase.into(),
+                        version: None,
+                        downloaded_bytes: 1,
+                        total_bytes: Some(1),
+                        percent: Some(100.0),
+                        message: None,
+                    },
+                ))
             } else {
                 Err("failed".into())
             };
@@ -4047,7 +4151,9 @@ mod tests {
         let archive = root.join("total.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         for name in ["a.bin", "b.bin"] {
-            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
             writer.write_all(b"123456").unwrap();
         }
         writer.finish().unwrap();
@@ -4084,7 +4190,14 @@ mod tests {
         let events = DaemonEventBus::new(16);
         // Configure camoufox as active engine (without installing chromium).
         runtime
-            .update_settings(Some(true), None, None, Some(BrowserEngineKind::Camoufox), None, &events)
+            .update_settings(
+                Some(true),
+                None,
+                None,
+                Some(BrowserEngineKind::Camoufox),
+                None,
+                &events,
+            )
             .await
             .unwrap();
         let err = runtime

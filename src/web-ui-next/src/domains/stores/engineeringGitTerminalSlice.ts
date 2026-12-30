@@ -209,7 +209,14 @@ export function createGitTerminalSlice<S extends GitTerminalState & GitTerminalA
         : {}));
     },
     async closeTerminal(terminalId) {
-      await daemonSdk.terminal.close(terminalId);
+      try {
+        await daemonSdk.terminal.close(terminalId);
+      } catch (err) {
+        const message = errMsg(err);
+        if (!/not found|already closed|does not exist|no such session/i.test(message)) {
+          throw err;
+        }
+      }
       set(s => withoutTerminal(s, terminalId) as Partial<S>);
     },
     interruptTerminal: terminalId => daemonSdk.terminal.interrupt(terminalId),

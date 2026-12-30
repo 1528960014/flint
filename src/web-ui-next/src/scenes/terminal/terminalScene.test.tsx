@@ -394,4 +394,70 @@ describe('TerminalInstanceManager & TerminalScene', () => {
     expect(rpcSpy).toHaveBeenCalledWith('terminal_close', { sessionId: 'term-new' }, expect.any(Object));
     expect(env.terminals[0]?.disposed).toBe(true);
   });
+
+  it('prepends reset on truncated replay, serializes rapid input writes, and resyncs on lagged stream', async () => {
+    const env = createMockXtermEnv();
+    __setXtermLoaderForTest(env.loader);
+    mockTerminalBus();
+
+    const laggedHandlers: Array<(payload: { dropped?: number }) => void> = [];
+    vi.spyOn(daemonEventStream, 'onLagged').mockImplementation(cb => {
+      laggedHandlers.push(cb);
+      return () => {
+        const idx = laggedHandlers.indexOf(cb);
+        if (idx >= 0) laggedHandlers.splice(idx, 1);
+      };
+    });
+
+    const getHistorySpy = vi.spyOn(daemonSdk.terminal, 'getHistoryPage')
+      .mockResolvedValueOnce({ ...page('t-trunc', 'tail', 100, 100), truncated: true })
+      .mockResolvedValueOnce(page('t-trunc', '+after-lag', 110, 110));
+
+    let resolveFirstWrite!: () => void;
+    const writes: string[] = [];
+    vi.spyOn(daemonSdk.terminal, 'write').mockImplementation((_id, data) => {
+      writes.push(data);
+      if (writes.length === 1) {
+        return new Promise<void>(resolve => { resolveFirstWrite = resolve; });
+      }
+      return Promise.resolve();
+    });
+
+    const mgr = new TerminalInstanceManager();
+    await mgr.attach('t-trunc', container);
+    await vi.waitFor(() => expect(env.terminals[0]?.writes).toEqual(['\x1bctail']));
+
+    // Rapid keystrokes must coalesce into sequential FIFO writes while the first is in flight.
+    env.terminals[0]?.triggerInput('a');
+    env.terminals[0]?.triggerInput('b');
+    env.terminals[0]?.triggerInput('c');
+    expect(writes).toEqual(['a']);
+    resolveFirstWrite();
+    await vi.waitFor(() => expect(writes).toEqual(['a', 'bc']));
+
+    // Stream lag triggers a cursor resync read.
+    laggedHandlers.forEach(cb => cb({ dropped: 5 }));
+    await vi.waitFor(() => expect(env.terminals[0]?.writes).toEqual(['\x1bctail', '+after-lag']));
+    expect(getHistorySpy).toHaveBeenCalledTimes(2);
+    mgr.disposeAll();
+  });
+
+  it('removes a dead tab when terminal_close reports the backend session is already gone', async () => {
+    const env = createMockXtermEnv();
+    __setXtermLoaderForTest(env.loader);
+    mockTerminalBus();
+    vi.spyOn(daemonSdk.terminal, 'getShells').mockResolvedValue([]);
+    vi.spyOn(daemonSdk.terminal, 'list').mockResolvedValue([{
+      id: 't-gone', title: 'Dead PTY', cwd: '/repo', shell: 'Bash', cols: 80, rows: 24, alive: false,
+    }]);
+    vi.spyOn(daemonSdk.terminal, 'getHistoryPage').mockResolvedValue(page('t-gone'));
+    vi.spyOn(daemonSdk.terminal, 'close').mockRejectedValue(new Error("Terminal session 't-gone' not found"));
+
+    await act(async () => { root.render(<TerminalScene sessionId={null} workspaceId="ws" />); });
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('[data-xterm-host="t-gone"]')).not.toBeNull()); });
+
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="关闭终端 Dead PTY"]')!.click(); });
+    await act(async () => { await vi.waitFor(() => expect(env.terminals[0]?.disposed).toBe(true)); });
+    expect(container.querySelector('[data-terminal-tab="t-gone"]')).toBeNull();
+  });
 });

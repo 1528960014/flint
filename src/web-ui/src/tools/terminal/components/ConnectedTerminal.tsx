@@ -162,6 +162,10 @@ const ConnectedTerminal: React.FC<ConnectedTerminalProps> = memo(({
         const cursor = postHistoryCursorRef.current;
         cursor.ignoreCount--;
         const restoreSeq = `\x1b[${cursor.row};${cursor.col}H`;
+        if (cursor.ignoreCount <= 0) {
+          postHistoryCursorRef.current = null;
+          preventShrinkBelowColsRef.current = 0;
+        }
         if (!isTerminalReadyRef.current || !terminalRef.current) {
           queueWrite(data);
           queueWrite(restoreSeq);
@@ -231,6 +235,8 @@ const ConnectedTerminal: React.FC<ConnectedTerminalProps> = memo(({
   }, []);
 
   const handleExit = useCallback((code?: number) => {
+    postHistoryCursorRef.current = null;
+    preventShrinkBelowColsRef.current = 0;
     setExitCode(code ?? null);
     setIsExited(true);
     onExit?.(code);

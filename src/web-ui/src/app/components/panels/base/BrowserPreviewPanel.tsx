@@ -132,14 +132,31 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
   const lastMoveTsRef = useRef<number>(0);
   const composingRef = useRef<boolean>(false);
 
+  const releasePreviewTarget = useCallback(() => {
+    const owned = targetRef.current;
+    targetRef.current = null;
+    if (owned) {
+      void fingerprintBrowserAPI.closePreviewTarget(owned.profileId, owned.targetId).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => () => {
+    releasePreviewTarget();
+  }, [releasePreviewTarget]);
+
+  const renderModeRef = useRef<PreviewRenderMode>(renderMode);
+  useEffect(() => {
+    renderModeRef.current = renderMode;
+  }, [renderMode]);
+
   useEffect(() => {
     const next = normalizePreviewUrl(url);
     setActiveUrl(next);
     setDraftUrl(next);
-    if (clientRef.current && renderMode === 'live' && next) {
+    if (clientRef.current && renderModeRef.current === 'live' && next) {
       void clientRef.current.navigate(next).catch(() => {});
     }
-  }, [url, renderMode]);
+  }, [url]);
 
   // Detect if managed fingerprint-chromium kernel is installed & enabled; if so, prefer live mode.
   useEffect(() => {
@@ -153,7 +170,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
       .getStatus()
       .then(status => {
         if (cancelled) return;
-        const ready = Boolean(status.installed && status.enabled);
+        const ready = Boolean(status.installed && status.enabled && status.engine !== 'camoufox');
         setKernelReady(ready);
         if (ready) {
           setRenderMode('live');
@@ -198,13 +215,15 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
   useEffect(() => {
     activeUrlRef.current = activeUrl;
   }, [activeUrl]);
+  const hasActiveUrl = Boolean(activeUrl);
 
   // Connect live CDP Screencast whenever `renderMode === 'live'`.
   useEffect(() => {
     const connectionUrl = activeUrlRef.current;
-    if (renderMode !== 'live' || !connectionUrl) {
+    if (renderMode !== 'live' || !hasActiveUrl || !connectionUrl) {
       clientRef.current?.dispose();
       clientRef.current = null;
+      releasePreviewTarget();
       setLiveState('idle');
       setHasFrame(false);
       return;
@@ -217,11 +236,17 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
 
     const start = async () => {
       try {
+        const previousTargetId = targetRef.current?.targetId;
         const target = await fingerprintBrowserAPI.openPreviewTarget({
           url: connectionUrl,
-          targetId: targetRef.current?.targetId,
+          targetId: previousTargetId,
         });
-        if (cancelled) return;
+        if (cancelled) {
+          if (target.targetId !== previousTargetId) {
+            void fingerprintBrowserAPI.closePreviewTarget(target.profileId, target.targetId).catch(() => {});
+          }
+          return;
+        }
         targetRef.current = target;
 
         const rect = viewportRef.current?.getBoundingClientRect();
@@ -270,11 +295,18 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
       clientRef.current?.dispose();
       clientRef.current = null;
     };
-  }, [renderMode, reloadNonce, drawFrame]);
+  }, [renderMode, hasActiveUrl, reloadNonce, drawFrame, releasePreviewTarget]);
 
   // Keep CDP viewport synchronized with panel size (debounced & paused while dragging split).
   useEffect(() => {
-    if (renderMode !== 'live' || resizeSuspended || !viewportRef.current) return;
+    if (
+      renderMode !== 'live' ||
+      resizeSuspended ||
+      !viewportRef.current ||
+      typeof ResizeObserver === 'undefined'
+    ) {
+      return;
+    }
     const node = viewportRef.current;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const observer = new ResizeObserver(entries => {
