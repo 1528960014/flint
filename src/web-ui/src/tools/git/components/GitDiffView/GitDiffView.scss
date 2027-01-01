@@ -340,10 +340,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 60%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 64%, transparent);
     z-index: var(--openbitfun-layer-modal);
-    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
     animation: flint-fade-in 0.2s ease-out;
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 84%, transparent);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   &__commit-dialog {

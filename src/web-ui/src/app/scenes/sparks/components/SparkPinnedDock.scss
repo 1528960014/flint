@@ -24,7 +24,7 @@
   }
 
   &__title-icon {
-    color: var(--openbitfun-color-accent-default, #2563eb);
+    color: var(--openbitfun-color-accent-default);
   }
 
   &__hint {
@@ -37,24 +37,25 @@
     align-items: stretch;
     gap: 10px;
     padding: 12px 14px;
-    border-radius: 16px;
-    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel)) 84%, transparent);
+    border-radius: var(--flint-radius-lg);
+    border: 1px solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-card);
     overflow-x: auto;
   }
 
   &__item {
     position: relative;
     flex: 0 0 88px;
-    border-radius: 13px;
-    transition: transform 160ms var(--spark-dock-ease), opacity 140ms ease;
+    border-radius: var(--flint-radius-md);
+    transition: transform var(--flint-dur-fast) var(--flint-ease-spring), opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &.is-dragging {
       opacity: 0.4;
     }
 
     &.is-drag-over {
-      box-shadow: inset 2px 0 0 var(--openbitfun-color-accent-default, #2563eb);
+      box-shadow: inset 2px 0 0 var(--openbitfun-color-accent-default);
     }
   }
 
@@ -66,12 +67,12 @@
     width: 100%;
     padding: 8px 6px 6px;
     border: 0;
-    border-radius: 13px;
+    border-radius: var(--flint-radius-md);
     background: transparent;
     color: var(--openbitfun-color-content-primary);
     font: inherit;
     cursor: pointer;
-    transition: background-color 140ms ease, transform 160ms var(--spark-dock-ease);
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), transform var(--flint-dur-fast) var(--flint-ease-spring);
 
     &:hover:not(:disabled) {
       background: color-mix(in srgb, var(--openbitfun-color-content-primary) 5.5%, transparent);
@@ -82,11 +83,11 @@
     }
 
     &:active:not(:disabled) .spark-dock__tile {
-      transform: translateY(0) scale(0.98);
+      transform: translateY(0) scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
-      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
       outline-offset: 2px;
     }
 
@@ -177,7 +178,7 @@
     position: absolute;
     inset: -3px;
     border-radius: 19px;
-    border: 2px solid rgba(16, 185, 129, 0.78);
+    border: 2px solid color-mix(in srgb, var(--openbitfun-color-status-success-content) 78%, transparent);
     pointer-events: none;
   }
 
@@ -199,9 +200,9 @@
     right: 4px;
     width: 19px;
     height: 19px;
-    border-radius: 999px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
-    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
+    border-radius: var(--flint-radius-pill);
+    border: 1px solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-muted);
     display: grid;
     place-items: center;
@@ -209,7 +210,7 @@
     cursor: pointer;
     opacity: 0;
     transform: scale(0.86);
-    transition: opacity 130ms ease, transform 130ms ease, color 120ms ease;
+    transition: opacity var(--flint-dur-fast) var(--flint-ease-gentle), transform var(--flint-dur-fast) var(--flint-ease-gentle), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       color: var(--openbitfun-color-content-primary);
@@ -218,7 +219,7 @@
     &:focus-visible {
       opacity: 1;
       transform: scale(1);
-      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     }
   }
 
@@ -233,9 +234,19 @@
     align-items: center;
     gap: 8px;
     padding: 10px 14px;
-    border-radius: 12px;
-    border: 1px dashed var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-md);
+    border: 1px dashed var(--flint-hairline);
     color: var(--openbitfun-color-content-muted);
     font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spark-dock__item,
+  .spark-dock__launch,
+  .spark-dock__tile,
+  .spark-dock__unpin {
+    transition: none;
+    transform: none;
   }
 }

@@ -62,7 +62,7 @@
     width: 5px;
     height: 5px;
     border-radius: var(--openbitfun-radius-pill);
-    background: var(--openbitfun-color-status-info);
+    background: var(--openbitfun-color-status-info-content);
     flex-shrink: 0;
   }
 
@@ -166,8 +166,8 @@
     padding: 0 5px;
     height: 16px;
     border-radius: var(--openbitfun-radius-pill);
-    background: color-mix(in srgb, var(--openbitfun-color-status-info) 14%, transparent);
-    color: var(--openbitfun-color-status-info);
+    background: color-mix(in srgb, var(--openbitfun-color-status-info-content) 14%, transparent);
+    color: var(--openbitfun-color-status-info-content);
     font-size: var(--openbitfun-type-flow-micro-font-size);
     font-weight: var(--openbitfun-type-label-sm-font-weight);
     flex-shrink: 0;

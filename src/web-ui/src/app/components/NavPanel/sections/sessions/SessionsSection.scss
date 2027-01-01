@@ -74,7 +74,7 @@
   }
 
   &__inline-loading {
-    animation: flint-fade-in 160ms ease-out 200ms both;
+    animation: flint-fade-in var(--flint-dur-fast) var(--flint-ease-snappy) 200ms both;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -116,12 +116,12 @@
     font-weight: var(--openbitfun-type-body-sm-font-weight);
     cursor: pointer;
     width: 100%;
-    overflow: hidden;
     text-align: left;
     overflow: hidden;
     position: relative;
-    transition: color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-                background var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    transition:
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       color: var(--openbitfun-color-content-primary);
@@ -163,7 +163,7 @@
         top: 0;
         width: 1px;
         height: 50%;
-        background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 88%, transparent);
+        background: var(--flint-hairline);
         opacity: 0.95;
       }
 
@@ -174,7 +174,7 @@
         top: 50%;
         width: 10px;
         height: 1px;
-        background: color-mix(in srgb, var(--openbitfun-color-border-subtle) 92%, transparent);
+        background: var(--flint-hairline);
         opacity: 0.95;
         transform: translateY(-50%);
       }
@@ -186,10 +186,6 @@
       &.is-active {
         background: var(--openbitfun-color-action-quiet-hover);
       }
-
-      &.is-active {
-        background: var(--openbitfun-color-action-quiet-hover);
-      }
     }
   }
 
@@ -197,7 +193,6 @@
     flex: 1 1 0;
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -741,7 +736,7 @@
     color: var(--openbitfun-color-content-muted);
     margin-left: auto;
     padding: 1px 4px;
-    border-radius: 3px;
+    border-radius: var(--flint-radius-xs);
     background: color-mix(in srgb, var(--openbitfun-color-content-muted) 12%, transparent);
 
     &--dim {
@@ -808,8 +803,16 @@
 
 @media (prefers-reduced-motion: reduce) {
   .openbitfun-nav-panel {
-    &__inline-item {
-      transition: none;
+    &__inline-item,
+    &__inline-item-action-btn,
+    &__inline-item-edit-btn,
+    &__inline-toggle {
+      transition-duration: 0ms;
+    }
+
+    &__inline-loading,
+    &__inline-loading .openbitfun-nav-panel__inline-loading-icon {
+      animation: none;
     }
   }
 

@@ -126,8 +126,7 @@
     transform: translateY(-50%);
   }
 
-  :root[data-openbitfun-appearance-mode="light"] &,
-  .light & {
+  :root[data-openbitfun-appearance-mode="light"] & {
     &__placeholder {
       color: color-mix(in srgb, var(--openbitfun-color-content-secondary) 48%, transparent);
     }
@@ -170,8 +169,7 @@
     pointer-events: none;
   }
 
-  :root[data-openbitfun-appearance-mode="light"] &,
-  .light & {
+  :root[data-openbitfun-appearance-mode="light"] & {
     .openbitfun-chat-input__capsule-divider {
       background: color-mix(in srgb, var(--openbitfun-color-content-muted) 20%, transparent);
     }
@@ -362,9 +360,6 @@
       min-width: var(--openbitfun-control-chat-composer-control-height) !important;
       min-height: var(--openbitfun-control-chat-composer-control-height) !important;
       border-radius: var(--openbitfun-radius-pill) !important;
-    }
-
-    .openbitfun-chat-input__voice-control.icon-btn {
       border: 0;
       background: transparent;
     }
@@ -754,7 +749,7 @@
       right: -1px;
       width: 6px;
       height: 6px;
-      border-radius: 999px;
+      border-radius: var(--flint-radius-pill);
       background: var(--openbitfun-color-accent-default);
       box-shadow: 0 0 0 2px var(--openbitfun-color-surface-raised);
       pointer-events: none;
@@ -772,7 +767,7 @@
     flex-shrink: 0;
     padding: 0 6px 0 8px;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: var(--flint-radius-sm);
     background: transparent;
     color: var(--openbitfun-color-content-muted);
     font-family: var(--openbitfun-type-flow-meta-font-family);
@@ -858,7 +853,7 @@
     height: 100%;
     padding: 0 9px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--flint-radius-sm);
     background: transparent;
     color: var(--openbitfun-color-content-muted);
     font-family: var(--openbitfun-type-flow-meta-font-family);
@@ -904,7 +899,7 @@
     height: 100%;
     padding: 0 8px 0 9px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--flint-radius-sm);
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
     font-family: var(--openbitfun-type-flow-meta-font-family);
@@ -1182,6 +1177,7 @@
     font-family: var(--openbitfun-type-body-sm-font-family);
     font-size: var(--openbitfun-type-flow-control-font-size);
     transform-origin: left bottom;
+    animation: openbitfun-chat-input-fade-in var(--flint-dur-fast) var(--flint-ease-gentle) both;
   }
 
   &__slash-command-header {
@@ -1302,7 +1298,7 @@
   &__slash-command-current {
     font-size: var(--openbitfun-type-flow-meta-font-size);
     padding: 0.12rem 0.32rem;
-    border-radius: 3px;
+    border-radius: var(--flint-radius-xs);
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 15%, transparent);
     color: color-mix(in srgb, var(--openbitfun-color-accent-default) 90%, var(--openbitfun-color-content-primary));
     font-weight: var(--openbitfun-type-label-sm-font-weight);
@@ -1317,7 +1313,7 @@
   &__slash-command-status {
     font-size: var(--openbitfun-type-flow-meta-font-size);
     padding: 0.12rem 0.32rem;
-    border-radius: 3px;
+    border-radius: var(--flint-radius-xs);
     font-weight: var(--openbitfun-type-label-sm-font-weight);
     flex: 0 0 auto;
     white-space: nowrap;
@@ -1349,26 +1345,6 @@
         background: var(--openbitfun-color-action-neutral-surface-hover);
         color: var(--openbitfun-color-content-secondary);
       }
-    }
-  }
-
-  // Popovers: heavy blur + dark shadows read as gray/black on light theme
-  :root[data-openbitfun-appearance-mode="light"] &,
-  .light & {
-    &__mode-option:not(.openbitfun-chat-input__mode-option--disabled):hover {
-      background: var(--openbitfun-color-action-quiet-hover);
-    }
-
-    &__mode-submenu-content {
-      background: color-mix(in srgb, var(--openbitfun-color-content-muted) 4%, transparent);
-
-      .openbitfun-chat-input__mode-option:hover:not(.openbitfun-chat-input__mode-option--disabled) {
-        background: var(--openbitfun-color-action-quiet-hover);
-      }
-    }
-
-    &__mode-submenu-trigger:hover {
-      background: var(--openbitfun-color-action-quiet-hover);
     }
   }
 
@@ -1429,7 +1405,7 @@
     min-width: 11px;
     height: 11px;
     padding: 0 3px;
-    border-radius: 999px;
+    border-radius: var(--flint-radius-pill);
     background: var(--openbitfun-color-status-danger-content);
     color: var(--openbitfun-color-content-on-dark);
     display: inline-flex;
@@ -1451,13 +1427,6 @@
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-@media (hover: none), (pointer: coarse) {
-  .openbitfun-chat-input__voice-pill-action:not(:disabled):hover,
-  .openbitfun-chat-input__voice-pill-send:not(:disabled):hover {
-    transform: none;
   }
 }
 

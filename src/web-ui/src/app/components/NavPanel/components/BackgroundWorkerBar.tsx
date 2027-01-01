@@ -14,7 +14,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/infrastructure/i18n';
 import { ChevronDown, ChevronUp, Cpu, GitBranch, Square } from 'lucide-react';
-import { Button, Icon, IconButton, OverflowText, Tooltip, createOverlayPortal } from '@openbitfun/ui';
+import { Button, Icon, IconButton, OverflowText, Tooltip, createOverlayPortal, subscribeOverlayInteraction } from '@openbitfun/ui';
 import { projectBackgroundWorkers, selectActiveWorkers, useOrchestrationStore } from '@/core/orchestration/useOrchestrationStore';
 import type { BackgroundWorkerRow, BackgroundWorkerRowStatus } from '@/core/orchestration/types';
 import { useSuperAgentStore } from '@/core/super-agent/useSuperAgentStore';
@@ -253,15 +253,18 @@ function SurfaceWorkerBar(): JSX.Element | null {
       setExpanded(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
       setExpanded(false);
       pillRef.current?.focus();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
+    const removeOverlayKeyDown = subscribeOverlayInteraction(popoverRef, 'keydown', onKeyDown);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
+      removeOverlayKeyDown();
     };
   }, [expanded]);
 

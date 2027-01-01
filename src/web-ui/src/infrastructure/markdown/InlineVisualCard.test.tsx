@@ -170,7 +170,7 @@ describe('InlineVisualCard', () => {
     expect(document.activeElement).toBe(overlay);
 
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      overlay!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(document.querySelector('.flint-visual-overlay')).toBeNull();
   });

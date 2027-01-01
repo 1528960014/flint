@@ -62,7 +62,7 @@
     height: 30px;
     padding: 0 9px 0 6px;
     border: 1px solid transparent;
-    border-radius: var(--openbitfun-radius-sm, 7px);
+    border-radius: var(--flint-radius-sm);
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
     font-family: inherit;
@@ -73,7 +73,8 @@
     cursor: pointer;
     transition:
       background-color var(--flint-dur-fast) var(--flint-ease-snappy),
-      color var(--flint-dur-fast) var(--flint-ease-snappy);
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     svg {
       display: block;
@@ -83,6 +84,10 @@
     &:hover {
       background: var(--openbitfun-color-action-quiet-hover);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale));
     }
   }
 
@@ -98,7 +103,7 @@
     width: 1px;
     height: 16px;
     margin-inline: 3px;
-    background: var(--openbitfun-color-border-subtle);
+    background: var(--flint-hairline);
     flex: 0 0 1px;
   }
 }
@@ -117,7 +122,7 @@
   border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease;
+  transition: background var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: var(--openbitfun-color-action-quiet-hover);
@@ -150,7 +155,7 @@
   color: var(--openbitfun-color-content-muted);
   background: var(--openbitfun-color-surface-subtle);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   white-space: nowrap;
 }
 
@@ -162,7 +167,7 @@
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border-radius: var(--openbitfun-radius-sm, 7px);
+  border-radius: var(--flint-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
@@ -173,9 +178,9 @@
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background-color 0.14s ease,
-    border-color 0.14s ease,
-    color 0.14s ease;
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -185,6 +190,10 @@
   &:hover:not(:disabled) {
     background: var(--openbitfun-color-action-quiet-hover);
     color: var(--openbitfun-color-content-primary);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(var(--flint-press-scale));
   }
 
   &:disabled {
@@ -349,7 +358,7 @@
   color: var(--openbitfun-color-accent-default);
   background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
 }
 
 .sa2-empty-title {
@@ -378,7 +387,7 @@
 .sa2-prompt-chip {
   text-align: left;
   padding: 12px 13px;
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-raised);
   box-shadow: var(--flint-shadow-card);
@@ -461,7 +470,7 @@
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -487,7 +496,7 @@
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -515,7 +524,7 @@
   height: 30px;
   max-width: 100%;
   padding: 0 10px 0 11px;
-  border-radius: var(--openbitfun-radius-base, 8px);
+  border-radius: var(--flint-radius-sm);
   border: 1px solid var(--flint-hairline-elevated);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
@@ -563,7 +572,7 @@
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: 500;
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: var(--openbitfun-color-surface-subtle);
   color: var(--openbitfun-color-content-muted);
   font-variant-numeric: tabular-nums;
@@ -572,7 +581,7 @@
 .sa2-scope-trigger__chev {
   flex: 0 0 auto;
   color: var(--openbitfun-color-content-muted);
-  transition: transform 0.14s ease, color 0.14s ease;
+  transition: transform var(--flint-dur-fast) var(--flint-ease-arc), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .sa2-scope-menu {
@@ -582,16 +591,12 @@
   z-index: 45;
   width: 296px;
   max-width: calc(100vw - 48px);
-  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
-  );
-  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
   overflow: hidden;
-  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
+  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-gentle) both;
 }
 
 .sa2-scope-menu__list {
@@ -652,7 +657,7 @@
 
 .sa2-scope-menu__foot {
   padding: 5px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .sa2-scope-menu__list-btn {
@@ -694,7 +699,7 @@
   font-weight: 500;
   color: var(--openbitfun-color-content-muted);
   cursor: pointer;
-  transition: color 0.14s ease;
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     color: var(--openbitfun-color-content-primary);
@@ -771,9 +776,9 @@
   color: var(--openbitfun-color-content-muted);
   font-size: var(--openbitfun-type-meta-font-size);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     color: var(--openbitfun-color-content-primary);
@@ -811,7 +816,7 @@
 .sa2-card {
   background: var(--openbitfun-color-surface-raised);
   border: 1px solid var(--flint-hairline);
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   padding: 12px 13px;
   box-shadow: var(--flint-shadow-card), var(--flint-specular-subtle);
   transition:
@@ -901,7 +906,7 @@
 .sa2-card-foot {
   margin-top: 9px;
   padding-top: 8px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -936,7 +941,7 @@
   gap: 4px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover:not(:disabled) {
     background: var(--openbitfun-color-action-quiet-hover);
@@ -976,7 +981,7 @@
   padding: 7px 10px;
   border-radius: 8px;
   cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy), background var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-border-strong);
@@ -1002,7 +1007,7 @@
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--openbitfun-color-surface-scene);
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   font-size: var(--openbitfun-type-label-sm-font-size);
   line-height: 1.6;
   color: var(--openbitfun-color-content-secondary);
@@ -1035,7 +1040,7 @@
   padding: 0 5px;
   min-width: 17px;
   height: 17px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   display: inline-grid;
   place-items: center;
   background: var(--openbitfun-color-surface-subtle);
@@ -1057,7 +1062,7 @@
   align-items: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: 500;
   white-space: nowrap;
@@ -1130,7 +1135,7 @@
 // ── Team Compact Rows & Inline Profile Editor ─────────────────────────────
 
 .sa2-team-card {
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-raised);
   box-shadow: var(--flint-shadow-card);
@@ -1205,7 +1210,7 @@
   font-size: var(--openbitfun-type-micro-font-size);
   font-weight: 500;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   color: var(--openbitfun-color-status-success-content);
   background: color-mix(in srgb, var(--openbitfun-color-status-success-content) 10%, transparent);
 }
@@ -1245,7 +1250,7 @@
 }
 
 .sa2-profile-editor {
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
   padding: 9px 10px 10px;
   display: flex;
   flex-direction: column;
@@ -1270,7 +1275,7 @@
     padding: 0 8px;
     font-size: var(--openbitfun-type-label-sm-font-size);
     border-radius: 7px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     background: var(--openbitfun-color-surface-scene);
     color: var(--openbitfun-color-content-primary);
     outline: none;
@@ -1305,7 +1310,7 @@
   height: 32px;
   padding: 0 8px 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-panel);
 
   &:focus-within {
@@ -1364,7 +1369,7 @@
   padding: 8px 10px;
   border-radius: 7px;
   background: var(--openbitfun-color-surface-scene);
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--openbitfun-type-meta-font-size);
   line-height: 1.55;
@@ -1387,7 +1392,7 @@
   font-size: var(--openbitfun-type-label-sm-font-size);
   border: 1px solid var(--flint-hairline);
   background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 55%, transparent);
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
 
   &--live {
     max-width: 360px;
@@ -1410,7 +1415,7 @@
   gap: 8px;
   padding: 0 12px;
   background: var(--openbitfun-color-surface-scene);
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  border-bottom: 1px solid var(--flint-hairline);
 }
 
 .sa2-live-header__left {
@@ -1472,7 +1477,7 @@
 .sa2-jobline__stall {
   flex-shrink: 0;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   font-size: var(--openbitfun-type-meta-font-size);
   white-space: nowrap;
 }
@@ -1655,7 +1660,7 @@
   flex: 0 0 auto;
   padding: 7px 14px;
   background: var(--openbitfun-color-surface-subtle);
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  border-bottom: 1px solid var(--flint-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1779,7 +1784,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 8px 10px 10px;
-  border-right: 1px solid var(--openbitfun-color-border-subtle);
+  border-right: 1px solid var(--flint-hairline);
   background: color-mix(in srgb, var(--openbitfun-color-surface-panel) 48%, var(--openbitfun-color-surface-scene));
   overflow: hidden;
 }
@@ -1799,9 +1804,9 @@
   min-height: 30px;
   padding: 0 4px 0 9px;
   border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
-  transition: border-color 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:focus-within {
     border-color: var(--openbitfun-color-accent-default);
@@ -1859,7 +1864,7 @@
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
@@ -1925,7 +1930,7 @@
 
 .sa2-preview-item__dismiss {
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .sa2-preview-item:hover .sa2-preview-item__dismiss,
@@ -1950,7 +1955,7 @@
 .sa2-preview-rail-footer {
   flex: 0 0 auto;
   padding-top: 6px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .sa2-preview-restore-btn {
@@ -1960,13 +1965,13 @@
   justify-content: center;
   gap: 5px;
   padding: 5px 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   border-radius: 6px;
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-meta-font-size);
   cursor: pointer;
-  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+  transition: color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     color: var(--openbitfun-color-content-primary);
@@ -2044,7 +2049,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  border-bottom: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
 }
 
@@ -2263,44 +2268,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-focus-ring) 22%, transparent);
 }
 
-// ── Playbook Selector & Minimal Linear Workflow Strip (Stage 2) ───────────
-
-.sa-playbook-bar,
-.sa-race-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.sa-playbook-chip {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
-  background: var(--openbitfun-color-surface-subtle, transparent);
-  color: var(--openbitfun-color-content-secondary);
-  font-size: var(--openbitfun-type-label-sm-font-size);
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
-
-  &:hover {
-    border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
-    color: var(--openbitfun-color-content-primary);
-  }
-
-  &.is-active {
-    border-color: var(--openbitfun-color-accent-default);
-    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 12%, transparent);
-    color: var(--openbitfun-color-accent-default);
-  }
-}
-
-.sa-modal-row-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
+// ── Minimal Linear Workflow Strip (Stage 2) ─────────────────────────────
 
 .sa2-workflow-list {
   display: flex;
@@ -2311,7 +2279,7 @@
 
 .sa2-workflow-strip {
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: color-mix(in srgb, var(--openbitfun-color-accent-default) 4%, var(--openbitfun-color-surface-panel));
   padding: 8px 10px;
   display: flex;
@@ -2339,7 +2307,7 @@
   font-size: var(--openbitfun-type-micro-font-size);
   font-weight: 500;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
   color: var(--openbitfun-color-content-secondary);
 }
@@ -2363,14 +2331,14 @@
   gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-body-xs-font-size);
   cursor: pointer;
   max-width: 150px;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-accent-default);
@@ -2419,7 +2387,7 @@
   margin: 10px 14px 4px;
   padding: 9px 10px 9px 12px;
   border-radius: 11px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--openbitfun-color-accent-default) 7%, var(--openbitfun-color-surface-panel)),
@@ -2564,7 +2532,7 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
@@ -2594,7 +2562,7 @@
   gap: 8px;
   padding: 6px 10px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-panel);
   min-width: 0;
 }
@@ -2635,8 +2603,8 @@
   gap: 5px;
   height: 26px;
   padding: 0 8px 0 4px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-body-xs-font-size);
@@ -2644,7 +2612,7 @@
   white-space: nowrap;
   flex: 0 0 auto;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-border-strong);
@@ -2679,7 +2647,7 @@
   gap: 2px;
   flex: 0 0 auto;
   padding-left: 4px;
-  border-left: 1px solid var(--openbitfun-color-border-subtle);
+  border-left: 1px solid var(--flint-hairline);
 }
 
 // ── Cross-View Sticky Approval Dock ─────────────────────────────────────────
@@ -2742,7 +2710,7 @@
   overflow-x: auto;
   gap: 4px;
   padding-top: 4px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .sa2-preview-assistant-chip {
@@ -2753,14 +2721,14 @@
   min-height: 22px;
   line-height: 1.4;
   padding: 0 7px 0 4px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-meta-font-size);
   max-width: 116px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-border-strong);
@@ -2801,7 +2769,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   overflow: hidden;
 
@@ -2854,7 +2822,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   font-family: inherit;
@@ -2863,7 +2831,7 @@
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -2894,15 +2862,11 @@
   z-index: 50;
   width: 256px;
   padding: 5px;
-  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
-  );
-  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
-  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
+  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-gentle) both;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2940,7 +2904,7 @@
   align-items: center;
   padding: 2px;
   border-radius: 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   gap: 2px;
 }
@@ -3021,7 +2985,7 @@
   gap: 3px;
   text-align: left;
   padding: 11px 13px;
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-raised);
   box-shadow: var(--flint-shadow-card);
@@ -3122,7 +3086,7 @@
   stroke: var(--openbitfun-color-border-strong);
   stroke-width: 2;
   stroke-linecap: round;
-  transition: stroke 0.16s ease;
+  transition: stroke var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &--draft {
     stroke: color-mix(in srgb, var(--openbitfun-color-accent-default) 65%, transparent);
@@ -3169,7 +3133,7 @@
   position: absolute;
   transform: translate(-50%, calc(-100% - 12px));
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 1px solid var(--openbitfun-color-status-success-content);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-status-success-content);
@@ -3208,7 +3172,7 @@
   justify-content: center;
   cursor: pointer;
   opacity: 0.72;
-  transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     opacity: 1;
@@ -3224,7 +3188,7 @@
   flex-direction: column;
   justify-content: space-between;
   padding: 10px 12px;
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
@@ -3259,23 +3223,6 @@
     z-index: 12;
   }
 
-  &.is-drop-target {
-    border-color: var(--openbitfun-color-status-success-content) !important;
-    border-style: solid !important;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-status-success-content) 28%, transparent);
-    z-index: 15;
-  }
-
-  &.is-connect-target {
-    border-color: var(--openbitfun-color-accent-default) !important;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 26%, transparent);
-
-    .sa2-mc-port--in {
-      background: var(--openbitfun-color-accent-default);
-      transform: translateY(-50%) scale(1.3);
-    }
-  }
-
   &.is-dimmed {
     opacity: 0.36;
   }
@@ -3301,6 +3248,23 @@
 
   &--tone-danger {
     border-color: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 48%, transparent);
+  }
+
+  &.is-drop-target {
+    border-color: var(--openbitfun-color-status-success-content);
+    border-style: solid;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-status-success-content) 28%, transparent);
+    z-index: 15;
+  }
+
+  &.is-connect-target {
+    border-color: var(--openbitfun-color-accent-default);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-accent-default) 26%, transparent);
+
+    .sa2-mc-port--in {
+      background: var(--openbitfun-color-accent-default);
+      transform: translateY(-50%) scale(1.3);
+    }
   }
 }
 
@@ -3422,8 +3386,8 @@
   gap: 3px;
   height: 20px;
   padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-panel);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-meta-font-size);
@@ -3464,7 +3428,7 @@
     align-items: center;
     justify-content: center;
     cursor: crosshair;
-    transition: transform 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    transition: transform var(--flint-dur-fast) var(--flint-ease-arc), background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background: var(--openbitfun-color-accent-default);
@@ -3480,7 +3444,7 @@
   height: 28px;
   padding: 0 8px;
   border-radius: 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-label-sm-font-size);
@@ -3509,7 +3473,7 @@
   gap: 6px;
   flex-wrap: wrap;
   padding-top: 8px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 
   &--stack {
     flex-direction: column;
@@ -3570,7 +3534,7 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-secondary);
   font-family: inherit;
@@ -3579,7 +3543,7 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy), opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -3590,6 +3554,10 @@
     border-color: var(--openbitfun-color-border-strong);
     background: var(--openbitfun-color-action-quiet-hover);
     color: var(--openbitfun-color-content-primary);
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(var(--flint-press-scale));
   }
 
   &:disabled {
@@ -3630,7 +3598,7 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 7px 12px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-subtle);
 }
 
@@ -3642,10 +3610,10 @@
   height: 28px;
   padding: 0 8px;
   border-radius: 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   min-width: 0;
-  transition: border-color 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:focus-within {
     border-color: var(--openbitfun-color-accent-default);
@@ -3737,20 +3705,16 @@
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: var(--openbitfun-radius-lg, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 95%, var(--openbitfun-color-surface-scene)) 0%,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 91%, var(--openbitfun-color-surface-chrome)) 100%
-  );
-  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
 
   &--camera {
     flex: 0 0 auto;
     gap: 2px;
     padding: 4px 5px;
-    border-radius: var(--openbitfun-radius-lg, 12px);
+    border-radius: var(--flint-radius-md);
   }
 
   &--team-dock {
@@ -3761,7 +3725,7 @@
     align-items: stretch;
     gap: 5px;
     padding: 6px 10px;
-    border-radius: var(--openbitfun-radius-xl, 14px);
+    border-radius: var(--flint-radius-lg);
   }
 }
 
@@ -3801,7 +3765,7 @@
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   svg {
     display: block;
@@ -3811,6 +3775,10 @@
   &:hover {
     background: var(--openbitfun-color-action-quiet-hover);
     color: var(--openbitfun-color-content-primary);
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale-icon));
   }
 }
 
@@ -3836,7 +3804,7 @@
   justify-content: center;
   gap: 6px;
   padding-bottom: 4px;
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  border-bottom: 1px solid var(--flint-hairline);
   font-size: var(--openbitfun-type-body-xs-font-size);
   color: var(--openbitfun-color-content-secondary);
 }
@@ -3853,7 +3821,7 @@
   font-weight: 500;
   color: var(--openbitfun-color-content-muted);
   padding-right: 7px;
-  border-right: 1px solid var(--openbitfun-color-border-subtle);
+  border-right: 1px solid var(--flint-hairline);
   white-space: nowrap;
   flex: 0 0 auto;
 }
@@ -3877,8 +3845,8 @@
   gap: 5px;
   height: 28px;
   padding: 0 9px 0 5px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   font-family: inherit;
@@ -3888,7 +3856,7 @@
   white-space: nowrap;
   flex: 0 0 auto;
   cursor: grab;
-  transition: transform 0.11s ease, border-color 0.12s ease, background-color 0.12s ease;
+  transition: transform var(--flint-dur-fast) var(--flint-ease-arc), border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-accent-border);
@@ -3941,30 +3909,6 @@
   }
 }
 
-.sa2-mc-hud-repo-select {
-  width: 100%;
-  min-width: 0;
-  flex: 1 1 auto;
-  height: 24px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: var(--openbitfun-color-content-secondary);
-  font-family: inherit;
-  font-size: var(--openbitfun-type-label-sm-font-size);
-  cursor: pointer;
-
-  &:focus {
-    outline: none;
-  }
-
-  &:focus-visible {
-    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
-    outline-offset: var(--openbitfun-focus-offset);
-    border-radius: 4px;
-  }
-}
-
 // ── Right Floating Inspector Card (Anchored cleanly inside Viewport) ────────
 
 .sa2-mc-inspector {
@@ -3977,15 +3921,11 @@
   max-height: calc(100% - 76px);
   overflow-y: auto;
   padding: 14px;
-  border-radius: var(--openbitfun-radius-xl, 14px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 96%, var(--openbitfun-color-surface-scene)) 0%,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, var(--openbitfun-color-surface-chrome)) 100%
-  );
-  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
-  animation: flint-popover-spring var(--flint-dur-mid) var(--flint-ease-arc) both;
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
+  animation: flint-popover-spring var(--flint-dur-mid) var(--flint-ease-gentle) both;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4050,7 +3990,7 @@
   min-height: 68px;
   padding: 7px 9px;
   border-radius: 7px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   font-family: inherit;
@@ -4088,7 +4028,7 @@
   align-items: center;
   justify-content: space-between;
   padding-top: 8px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 // ── Drop-on-Empty Quick-Pick Assistant Menu (n8n style) ─────────────────────
@@ -4097,15 +4037,11 @@
   position: absolute;
   z-index: 30;
   width: 218px;
-  border-radius: var(--openbitfun-overlay-menu-surface-radius, 12px);
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--flint-hairline-elevated);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 97%, var(--openbitfun-color-surface-scene)) 0%,
-    color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, var(--openbitfun-color-surface-chrome)) 100%
-  );
-  box-shadow: var(--flint-shadow-floating), var(--flint-specular-subtle);
-  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-arc) both;
+  background: var(--flint-glass-floating);
+  box-shadow: var(--flint-shadow-floating);
+  animation: flint-popover-spring var(--flint-dur-fast) var(--flint-ease-gentle) both;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -4174,7 +4110,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 11px 5px 6px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 2px solid var(--openbitfun-color-accent-default);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
@@ -4292,8 +4228,8 @@
   align-items: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-subtle, transparent);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-micro-font-size);
@@ -4310,8 +4246,8 @@
 .sa2-playbook-chip {
   height: 28px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-subtle, transparent);
   color: var(--openbitfun-color-content-secondary);
   font-family: inherit;
@@ -4320,9 +4256,9 @@
   line-height: 1;
   cursor: pointer;
   transition:
-    border-color 0.14s ease,
-    background 0.14s ease,
-    color 0.14s ease;
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
@@ -4361,8 +4297,8 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-subtle, transparent);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-label-sm-font-size);
@@ -4370,9 +4306,9 @@
   line-height: 1;
   cursor: pointer;
   transition:
-    border-color 0.14s ease,
-    background 0.14s ease,
-    color 0.14s ease;
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
@@ -4398,16 +4334,16 @@
   gap: 4px;
   padding: 9px 10px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-panel);
   color: var(--openbitfun-color-content-secondary);
   text-align: left;
   font-family: inherit;
   cursor: pointer;
   transition:
-    border-color 0.14s ease,
-    background 0.14s ease,
-    color 0.14s ease;
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 48%, transparent);
@@ -4492,8 +4428,8 @@
   flex: 0 0 auto;
   height: 24px;
   padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--flint-radius-pill);
+  border: 1px solid var(--flint-hairline);
   background: var(--openbitfun-color-surface-scene);
   color: var(--openbitfun-color-content-primary);
   font-family: inherit;
@@ -4501,7 +4437,7 @@
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-accent-default);
@@ -4520,7 +4456,7 @@
   position: absolute;
   transform: translate(-50%, -50%);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 1px solid var(--openbitfun-color-status-warning-content);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-status-warning-content);
@@ -4535,7 +4471,7 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 1px solid var(--flint-hairline-elevated);
   background: var(--openbitfun-color-surface-panel);
   color: var(--openbitfun-color-content-muted);
@@ -4564,7 +4500,7 @@
   align-items: center;
   gap: 4px;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 1px solid var(--openbitfun-color-status-warning-content);
   color: var(--openbitfun-color-status-warning-content);
   font-size: var(--openbitfun-type-meta-font-size);
@@ -4604,7 +4540,7 @@
   gap: 4px;
   padding: 8px 10px;
   border: 1px solid var(--flint-hairline-elevated);
-  border-radius: var(--openbitfun-radius-md, 8px);
+  border-radius: var(--flint-radius-md);
   background: var(--openbitfun-color-surface-panel);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-meta-font-size);

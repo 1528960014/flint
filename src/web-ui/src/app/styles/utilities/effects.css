@@ -1,10 +1,10 @@
 /* Effects and helper utilities */
 
 .u-glass {
-  background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 40%, transparent);
-  backdrop-filter: blur(20px) saturate(1.1);
-  -webkit-backdrop-filter: blur(20px) saturate(1.1);
-  border: 1px solid color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent);
+  background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 48%, transparent);
+  backdrop-filter: var(--flint-backdrop-chrome);
+  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+  border: 1px solid var(--flint-hairline);
 }
 
 .u-shadow-card {

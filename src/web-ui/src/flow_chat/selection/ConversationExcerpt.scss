@@ -6,10 +6,17 @@
     max-inline-size: calc(100vw - var(--openbitfun-space-4));
     padding: 0;
     border-radius: var(--openbitfun-radius-pill);
-    border: 0.5px solid var(--openbitfun-color-border-subtle);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 80%, transparent);
-    box-shadow: var(--openbitfun-shadow-sm);
-    backdrop-filter: var(--openbitfun-effect-blur-base);
+    border: 0.5px solid var(--flint-hairline-elevated);
+    background: var(--flint-glass-floating);
+    box-shadow: var(--flint-shadow-floating);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: var(--openbitfun-color-surface-raised);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   &__toolbar {

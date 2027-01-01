@@ -29,7 +29,7 @@
   }
 
   &__head-icon {
-    color: #10b981;
+    color: var(--openbitfun-color-status-success-content);
   }
 
   &__count {
@@ -49,19 +49,23 @@
     position: relative;
     display: flex;
     align-items: center;
-    border-radius: 12px;
-    border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
-    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
-    transition: border-color 140ms ease, box-shadow 160ms ease, transform 160ms ease;
+    border-radius: var(--flint-radius-md);
+    border: 1px solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
+    box-shadow: var(--flint-shadow-card);
+    transition:
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-spring);
 
     &:hover {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       transform: translateY(-1px);
-      box-shadow: 0 6px 16px -10px rgba(15, 23, 42, 0.16);
+      box-shadow: var(--flint-shadow-floating);
     }
 
     &.is-running {
-      border-color: color-mix(in srgb, #10b981 32%, var(--openbitfun-color-border-subtle));
+      border-color: color-mix(in srgb, var(--openbitfun-color-status-success-content) 34%, var(--flint-hairline));
     }
   }
 
@@ -144,8 +148,8 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #10b981;
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+    background: var(--openbitfun-color-status-success-content);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbitfun-color-status-success-content) 18%, transparent);
     flex-shrink: 0;
   }
 
@@ -156,7 +160,7 @@
     transform: translateY(-50%);
     width: 24px;
     height: 24px;
-    border-radius: 6px;
+    border-radius: var(--flint-radius-sm);
     border: 0;
     background: transparent;
     color: var(--openbitfun-color-content-muted);
@@ -164,17 +168,19 @@
     place-items: center;
     cursor: pointer;
     padding: 0;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
-      background: rgba(239, 68, 68, 0.12);
-      color: #dc2626;
+      background: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 12%, transparent);
+      color: var(--openbitfun-color-status-danger-content);
     }
   }
 }
 
-:root[data-openbitfun-appearance-mode='dark'] .spark-recent {
-  .spark-recent__item:hover {
-    box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.5);
+@media (prefers-reduced-motion: reduce) {
+  .spark-recent__item,
+  .spark-recent__stop {
+    transition: none;
+    transform: none;
   }
 }

@@ -103,7 +103,7 @@ const SuperAgentApprovalsSection: React.FC<SuperAgentApprovalsSectionProps> = ({
                     ) : (
                       <span
                         className="sa2-mini-dot"
-                        style={{ background: 'var(--openbitfun-color-accent-primary)' }}
+                        style={{ background: 'var(--openbitfun-color-accent-default)' }}
                       />
                     )}
                     {owner?.displayLabel ?? item.leadAssistantId}

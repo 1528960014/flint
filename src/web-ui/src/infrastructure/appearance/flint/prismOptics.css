@@ -622,11 +622,12 @@
 /* ==================== Frosted Glass Mode (reducedBlur=off) ==================== */
 
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  /* Keep live blur on composer only when a live wallpaper sits behind it;
-   * without wallpaper, use crisp optical sheen + specular hairline for 165Hz typing. */
+  /* 165Hz typing discipline: keep composer translucent via sheen + specular hairline,
+   * never live backdrop-filter even when a wallpaper sits behind it. */
   :root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-wallpaper='on']:not([data-flint-prism-reduced-blur='on']):not([data-contrast='high']) [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
-    -webkit-backdrop-filter: blur(12px) saturate(145%);
-    backdrop-filter: blur(12px) saturate(145%);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+    -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+    backdrop-filter: var(--flint-backdrop-chrome);
   }
 }
 

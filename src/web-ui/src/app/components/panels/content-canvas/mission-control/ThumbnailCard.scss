@@ -246,12 +246,12 @@
     font-size: var(--openbitfun-type-overline-sm-font-size);
     font-weight: var(--openbitfun-type-label-selected-font-weight);
     color: var(--openbitfun-color-content-primary);
-    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 82%, var(--private-thumbnail-group-color) 18%);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-canvas) 90%, var(--private-thumbnail-group-color) 10%);
     border: 1px solid var(--private-thumbnail-group-color);
     border-radius: 3px;
     z-index: 1;
     box-shadow: 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 30%, transparent);
-    backdrop-filter: blur(4px);
+    backdrop-filter: var(--flint-backdrop-chrome);
 
     &--primary {
       --private-thumbnail-group-color: var(--openbitfun-color-accent-default);

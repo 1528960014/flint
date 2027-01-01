@@ -171,8 +171,8 @@
     max-width: calc(100% - 32px);
     margin: 0 auto 8px;
     padding: 4px 10px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
-    border-radius: 6px;
+    border: var(--openbitfun-border-width-default) solid var(--flint-hairline);
+    border-radius: var(--flint-radius-sm);
     background: var(--openbitfun-color-surface-subtle);
     color: var(--openbitfun-color-content-muted);
     font-size: var(--openbitfun-type-label-sm-font-size);
@@ -208,7 +208,7 @@
 
     // A page that arrives quickly never flashes its spinner.
     &[data-history-paging-sentinel='loading'] > * {
-      animation: flint-fade-in 160ms ease-out 200ms both;
+      animation: flint-fade-in var(--flint-dur-fast) var(--flint-ease-snappy) 200ms both;
     }
   }
 
@@ -293,8 +293,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .virtual-message-list__history-paging-spinner {
+  .virtual-message-list__history-paging-spinner,
+  .virtual-message-list__history-paging-sentinel[data-history-paging-sentinel='loading'] > * {
     animation: none;
+  }
+
+  .virtual-message-list::before {
+    transition-duration: 0ms;
   }
 }
 
@@ -341,7 +346,7 @@
           transparent 100%
         );
         opacity: 1;
-        transition: opacity 120ms ease;
+        transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
       }
 
       &[data-scroll-at-start='true']::before {

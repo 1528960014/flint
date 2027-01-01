@@ -81,7 +81,7 @@ const SuperAgentAlertsSection: React.FC<SuperAgentAlertsSectionProps> = ({
                       <span className="sa2-owner-tag">
                         <span
                           className="sa2-mini-dot"
-                          style={{ background: owner?.color ?? 'var(--openbitfun-color-status-warning)' }}
+                          style={{ background: owner?.color ?? 'var(--openbitfun-color-status-warning-content)' }}
                         />
                         {owner?.displayLabel ?? worker.leadAssistantId}
                       </span>

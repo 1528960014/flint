@@ -7,9 +7,6 @@
    - Zero native selects, zero distorted SVGs, GPU-composited micro-motion
    ============================================================================ */
 
-$radius-sm: 7px;
-$radius-md: 10px;
-$radius-lg: 14px;
 $accent-soft: color-mix(in srgb, var(--openbitfun-color-accent-default) 13%, transparent);
 $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, transparent);
 
@@ -294,45 +291,34 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   );
 }
 
-/* Custom Artwork Skin & Prism Wallpaper Frosted Adaptation (Works across all 4 Prism Themes) */
+/* Custom Artwork Skin & Prism Wallpaper Adaptation (no live blur on persistent regions) */
 :root[data-flint-prism-wallpaper='on'] .vb-home,
 [data-openbitfun-skin-artwork='true'] .vb-home {
   .vb-card,
   .vb-topbar,
   .vb-account-popover {
-    background: color-mix(in srgb, var(--surface-elevated) 82%, transparent);
-    -webkit-backdrop-filter: blur(16px) saturate(1.25);
-    backdrop-filter: blur(16px) saturate(1.25);
+    background: color-mix(in srgb, var(--surface-elevated) 92%, transparent);
   }
 
   .vb-vu-card {
-    background: color-mix(in srgb, var(--surface-elevated) 84%, transparent);
-    -webkit-backdrop-filter: blur(16px) saturate(1.25);
-    backdrop-filter: blur(16px) saturate(1.25);
+    background: color-mix(in srgb, var(--surface-elevated) 94%, transparent);
   }
 
   .vb-filter-rail {
-    background: color-mix(in srgb, var(--surface-elevated) 54%, transparent);
+    background: color-mix(in srgb, var(--surface-elevated) 84%, transparent);
     padding-inline: 14px;
-    border-radius: $radius-md;
+    border-radius: var(--flint-radius-md);
     border: 1px solid var(--hairline);
-    -webkit-backdrop-filter: blur(12px) saturate(1.2);
-    backdrop-filter: blur(12px) saturate(1.2);
   }
 
   .vb-heat-well {
-    background: color-mix(in srgb, var(--surface-well) 76%, transparent);
+    background: color-mix(in srgb, var(--surface-well) 88%, transparent);
   }
 }
 
 :root[data-flint-prism-reduced-blur='on'] .vb-home,
 :root[data-contrast='high'] .vb-home {
-  .vb-card,
-  .vb-vu-card,
-  .vb-topbar,
-  .vb-filter-rail,
-  .vb-heat-well,
-  .vb-account-popover {
+  .vb-card, .vb-vu-card, .vb-topbar, .vb-filter-rail, .vb-heat-well, .vb-account-popover {
     background: var(--surface-elevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -342,12 +328,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :root[data-flint-prism-wallpaper='on'] .vb-home,
   [data-openbitfun-skin-artwork='true'] .vb-home {
-    .vb-card,
-    .vb-vu-card,
-    .vb-topbar,
-    .vb-filter-rail,
-    .vb-heat-well,
-    .vb-account-popover {
+    .vb-card, .vb-vu-card, .vb-topbar, .vb-filter-rail, .vb-heat-well, .vb-account-popover {
       background: var(--surface-elevated);
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
@@ -415,7 +396,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   background: var(--surface-hover);
   border: 1px solid var(--hairline);
 }
@@ -423,7 +404,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-top-tab {
   height: 24px;
   padding: 0 11px;
-  border-radius: 5px;
+  border-radius: var(--flint-radius-xs);
   font-size: var(--openbitfun-type-label-sm-font-size);
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   color: var(--ink-2);
@@ -431,15 +412,16 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy), transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .vb-top-tab:hover { color: var(--ink-1); }
+.vb-top-tab:active { transform: scale(var(--flint-press-scale)); }
 .vb-top-tab.is-active {
   background: var(--surface-elevated);
   color: var(--ink-1);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 10%, transparent), var(--specular);
+  box-shadow: var(--flint-shadow-card);
 }
 
 .vb-top-actions {
@@ -451,7 +433,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-ghost-btn {
   height: 28px;
   padding: 0 10px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
@@ -463,7 +445,8 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
     color var(--flint-dur-fast) var(--flint-ease-snappy),
-    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .vb-ghost-btn:hover:not(:disabled) {
@@ -471,6 +454,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   color: var(--ink-1);
   border-color: var(--hairline);
 }
+.vb-ghost-btn:active:not(:disabled) { transform: scale(var(--flint-press-scale)); }
 
 .vb-ghost-btn.is-accent {
   background: $accent-soft;
@@ -501,7 +485,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: var(--flint-radius-sm);
   background: var(--openbitfun-color-action-neutral-surface-hover);
   border: 1px solid var(--flint-hairline);
 }
@@ -510,7 +494,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   height: 24px;
   padding: 0 10px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--flint-radius-xs);
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   font-family: var(--openbitfun-type-label-sm-font-family);
@@ -523,17 +507,17 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   white-space: nowrap;
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
-    color var(--flint-dur-fast) var(--flint-ease-snappy);
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .vb-chrome-tab:hover { color: var(--openbitfun-color-content-primary); }
+.vb-chrome-tab:active { transform: scale(var(--flint-press-scale)); }
 .vb-chrome-tab.is-active {
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 12%, transparent),
-    var(--flint-specular-subtle);
+  box-shadow: var(--flint-shadow-card);
 }
 
 .vb-chrome-actions {
@@ -550,7 +534,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   align-items: center;
   gap: 5px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--flint-radius-sm);
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   font-family: var(--openbitfun-type-label-sm-font-family);
@@ -561,7 +545,8 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   transition:
     background-color var(--flint-dur-fast) var(--flint-ease-snappy),
     color var(--flint-dur-fast) var(--flint-ease-snappy),
-    border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .vb-chrome-btn:hover:not(:disabled) {
@@ -569,6 +554,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   background: var(--openbitfun-color-action-neutral-surface-hover);
   border-color: var(--flint-hairline);
 }
+.vb-chrome-btn:active:not(:disabled) { transform: scale(var(--flint-press-scale)); }
 
 .vb-chrome-btn:disabled { opacity: 0.45; cursor: default; }
 .vb-chrome-btn-text { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -721,11 +707,8 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-card {
   background: var(--surface-elevated);
   border: 1px solid var(--hairline);
-  border-radius: $radius-lg;
-  box-shadow:
-    var(--flint-shadow-card),
-    0 8px 20px -14px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent),
-    var(--specular);
+  border-radius: var(--flint-radius-lg);
+  box-shadow: var(--flint-shadow-card);
   padding: 20px 24px;
   min-width: 0;
   transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-mid) var(--flint-ease-snappy);
@@ -825,7 +808,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   justify-content: space-between;
   gap: 8px;
   padding: 5px 8px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   background: $accent-soft;
   border: 1px solid $accent-border;
 }
@@ -833,22 +816,23 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-vu-confirm-btn {
   height: 22px;
   padding: 0 9px;
-  border-radius: 5px;
+  border-radius: var(--flint-radius-xs);
   background: var(--openbitfun-color-accent-default);
   color: var(--openbitfun-color-action-primary-content);
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   white-space: nowrap;
-  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy), transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .vb-vu-confirm-btn:hover:not(:disabled) { opacity: 0.9; }
+.vb-vu-confirm-btn:active:not(:disabled) { transform: scale(var(--flint-press-scale)); }
 .vb-vu-confirm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .vb-vu-switch {
   display: inline-flex;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: var(--flint-radius-sm);
   background: var(--vu-switch-track);
   box-shadow: var(--vu-well-shadow);
   gap: 2px;
@@ -858,7 +842,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-vu-switch button {
   height: 22px;
   padding: 0 9px;
-  border-radius: 5px;
+  border-radius: var(--flint-radius-xs);
   font-size: var(--openbitfun-type-meta-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   color: var(--ink-3);
@@ -1367,7 +1351,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   flex: 1;
   min-height: 220px;
   padding: 28px 24px;
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   background: var(--surface-well);
   border: 1px dashed var(--hairline-strong);
   display: flex;
@@ -1419,7 +1403,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   height: 36px;
   padding: 0 8px;
   margin: 0 -8px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover,
@@ -1483,7 +1467,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   bottom: calc(100% + 6px);
   right: 8px;
   padding: 6px 10px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   background: var(--tip-bg);
   border: 1px solid var(--tip-border);
   box-shadow: var(--flint-shadow-floating);
@@ -1496,8 +1480,8 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   animation: none;
   transform: translateY(3px);
   transition:
-    opacity var(--flint-dur-fast) var(--flint-ease-spring),
-    transform var(--flint-dur-fast) var(--flint-ease-spring),
+    opacity var(--flint-dur-fast) var(--flint-ease-gentle),
+    transform var(--flint-dur-fast) var(--flint-ease-gentle),
     visibility 0s linear var(--flint-dur-fast);
   z-index: var(--openbitfun-layer-tooltip);
 }
@@ -1505,14 +1489,14 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-model-row:hover .vb-row-tip,
 .vb-model-row:focus-within .vb-row-tip {
   transition:
-    opacity var(--flint-dur-fast) var(--flint-ease-spring),
-    transform var(--flint-dur-fast) var(--flint-ease-spring),
+    opacity var(--flint-dur-fast) var(--flint-ease-gentle),
+    transform var(--flint-dur-fast) var(--flint-ease-gentle),
     visibility 0s linear 0s;
 }
 
 /* Full-width adaptive Heatmap Matrix (36 weeks overview / 52 weeks annual) */
 .vb-heat-well {
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   background: var(--surface-well);
   border: 1px solid var(--hairline);
   box-shadow: inset 0 1px 3px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
@@ -1612,19 +1596,23 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 
 .vb-agent-tile {
   padding: 8px 10px 7px;
-  border-radius: 9px;
+  border-radius: var(--flint-radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface-elevated);
   display: flex;
   flex-direction: column;
   gap: 6px;
   text-align: left;
-  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy);
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover {
     background: var(--surface-hover);
     border-color: var(--hairline-strong);
   }
+  &:active { transform: scale(var(--flint-press-scale-row)); }
 
   &.is-active {
     background: $accent-soft;
@@ -1685,9 +1673,11 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   flex-shrink: 0;
 }
 
+.vb-agent-bar,
+.vb-agent-bar-fill { border-radius: var(--flint-radius-pill); }
+
 .vb-agent-bar {
   height: 2.5px;
-  border-radius: 99px;
   background: var(--track-bg);
   overflow: hidden;
 }
@@ -1695,7 +1685,6 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-agent-bar-fill {
   width: 100%;
   height: 100%;
-  border-radius: 99px;
   background: var(--ink-3);
   opacity: 0.55;
   transform-origin: left center;
@@ -1761,7 +1750,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 
 .vb-pool-item {
   padding: 11px 13px;
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   background: var(--surface-well);
   border: 1px solid var(--hairline);
   display: flex;
@@ -1939,7 +1928,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-tbl-share-bar {
   width: 64px;
   height: 4px;
-  border-radius: 99px;
+  border-radius: var(--flint-radius-pill);
   background: var(--track-bg);
   overflow: hidden;
 }
@@ -1948,7 +1937,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   width: 100%;
   height: 100%;
   background: var(--openbitfun-color-accent-default);
-  border-radius: 99px;
+  border-radius: var(--flint-radius-pill);
   transform-origin: left center;
 }
 
@@ -2083,12 +2072,13 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   left: 0;
   width: 260px;
   padding: 6px;
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   background: var(--surface-overlay);
   border: 1px solid var(--hairline-strong);
   box-shadow: var(--flint-shadow-floating);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  backdrop-filter: var(--flint-backdrop-floating);
+  transform-origin: top left;
+  animation: vbFadeIn var(--flint-dur-fast) var(--flint-ease-gentle) both;
   z-index: var(--openbitfun-layer-popover);
 }
 
@@ -2111,7 +2101,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-account-option {
   width: 100%;
   padding: 7px 8px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2166,7 +2156,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   flex: 1;
   min-height: 88px;
   padding: 14px;
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   border: 1px dashed var(--hairline);
   background: var(--surface-well);
   display: flex;
@@ -2183,7 +2173,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   margin-top: 4px;
   height: 30px;
   padding: 0 13px;
-  border-radius: $radius-sm;
+  border-radius: var(--flint-radius-sm);
   background: var(--ink-1);
   color: var(--openbitfun-color-surface-scene);
   font-size: var(--openbitfun-type-label-sm-font-size);
@@ -2192,9 +2182,10 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy), transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover:not(:disabled) { opacity: 0.88; }
+  &:active:not(:disabled) { transform: scale(var(--flint-press-scale)); }
   &:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
@@ -2204,7 +2195,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   justify-content: space-between;
   gap: 10px;
   padding: 9px 13px;
-  border-radius: $radius-md;
+  border-radius: var(--flint-radius-md);
   background: var(--status-danger-soft);
   border: 1px solid var(--status-danger-border);
   color: var(--status-danger);
@@ -2244,9 +2235,10 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   background: var(--flint-glass-floating);
   color: var(--openbitfun-color-content-primary);
   border: 1px solid var(--flint-hairline-elevated);
-  border-radius: 14px;
+  border-radius: var(--flint-radius-lg);
   box-shadow: var(--flint-shadow-floating);
   backdrop-filter: var(--flint-backdrop-floating);
+  animation: vbFadeIn var(--flint-dur-mid) var(--flint-ease-spring) both;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -2273,7 +2265,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-poster-card .vb-range-pills {
   display: inline-flex;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 58%, var(--openbitfun-color-surface-raised));
   border: 1px solid var(--flint-hairline);
   gap: 2px;
@@ -2283,19 +2275,20 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   height: 24px;
   padding: 0 10px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: transparent;
   color: var(--openbitfun-color-content-secondary);
   font-family: inherit;
   font-size: var(--openbitfun-type-label-sm-font-size);
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   cursor: pointer;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover { color: var(--openbitfun-color-content-primary); }
   &.is-active {
     background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent);
+    box-shadow: var(--flint-shadow-card);
   }
 }
 
@@ -2315,7 +2308,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 
 .vb-poster-stage {
   padding: 10px;
-  border-radius: 12px;
+  border-radius: var(--flint-radius-md);
   background: color-mix(in srgb, var(--openbitfun-color-surface-scene) 58%, var(--openbitfun-color-surface-raised));
   border: 1px solid var(--flint-hairline);
 }
@@ -2323,7 +2316,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-poster-canvas {
   width: 100%;
   height: auto;
-  border-radius: 8px;
+  border-radius: var(--flint-radius-sm);
   border: 1px solid color-mix(in srgb, var(--flint-hairline) 76%, transparent);
   display: block;
 }
@@ -2339,7 +2332,7 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
 .vb-poster-btn {
   height: 32px;
   padding: 0 14px;
-  border-radius: 8px;
+  border-radius: var(--flint-radius-sm);
   border: 1px solid var(--flint-hairline-elevated);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
@@ -2347,8 +2340,10 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
   font-size: var(--openbitfun-type-label-sm-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   cursor: pointer;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), transform var(--flint-dur-fast) var(--flint-ease-arc), opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover { background: var(--openbitfun-color-action-neutral-surface-hover); }
+  &:active { transform: scale(var(--flint-press-scale)); }
   &.is-primary {
     background: var(--openbitfun-color-content-primary);
     color: var(--openbitfun-color-surface-scene);
@@ -2372,11 +2367,22 @@ $accent-border: color-mix(in srgb, var(--openbitfun-color-accent-default) 34%, t
     animation-iteration-count: 1 !important;
   }
 
-  .vb-vu-needle-group.is-scanning {
-    animation: none !important;
+  .vb-vu-needle-group.is-scanning,
+  .vb-tab-pane,
+  .vb-account-popover,
+  .vb-poster-card {
+    animation: none;
   }
 
-  .vb-heat-cell-sq:hover {
+  .vb-heat-cell-sq:hover,
+  .vb-top-tab:active,
+  .vb-chrome-tab:active,
+  .vb-ghost-btn:active,
+  .vb-chrome-btn:active,
+  .vb-vu-confirm-btn:active,
+  .vb-agent-tile:active,
+  .vb-cta-btn:active,
+  .vb-poster-btn:active {
     transform: none;
   }
 }

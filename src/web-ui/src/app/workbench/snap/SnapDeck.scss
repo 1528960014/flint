@@ -1,6 +1,6 @@
 /* Tiled Snap Layouts deck, pane headers, 60fps dividers, Snap Assist, and global-page header */
 
-[data-snap-tone='session'] { --_snap-tone: var(--openbitfun-color-accent-default, #c45d27); }
+[data-snap-tone='session'] { --_snap-tone: var(--openbitfun-color-accent-default); }
 [data-snap-tone='browser'] { --_snap-tone: #2b6cb0; }
 [data-snap-tone='terminal'] { --_snap-tone: #2f7d4a; }
 [data-snap-tone='git'] { --_snap-tone: #b96b1f; }
@@ -610,7 +610,7 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
     color: var(--openbitfun-color-accent-default);
     font-size: 12px;
     font-weight: 600;
-    box-shadow: var(--openbitfun-shadow-overlay, 0 8px 24px rgba(0, 0, 0, 0.14));
+    box-shadow: var(--flint-shadow-floating);
   }
 }
 
@@ -626,7 +626,7 @@ body.openbitfun-snap-dragging .openbitfun-snap-pane-body::after {
   border-radius: 9px;
   border: 1px solid var(--openbitfun-color-border-strong, var(--openbitfun-color-border-default));
   background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-scene));
-  box-shadow: var(--openbitfun-shadow-overlay, 0 12px 30px rgba(0, 0, 0, 0.2));
+  box-shadow: var(--flint-shadow-floating);
   transform: translate(12px, 12px);
 
   &__title {

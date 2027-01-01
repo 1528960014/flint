@@ -68,17 +68,17 @@
     z-index: 45;
     padding: 2px 8px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(15, 23, 42, 0.9);
-    color: rgba(248, 250, 252, 0.94);
+    border: 1px solid var(--flint-hairline-elevated);
+    background: var(--flint-glass-floating);
+    color: var(--openbitfun-color-content-primary);
     font-size: 11px;
     font-weight: 500;
     line-height: 1.45;
     white-space: nowrap;
     letter-spacing: 0.01em;
     pointer-events: none;
-    box-shadow: var(--flint-specular-subtle), 0 4px 12px rgba(0, 0, 0, 0.28);
-    animation: prism-habitat-toast-in 0.18s var(--flint-ease-spring);
+    box-shadow: var(--flint-shadow-floating);
+    animation: prism-habitat-toast-in var(--flint-dur-fast) var(--flint-ease-spring);
   }
 
   .ag-v2-mascot-actor {
@@ -106,18 +106,23 @@
       height: 8px;
       transform: translateX(-50%);
       border-radius: 999px;
-      background: radial-gradient(50% 50% at 50% 50%, #0000006b, #00000029 58%, #0000);
+      background: radial-gradient(
+        50% 50% at 50% 50%,
+        color-mix(in srgb, var(--openbitfun-color-content-on-light) 42%, transparent),
+        color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent) 58%,
+        transparent
+      );
       pointer-events: none;
       z-index: 0;
     }
 
     &:is(:active, [data-direct='1']) {
-      transition: none !important;
+      transition: none;
       will-change: transform;
     }
 
     &:is(:active, [data-dragging='1']) {
-      cursor: grabbing !important;
+      cursor: grabbing;
     }
   }
 
@@ -152,25 +157,30 @@
     transition: transform 0.1s linear;
 
     &:is(:active, [data-direct='1']) {
-      transition: none !important;
+      transition: none;
       will-change: transform;
     }
 
     &:is(:active, [data-dragging='1']) {
-      cursor: grabbing !important;
+      cursor: grabbing;
     }
   }
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'] .ag-cs-dual-stage.prism-mascot-host .ag-v2-mascot-actor::after {
-  background: radial-gradient(50% 50% at 50% 50%, #0f172a33, #0f172a12 58%, #0000);
+  background: radial-gradient(
+    50% 50% at 50% 50%,
+    color-mix(in srgb, var(--openbitfun-color-content-primary) 20%, transparent),
+    color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent) 58%,
+    transparent
+  );
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-openbitfun-appearance-mode='light'] .ag-cs-dual-stage.prism-mascot-host .prism-mascot-host__habitat-toast {
-  border-color: rgba(15, 23, 42, 0.12);
-  background: rgba(255, 255, 255, 0.9);
-  color: rgba(15, 23, 42, 0.88);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  border-color: var(--flint-hairline-elevated);
+  background: var(--flint-glass-floating);
+  color: var(--openbitfun-color-content-primary);
+  box-shadow: var(--flint-shadow-floating);
 }
 
 @keyframes prism-habitat-toast-in {

@@ -29,12 +29,12 @@
 
     &[data-icon-kind='skeuo'] {
       background: transparent;
-      filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.16));
+      filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--openbitfun-color-content-on-light) 16%, transparent));
     }
 
     &[data-icon-kind='glyph'] {
-      color: #ffffff;
-      background: linear-gradient(135deg, #6366f1 0%, #4338ca 100%);
+      color: var(--openbitfun-color-action-primary-content);
+      background: var(--openbitfun-color-accent-default);
     }
 
     &[data-icon-kind='emoji'] {
@@ -127,22 +127,30 @@
     align-items: center;
     gap: 4px;
     padding: 5px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-pill);
+    border: 1px solid var(--flint-hairline);
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
     font-size: 12px;
     cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    transition:
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale));
     }
 
     &.is-active {
       background: var(--openbitfun-color-content-primary);
-      color: var(--openbitfun-color-surface-canvas, #ffffff);
+      color: var(--openbitfun-color-surface-scene);
       border-color: transparent;
     }
   }
@@ -195,16 +203,24 @@
     align-items: center;
     gap: 6px;
     padding: 10px 6px 8px;
-    border-radius: 12px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
-    background: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
+    border-radius: var(--flint-radius-md);
+    border: 1px solid var(--flint-hairline);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
+    box-shadow: var(--flint-shadow-card);
     cursor: pointer;
-    transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    transition:
+      transform var(--flint-dur-fast) var(--flint-ease-arc),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       transform: translateY(-1px);
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
+    }
+
+    &:active {
+      transform: scale(var(--flint-press-scale));
     }
 
     &.is-selected {
@@ -218,7 +234,7 @@
     height: 44px;
     object-fit: contain;
     display: block;
-    filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.14));
+    filter: drop-shadow(0 2px 4px color-mix(in srgb, var(--openbitfun-color-content-on-light) 14%, transparent));
   }
 
   &__label {
@@ -238,9 +254,9 @@
     right: 5px;
     width: 16px;
     height: 16px;
-    border-radius: 999px;
+    border-radius: var(--flint-radius-pill);
     background: var(--openbitfun-color-accent-default);
-    color: #ffffff;
+    color: var(--openbitfun-color-action-primary-content);
     display: grid;
     place-items: center;
   }
@@ -301,5 +317,13 @@
   &__footer-actions {
     display: flex;
     gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spark-icon-picker__tab,
+  .spark-icon-picker__item {
+    transition: none;
+    transform: none;
   }
 }

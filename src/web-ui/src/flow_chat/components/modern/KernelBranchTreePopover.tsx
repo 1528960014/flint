@@ -136,16 +136,18 @@ export const KernelBranchTreePopover: React.FC<KernelBranchTreePopoverProps> = (
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     const removePointer = subscribeOverlayInteraction(panelRef, 'mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
+    const removeKeyDown = subscribeOverlayInteraction(panelRef, 'keydown', handleKeyDown);
     return () => {
       removePointer?.();
-      document.removeEventListener('keydown', handleKeyDown);
+      removeKeyDown();
     };
   }, [open]);
 

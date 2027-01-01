@@ -6,7 +6,7 @@
 
 .openbitfun-skills-scene {
   --skills-ease: var(--flint-ease-spring);
-  --skills-accent: var(--openbitfun-color-accent-default, #2563eb);
+  --skills-accent: var(--openbitfun-color-accent-default);
   --skills-accent-soft: color-mix(in srgb, var(--skills-accent) 10%, transparent);
   --skills-accent-border: color-mix(in srgb, var(--skills-accent) 24%, transparent);
   --skills-surface-card: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
@@ -158,8 +158,8 @@
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
-    background-color 140ms var(--skills-ease),
-    color 140ms var(--skills-ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover,
   &.is-open,
@@ -169,21 +169,21 @@
   }
 
   &:focus-visible {
-    outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     outline-offset: 2px;
   }
 
   &.is-warning {
-    color: #d97706;
+    color: var(--openbitfun-color-status-warning-content);
 
     &:hover,
     &.is-open {
-      background: color-mix(in srgb, #f59e0b 12%, transparent);
-      color: #b45309;
+      background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 12%, transparent);
+      color: var(--openbitfun-color-status-warning-content);
     }
 
     .skills-hero__meta-dot {
-      background: #f59e0b;
+      background: var(--openbitfun-color-status-warning-content);
     }
   }
 }
@@ -226,7 +226,7 @@
   height: 34px;
   padding: 0 32px 0 31px;
   border-radius: 9px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-primary);
   font-family: var(--openbitfun-type-body-sm-font-family);
@@ -235,8 +235,8 @@
   outline: none;
   box-sizing: border-box;
   transition:
-    border-color 140ms var(--skills-ease),
-    box-shadow 140ms var(--skills-ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &::placeholder {
     color: var(--openbitfun-color-content-muted);
@@ -284,7 +284,7 @@
   color: var(--openbitfun-color-content-muted);
   padding: 1px 5px;
   border-radius: 4px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-subtle);
   pointer-events: none;
 }
@@ -351,9 +351,9 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 140ms var(--skills-ease),
-    color 140ms var(--skills-ease),
-    transform 120ms var(--skills-ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover {
     background: var(--skills-surface-subtle);
@@ -413,7 +413,7 @@
   align-items: center;
   padding: 2px;
   border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-subtle);
 }
 
@@ -429,27 +429,27 @@
   cursor: pointer;
   padding: 0;
   transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    transform 120ms var(--skills-ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover {
     color: var(--openbitfun-color-content-primary);
   }
 
   &:active {
-    transform: scale(0.94);
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
-    outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     outline-offset: 1px;
   }
 
   &.is-active {
     background: var(--skills-surface-card);
     color: var(--openbitfun-color-content-primary);
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    box-shadow: var(--flint-shadow-card);
   }
 }
 
@@ -536,8 +536,8 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 140ms var(--skills-ease),
-    color 140ms var(--skills-ease);
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: var(--skills-surface-subtle);
@@ -564,23 +564,19 @@
   align-items: center;
   gap: 10px;
   padding: 11px 14px;
-  border-radius: 13px;
-  border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
+  border-radius: var(--flint-radius-lg);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
-  box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.03),
-    0 4px 12px -10px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--flint-shadow-card);
   min-width: 0;
   transition:
-    border-color 160ms var(--skills-ease),
-    box-shadow 180ms var(--skills-ease),
-    transform 160ms var(--skills-ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-spring);
 
   &:is(:hover, :focus-within) {
-    border-color: var(--openbitfun-color-border-default);
-    box-shadow:
-      0 4px 12px -2px rgba(15, 23, 42, 0.06),
-      0 12px 24px -16px rgba(15, 23, 42, 0.16);
+    border-color: var(--flint-hairline-elevated);
+    box-shadow: var(--flint-shadow-floating);
     transform: translateY(-1px);
 
     .skills-recent-tile__try {
@@ -649,9 +645,9 @@
   cursor: pointer;
   opacity: 0.65;
   transition:
-    opacity 140ms ease,
-    background-color 140ms ease,
-    color 140ms ease;
+    opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover:not(:disabled) {
     background: color-mix(in srgb, var(--skills-accent) 12%, transparent);
@@ -731,7 +727,7 @@
   gap: var(--openbitfun-space-2);
   margin-block-start: var(--openbitfun-space-5);
   padding-block-start: var(--openbitfun-space-3);
-  border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
 }
 
 .skills-pagination__summary,
@@ -864,7 +860,7 @@
     padding: var(--openbitfun-space-3);
     border-radius: var(--openbitfun-radius-base);
     background: var(--openbitfun-color-surface-subtle);
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
   }
 
   &__guide-block {
@@ -900,14 +896,16 @@
     align-items: center;
     padding: 5px 10px;
     border: 1px solid var(--openbitfun-color-border-default);
-    border-radius: var(--openbitfun-radius-base);
-    background: var(--openbitfun-color-surface-primary);
+    border-radius: var(--flint-radius-sm);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
     font-size: var(--openbitfun-type-meta-font-size);
     line-height: var(--openbitfun-type-body-xs-line-height);
     text-align: left;
     cursor: pointer;
-    transition: border-color var(--openbitfun-motion-duration-fast) ease, background-color var(--openbitfun-motion-duration-fast) ease;
+    transition:
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       border-color: var(--openbitfun-color-accent-default);
@@ -952,8 +950,8 @@
     box-sizing: border-box;
     padding: 6px 10px;
     border: 1px solid var(--openbitfun-color-border-default);
-    border-radius: var(--openbitfun-radius-sm);
-    background: var(--openbitfun-color-surface-primary);
+    border-radius: var(--flint-radius-sm);
+    background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
     font-family: inherit;
     font-size: var(--openbitfun-type-body-sm-font-size);
@@ -974,7 +972,7 @@
   }
 
   &__technical {
-    border-block-start: 1px solid var(--openbitfun-color-border-subtle);
+    border-block-start: 1px solid var(--flint-hairline);
     padding-block-start: var(--openbitfun-space-3);
 
     > summary {
@@ -1044,7 +1042,7 @@
 
   &__description-scroll + &__fields {
     padding-block-start: var(--openbitfun-space-4);
-    border-block-start: 1px solid var(--openbitfun-color-border-subtle);
+    border-block-start: 1px solid var(--flint-hairline);
   }
 
   &__field {

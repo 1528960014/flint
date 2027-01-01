@@ -354,9 +354,9 @@ $panel-height: 680px;
   backdrop-filter: none;
 
   @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 80%, transparent);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
+    background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 82%, transparent);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
   }
 
   @media (prefers-reduced-transparency: reduce) {

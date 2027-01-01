@@ -10,8 +10,6 @@
     max-width: 100%;
     // Separate peer session groups more clearly than a parent row and its children.
     gap: var(--openbitfun-space-2);
-    min-width: 0;
-    max-width: 100%;
     padding: 2px 0 0;
 
     &.is-dragging {
@@ -35,8 +33,6 @@
     min-width: 0;
     max-width: 100%;
     gap: var(--openbitfun-space-1);
-    min-width: 0;
-    max-width: 100%;
   }
 
   &__workspace-group-title {
@@ -98,8 +94,6 @@
     max-width: 100%;
     box-sizing: border-box;
     gap: calc(var(--openbitfun-space-1) / 2);
-    min-width: 0;
-    max-width: 100%;
     padding: 2px var(--openbitfun-space-1);
     border-radius: var(--openbitfun-radius-base);
     background: transparent;
@@ -835,7 +829,6 @@
     max-block-size: min(560px, calc(100vh - 16px));
     z-index: var(--openbitfun-layer-popover);
     transform-origin: top left;
-    animation: openbitfun-footer-menu-in var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-decelerate) forwards;
   }
 
   &__workspace-submenu-trigger.is-open {
@@ -1200,8 +1193,8 @@
   &__workspace-group-title-action {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__workspace-item,
@@ -1210,9 +1203,9 @@
     padding: 0;
     border-radius: var(--openbitfun-radius-base);
     transition:
-      border-color 120ms ease,
-      background 120ms ease,
-      opacity 120ms ease;
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__workspace-item-card,
@@ -1221,8 +1214,8 @@
     background: transparent;
     box-shadow: none;
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__workspace-item.is-active &__workspace-item-card,
@@ -1252,13 +1245,13 @@
   &__assistant-item-menu-trigger {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      background 120ms ease,
-      color 120ms ease;
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__workspace-item-menu-popover {
     transform-origin: top left;
-    animation: openbitfun-workspace-popover-in 165ms var(--flint-ease-arc) both;
+    animation: openbitfun-workspace-popover-in var(--flint-dur-fast) var(--flint-ease-gentle) both;
   }
 }
 
@@ -1302,6 +1295,19 @@
   .openbitfun-nav-panel__workspace-item-menu-popover,
   .openbitfun-nav-panel__workspace-submenu {
     animation: none;
+  }
+
+  .openbitfun-nav-panel__workspace-item,
+  .openbitfun-nav-panel__assistant-item,
+  .openbitfun-nav-panel__workspace-item-card,
+  .openbitfun-nav-panel__assistant-item-card,
+  .openbitfun-nav-panel__workspace-item-menu,
+  .openbitfun-nav-panel__workspace-item-branch,
+  .openbitfun-nav-panel__assistant-item-menu,
+  .openbitfun-nav-panel__workspace-item-menu-trigger,
+  .openbitfun-nav-panel__assistant-item-menu-trigger {
+    transition-duration: 0ms;
+    transform: none;
   }
 }
 

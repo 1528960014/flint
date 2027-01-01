@@ -263,3 +263,13 @@
     transform: rotate(360deg);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .flint-task-dock__spinner {
+    animation: none;
+  }
+
+  .flint-task-dock__row {
+    transition: none;
+  }
+}

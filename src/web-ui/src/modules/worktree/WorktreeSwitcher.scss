@@ -108,8 +108,8 @@
     cursor: pointer;
 
     &:hover {
-      background: var(--openbitfun-color-status-danger-surface, rgba(239, 68, 68, 0.14));
-      color: var(--openbitfun-color-status-danger-emphasis, #ef4444);
+      background: var(--openbitfun-color-status-danger-surface);
+      color: var(--openbitfun-color-status-danger-emphasis);
     }
   }
 
@@ -152,8 +152,8 @@
     font: inherit;
     font-size: var(--openbitfun-type-label-sm-font-size);
 
-    &:focus {
-      outline: 1px solid var(--openbitfun-color-accent-default);
+    &:focus-visible {
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
       outline-offset: -1px;
     }
   }

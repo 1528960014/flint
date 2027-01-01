@@ -78,7 +78,7 @@
   font-size: var(--openbitfun-type-body-sm-font-size);
   text-align: left;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: var(--skills-surface-subtle);
@@ -161,13 +161,13 @@
   height: 34px;
   padding: 0 32px 0 32px;
   border-radius: 9px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-body-sm-font-size);
   outline: none;
   box-sizing: border-box;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &::placeholder {
     color: var(--openbitfun-color-content-muted);
@@ -216,12 +216,12 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-label-xs-font-size);
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), border-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     color: var(--openbitfun-color-content-primary);
@@ -264,7 +264,7 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-primary);
   font-size: inherit;
@@ -283,7 +283,7 @@
 .skill-store__source-errors {
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-body-sm-font-size);
@@ -381,9 +381,9 @@
   gap: 10px;
   padding: 14px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy), background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-border-default);
@@ -417,7 +417,7 @@
   height: 19px;
   padding: 0 6px;
   border-radius: 6px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-subtle);
   color: var(--openbitfun-color-content-secondary);
   font-size: 11px;
@@ -513,7 +513,7 @@
   justify-content: space-between;
   gap: 8px;
   padding-top: 6px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .store-card__meta {
@@ -557,11 +557,11 @@
   gap: 8px;
   padding: 15px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease;
+  transition: border-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: var(--openbitfun-color-border-default);
@@ -622,7 +622,7 @@
   gap: 10px;
   padding: 14px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
 }
 
@@ -674,7 +674,7 @@
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .skill-store__champion-link {
@@ -730,7 +730,7 @@
   gap: 8px;
   padding: 14px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   text-align: left;
   cursor: pointer;
@@ -811,7 +811,7 @@
 .skill-store__cat-banner {
   padding: 16px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
 }
 
@@ -834,7 +834,7 @@
   gap: 3px;
   padding: 10px 14px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-subtle);
   text-align: left;
   cursor: pointer;
@@ -860,7 +860,7 @@
   display: inline-flex;
   padding: 3px;
   border-radius: 9px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   gap: 2px;
 }
@@ -896,7 +896,7 @@
 .skill-store__leader-card {
   padding: 14px;
   border-radius: 12px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
 }
 
@@ -975,7 +975,7 @@
   gap: 7px;
   padding: 8px 12px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-secondary);
   font-size: var(--openbitfun-type-body-sm-font-size);
@@ -1000,7 +1000,7 @@
   gap: 14px;
   padding: 18px;
   border-radius: 14px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
 }
 
@@ -1048,7 +1048,7 @@
   gap: 12px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
 }
 
 .skill-store__pack-check input {
@@ -1106,7 +1106,7 @@
   height: 30px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-label-xs-font-size);
@@ -1165,7 +1165,7 @@
   flex-direction: column;
   gap: 8px;
   padding-bottom: 16px;
-  border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+  border-bottom: 1px solid var(--flint-hairline);
 }
 
 .skill-detail-page__title-row {
@@ -1237,7 +1237,7 @@
   margin: 0;
   padding: 12px 14px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-type-body-sm-font-size);
@@ -1262,7 +1262,7 @@
   gap: 4px;
   padding: 12px;
   border-radius: 10px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
   text-align: left;
   cursor: pointer;
@@ -1307,7 +1307,7 @@
   gap: 16px;
   padding: 16px;
   border-radius: 14px;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   background: var(--skills-surface-card);
 }
 
@@ -1378,7 +1378,7 @@
   flex-direction: column;
   gap: 6px;
   padding-top: 10px;
-  border-top: 1px solid var(--openbitfun-color-border-subtle);
+  border-top: 1px solid var(--flint-hairline);
 }
 
 .skill-detail-page__link {
@@ -1407,4 +1407,16 @@
   display: flex;
   justify-content: center;
   padding-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-store__tab,
+  .skill-store__search-input,
+  .skill-store__chip,
+  .skill-store-card,
+  .skill-detail-page__back,
+  .skill-detail-page__copy-btn {
+    transition: none;
+    transform: none;
+  }
 }

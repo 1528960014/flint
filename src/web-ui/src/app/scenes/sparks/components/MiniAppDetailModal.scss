@@ -41,7 +41,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-pill);
     white-space: nowrap;
   }
@@ -74,7 +74,7 @@
     width: clamp(180px, 20vw, 224px);
     aspect-ratio: 1;
     justify-self: center;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-surface-subtle);
     box-shadow: var(--openbitfun-shadow-xs);
@@ -86,7 +86,7 @@
     justify-content: center;
     width: 58%;
     aspect-ratio: 1;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-pill);
     background: var(--openbitfun-color-surface-raised);
     color: var(--openbitfun-color-content-primary);
@@ -176,13 +176,13 @@
     align-items: center;
     gap: var(--openbitfun-space-5);
     padding: 34px 56px;
-    border-top: 1px solid var(--openbitfun-color-border-subtle);
+    border-top: 1px solid var(--flint-hairline);
   }
 
   &__runtime,
   &__spark3 {
     padding: 34px 56px;
-    border-top: 1px solid var(--openbitfun-color-border-subtle);
+    border-top: 1px solid var(--flint-hairline);
   }
 
   &__spark3 {
@@ -218,7 +218,7 @@
     min-height: 88px;
     padding: var(--openbitfun-space-4);
     box-sizing: border-box;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-lg);
     background: var(--openbitfun-color-surface-subtle);
   }
@@ -436,7 +436,7 @@
     flex-wrap: wrap;
     gap: var(--openbitfun-space-2);
     padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-md);
     background: var(--openbitfun-color-surface-subtle);
   }

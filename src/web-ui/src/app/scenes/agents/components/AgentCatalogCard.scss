@@ -2,7 +2,7 @@
   &__surface {
     width: 100%;
     cursor: pointer;
-    transition: background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       background-color: var(--openbitfun-color-surface-subtle);

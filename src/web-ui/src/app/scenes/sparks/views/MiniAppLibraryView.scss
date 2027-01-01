@@ -1,9 +1,9 @@
 .spark-home {
   --spark-ease: var(--flint-ease-spring);
-  --spark-accent: var(--openbitfun-color-accent-default, #2563eb);
+  --spark-accent: var(--openbitfun-color-accent-default);
   --spark-accent-soft: color-mix(in srgb, var(--spark-accent) 10%, transparent);
   --spark-accent-border: color-mix(in srgb, var(--spark-accent) 24%, transparent);
-  --spark-surface-card: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
+  --spark-surface-card: var(--openbitfun-color-surface-raised);
   --spark-surface-subtle: color-mix(in srgb, var(--openbitfun-color-content-primary) 4.5%, transparent);
 
   background-image: radial-gradient(
@@ -92,7 +92,7 @@
     justify-content: center;
     height: 21px;
     padding: 0 9px;
-    border-radius: 999px;
+    border-radius: var(--flint-radius-pill);
     background: var(--spark-surface-subtle);
     color: var(--openbitfun-color-content-secondary);
     font-size: 11.5px;
@@ -106,9 +106,9 @@
     align-items: center;
     gap: 5px;
     padding: 2px 9px;
-    border-radius: 999px;
-    background: rgba(16, 185, 129, 0.11);
-    color: #059669;
+    border-radius: var(--flint-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-status-success-content) 12%, transparent);
+    color: var(--openbitfun-color-status-success-content);
     font-size: 11.5px;
     font-weight: 560;
   }
@@ -117,7 +117,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #10b981;
+    background: var(--openbitfun-color-status-success-content);
     display: inline-block;
   }
 
@@ -137,8 +137,8 @@
     gap: 6px;
     height: 34px;
     padding: 0 13px;
-    border-radius: 9px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-md);
+    border: 1px solid var(--flint-hairline);
     background: var(--spark-surface-card);
     color: var(--openbitfun-color-content-primary);
     font-family: inherit;
@@ -146,23 +146,24 @@
     font-weight: 540;
     white-space: nowrap;
     cursor: pointer;
+    box-shadow: var(--flint-shadow-card);
     transition:
-      background-color 140ms var(--spark-ease),
-      border-color 140ms var(--spark-ease),
-      color 140ms var(--spark-ease),
-      transform 120ms var(--spark-ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover:not(:disabled) {
       background: var(--openbitfun-color-surface-subtle);
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
     }
 
     &:active:not(:disabled) {
-      transform: translateY(0.5px);
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
-      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
       outline-offset: 2px;
     }
 
@@ -178,10 +179,11 @@
     &--primary {
       border-color: transparent;
       background: var(--spark-accent);
-      color: #ffffff;
+      color: var(--openbitfun-color-action-primary-content);
+      box-shadow: var(--flint-specular-subtle);
 
       &:hover:not(:disabled) {
-        background: var(--openbitfun-color-accent-hover, var(--spark-accent));
+        background: var(--openbitfun-color-accent-hover);
         border-color: transparent;
         filter: brightness(1.04);
       }
@@ -201,7 +203,7 @@
     gap: 10px 16px;
     flex-wrap: wrap;
     padding: 0 0 13px;
-    border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 80%, transparent);
+    border-bottom: 1px solid var(--flint-hairline);
   }
 
   &__category-pills {
@@ -217,7 +219,7 @@
     gap: 5px;
     height: 30px;
     padding: 0 11px;
-    border-radius: 8px;
+    border-radius: var(--flint-radius-sm);
     border: 1px solid transparent;
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
@@ -227,10 +229,10 @@
     cursor: pointer;
     white-space: nowrap;
     transition:
-      background-color 140ms var(--spark-ease),
-      color 140ms var(--spark-ease),
-      border-color 140ms var(--spark-ease),
-      transform 120ms var(--spark-ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover {
       background: var(--spark-surface-subtle);
@@ -238,11 +240,11 @@
     }
 
     &:active {
-      transform: scale(0.965);
+      transform: scale(var(--flint-press-scale));
     }
 
     &:focus-visible {
-      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
       outline-offset: 1px;
     }
 
@@ -281,8 +283,8 @@
   &__sort-select {
     height: 30px;
     padding: 0 10px 0 26px;
-    border-radius: 8px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-sm);
+    border: 1px solid var(--flint-hairline);
     background: var(--spark-surface-card);
     color: var(--openbitfun-color-content-secondary);
     font-family: inherit;
@@ -292,12 +294,12 @@
     outline: none;
 
     &:hover {
-      border-color: var(--openbitfun-color-border-default);
+      border-color: var(--flint-hairline-elevated);
       color: var(--openbitfun-color-content-primary);
     }
 
     &:focus-visible {
-      outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+      outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
       outline-offset: 1px;
     }
   }
@@ -306,8 +308,8 @@
     display: inline-flex;
     align-items: center;
     padding: 2px;
-    border-radius: 8px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-sm);
+    border: 1px solid var(--flint-hairline);
     background: var(--spark-surface-subtle);
   }
 
@@ -315,7 +317,7 @@
     width: 26px;
     height: 24px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--flint-radius-xs);
     background: transparent;
     color: var(--openbitfun-color-content-muted);
     display: grid;
@@ -323,22 +325,22 @@
     cursor: pointer;
     padding: 0;
     transition:
-      background-color 120ms ease,
-      color 120ms ease,
-      transform 120ms var(--spark-ease);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-arc);
 
     &:hover {
       color: var(--openbitfun-color-content-primary);
     }
 
     &:active {
-      transform: scale(0.94);
+      transform: scale(var(--flint-press-scale-icon));
     }
 
     &.is-active {
       background: var(--spark-surface-card);
       color: var(--openbitfun-color-content-primary);
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      box-shadow: var(--flint-shadow-card);
     }
   }
 
@@ -361,15 +363,18 @@
     width: 100%;
     height: 34px;
     padding: 0 32px 0 31px;
-    border-radius: 9px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border-radius: var(--flint-radius-md);
+    border: 1px solid var(--flint-hairline);
     background: var(--spark-surface-card);
     color: var(--openbitfun-color-content-primary);
     font-family: inherit;
     font-size: 12.5px;
     outline: none;
     box-sizing: border-box;
-    transition: border-color 140ms var(--spark-ease), box-shadow 140ms var(--spark-ease);
+    box-shadow: var(--flint-shadow-card);
+    transition:
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &::placeholder {
       color: var(--openbitfun-color-content-muted);
@@ -459,11 +464,6 @@
     color-mix(in srgb, var(--spark-accent) 11%, transparent),
     transparent 72%
   );
-
-  .spark-home__running-stat {
-    color: #34d399;
-    background: rgba(52, 211, 153, 0.12);
-  }
 }
 
 .miniapp-gallery {
@@ -514,4 +514,14 @@
   position: fixed;
   z-index: var(--openbitfun-layer-popover);
   min-inline-size: 204px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spark-home__btn,
+  .spark-home__pill,
+  .spark-home__view-btn,
+  .spark-home__search-input {
+    transition: none;
+    transform: none;
+  }
 }

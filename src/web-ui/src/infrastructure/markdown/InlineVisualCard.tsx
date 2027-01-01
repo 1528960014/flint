@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { Icon, createOverlayPortal } from '@openbitfun/ui';
+import { Icon, createOverlayPortal, subscribeOverlayInteraction } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { useAppearance } from '@/infrastructure/appearance';
 import { getAppearanceOverlayHost } from '@/infrastructure/appearance/runtime/AppearanceOverlayHost';
@@ -187,10 +187,14 @@ export function InlineVisualCard({ html, title, sourceLanguage, isStreaming = fa
     if (!expanded) return;
     overlayRef.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setExpanded(false);
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+      setExpanded(false);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const removeOverlayKeyDown = subscribeOverlayInteraction(overlayRef, 'keydown', onKeyDown);
+    return () => removeOverlayKeyDown();
   }, [expanded]);
 
   const copyLabel = copyState === 'copied'

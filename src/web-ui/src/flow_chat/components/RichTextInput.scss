@@ -60,9 +60,7 @@
 }
 
 // Light theme: placeholder slightly softer than body text.
-:root[data-openbitfun-appearance-mode="light"] .rich-text-input,
-:root[data-openbitfun-appearance-mode="light"] .rich-text-input,
-.light .rich-text-input {
+:root[data-openbitfun-appearance-mode="light"] .rich-text-input {
   &:empty::before {
     color: color-mix(in srgb, var(--openbitfun-color-content-secondary) 48%, transparent);
   }
@@ -76,7 +74,7 @@
   margin: 0 2px;
   background: color-mix(in srgb, var(--openbitfun-color-accent-default) 10%, transparent);
   border: 1px dashed color-mix(in srgb, var(--openbitfun-color-accent-default) 35%, transparent);
-  border-radius: 6px;
+  border-radius: var(--flint-radius-sm);
   font-size: var(--openbitfun-type-flow-control-font-size);
   font-weight: var(--openbitfun-type-label-sm-font-weight);
   color: color-mix(in srgb, var(--openbitfun-color-accent-default) 40%, transparent);
@@ -85,9 +83,9 @@
   vertical-align: middle;
   line-height: var(--openbitfun-type-flow-support-line-height);
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
   white-space: nowrap;
   
   &:hover {
@@ -230,7 +228,7 @@
   margin: 0 3px;
   padding: 2px 6px 2px 8px;
   border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-default) 72%, transparent);
-  border-radius: 10px;
+  border-radius: var(--flint-radius-md);
   background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 82%, transparent);
   color: var(--openbitfun-color-content-secondary);
   font-family: var(--openbitfun-type-body-sm-font-family);
@@ -241,9 +239,9 @@
   cursor: pointer;
   user-select: none;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     border-color: color-mix(in srgb, var(--openbitfun-color-accent-default) 42%, var(--openbitfun-color-border-default));
@@ -272,7 +270,7 @@
   height: 16px;
   padding: 0;
   border: none;
-  border-radius: 50%;
+  border-radius: var(--flint-radius-pill);
   background: transparent;
   color: currentColor;
   font-size: var(--openbitfun-type-flow-section-title-font-size);

@@ -99,13 +99,13 @@ $_section-header-height: 22px;
   &__content.has-pointer-motion &__layer--main {
     transition:
       opacity var(--flint-dur-fast) var(--flint-ease-spring),
-      transform 180ms var(--flint-ease-spring);
+      transform var(--flint-dur-fast) var(--flint-ease-spring);
   }
 
   &__content.has-pointer-motion &__layer--scene {
     transition:
-      opacity 160ms var(--flint-ease-spring),
-      transform 180ms var(--flint-ease-spring);
+      opacity var(--flint-dur-fast) var(--flint-ease-spring),
+      transform var(--flint-dur-fast) var(--flint-ease-spring);
     &.is-active {
       @starting-style {
         opacity: 0;
@@ -240,10 +240,10 @@ $_section-header-height: 22px;
     transform-origin: 50% 50%;
     will-change: transform;
     transition:
-      transform 0.42s var(--flint-ease-arc),
-      background 0.38s ease,
-      box-shadow 0.38s ease,
-      border-radius 0.38s ease;
+      transform var(--flint-dur-mid) var(--flint-ease-spring),
+      background var(--flint-dur-mid) var(--flint-ease-snappy),
+      box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+      border-radius var(--flint-dur-mid) var(--flint-ease-snappy);
 
     .openbitfun-nav-panel__mode-pill.is-assistant:not(.is-switching) & {
       transform: translate3d(100%, 0, 0) scale(1, 1);
@@ -251,14 +251,6 @@ $_section-header-height: 22px;
       box-shadow:
         inset 0 1px 0 color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, transparent),
         0 2px 12px color-mix(in srgb, var(--openbitfun-color-accent-default) 18%, transparent);
-    }
-
-    &.is-morph-to-assistant {
-      animation: openbitfun-nav-mode-pill-morph-to-assistant 0.48s linear forwards;
-    }
-
-    &.is-morph-to-pro {
-      animation: openbitfun-nav-mode-pill-morph-to-pro 0.48s linear forwards;
     }
 
     .openbitfun-nav-panel__mode-pill.is-switching & {
@@ -475,11 +467,6 @@ $_section-header-height: 22px;
     // No padding-top: separation from top-actions is only .openbitfun-nav-panel__top-actions padding-bottom.
     // Top padding here stacked with that and read as “extra” gap above the first section header.
     padding: 0 0 var(--openbitfun-space-3) 0;
-
-    // Synced with button ripple: fade list out, swap group, fade in
-    &.is-mode-switching {
-      animation: openbitfun-nav-sections-mode-switch 0.48s linear;
-    }
   }
 
   // ──────────────────────────────────────────────
@@ -1164,119 +1151,9 @@ $_section-header-height: 22px;
 
 }
 
-// Liquid thumb: slide with horizontal stretch + corner morph (pro <-> assistant)
-@keyframes openbitfun-nav-mode-pill-morph-to-assistant {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1, 1);
-    border-radius: 999px;
-    background: var(--openbitfun-mode-pill-liquid-pro-bg);
-    animation-timing-function: var(--flint-ease-exit);
-  }
-  24% {
-    transform: translate3d(19%, 0, 0) scale(1.11, 0.9);
-    border-radius: 15px;
-    background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: var(--flint-ease-snappy);
-  }
-  48% {
-    transform: translate3d(50%, 0, 0) scale(1.22, 0.82);
-    border-radius: 10px;
-    background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: var(--flint-ease-snappy);
-  }
-  72% {
-    transform: translate3d(84%, 0, 0) scale(1.05, 0.96);
-    border-radius: 17px;
-    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 24%, var(--openbitfun-color-action-neutral-surface-hover));
-    animation-timing-function: var(--flint-ease-spring);
-  }
-  100% {
-    transform: translate3d(100%, 0, 0) scale(1, 1);
-    border-radius: 999px;
-    background: var(--openbitfun-mode-pill-liquid-assistant-bg);
-  }
-}
-
-@keyframes openbitfun-nav-mode-pill-morph-to-pro {
-  0% {
-    transform: translate3d(100%, 0, 0) scale(1, 1);
-    border-radius: 999px;
-    background: var(--openbitfun-mode-pill-liquid-assistant-bg);
-    animation-timing-function: var(--flint-ease-exit);
-  }
-  24% {
-    transform: translate3d(81%, 0, 0) scale(1.11, 0.9);
-    border-radius: 15px;
-    background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: var(--flint-ease-snappy);
-  }
-  48% {
-    transform: translate3d(50%, 0, 0) scale(1.22, 0.82);
-    border-radius: 10px;
-    background: var(--openbitfun-mode-pill-liquid-mid-bg);
-    animation-timing-function: var(--flint-ease-snappy);
-  }
-  72% {
-    transform: translate3d(16%, 0, 0) scale(1.05, 0.96);
-    border-radius: 17px;
-    background: color-mix(in srgb, var(--openbitfun-color-accent-default) 20%, var(--openbitfun-color-action-neutral-surface-hover));
-    animation-timing-function: var(--flint-ease-spring);
-  }
-  100% {
-    transform: translate3d(0, 0, 0) scale(1, 1);
-    border-radius: 999px;
-    background: var(--openbitfun-mode-pill-liquid-pro-bg);
-  }
-}
-
 // ──────────────────────────────────────────────
 // Footer: Notification + More-options menu
 // ──────────────────────────────────────────────
-
-// Sections tied to button ripple: fade out then slide in from the opposite side
-@keyframes openbitfun-nav-sections-mode-switch {
-  0% {
-    opacity: 1;
-    transform: translateY(0);
-    animation-timing-function: var(--flint-ease-exit);
-  }
-  36% {
-    opacity: 0;
-    transform: translateY(10px);
-    animation-timing-function: linear;
-  }
-  62% {
-    opacity: 0;
-    transform: translateY(-6px);
-    animation-timing-function: var(--flint-ease-spring);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes openbitfun-footer-menu-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes openbitfun-footer-menu-out {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(6px) scale(0.96);
-  }
-}
 
 .openbitfun-nav-panel__footer {
   display: flex;
@@ -1574,11 +1451,6 @@ $_section-header-height: 22px;
   max-height: calc(100vh - 16px);
   z-index: var(--openbitfun-layer-popover);
   transform-origin: bottom right;
-  animation: openbitfun-footer-menu-in var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-decelerate) forwards;
-
-  &.is-closing {
-    animation: openbitfun-footer-menu-out var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-accelerate) forwards;
-  }
 }
 
 .openbitfun-nav-panel__footer-menu-version {
@@ -1595,7 +1467,9 @@ $_section-header-height: 22px;
   background: transparent;
   color: var(--openbitfun-color-content-muted);
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:hover {
     background: var(--openbitfun-color-action-quiet-hover);
@@ -1647,7 +1521,7 @@ $_section-header-height: 22px;
   width: 6px;
   height: 6px;
   margin-inline-end: 5px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: var(--openbitfun-color-status-warning-content);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--openbitfun-color-status-warning-content) 24%, transparent);
   flex-shrink: 0;
@@ -2877,7 +2751,7 @@ $_section-header-height: 22px;
 
   &__top-action-icon-circle {
     border-radius: var(--openbitfun-radius-sm);
-    transition: transform 120ms var(--flint-ease-snappy);
+    transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     .openbitfun-nav-panel__top-action-btn:hover & {
       transform: none;
@@ -2915,23 +2789,23 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-sm);
     opacity: 1;
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      background 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__section-label {
     @include nav-font.nav-panel-text-group;
 
-    transition: color 120ms ease;
+    transition: color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__section-action,
   &__item-action {
     border-radius: var(--openbitfun-radius-sm);
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      color 120ms ease,
-      background 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__items {
@@ -2945,10 +2819,10 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-base);
     @include nav-font.nav-panel-text-row;
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      background 120ms ease,
-      color 120ms ease,
-      opacity 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &.is-active {
       @include nav-font.nav-panel-text-row-active;
@@ -2965,8 +2839,8 @@ $_section-header-height: 22px;
 
   &__item-icon {
     transition:
-      color 120ms ease,
-      opacity 120ms ease;
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 
   &__bottom-bar {
@@ -2988,10 +2862,10 @@ $_section-header-height: 22px;
     @include nav-font.nav-panel-text-row;
     box-shadow: none;
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      background 120ms ease,
-      border-color 120ms ease,
-      color 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover,
     &.is-active {
@@ -3011,9 +2885,9 @@ $_section-header-height: 22px;
     width: 24px;
     height: 24px;
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      opacity 120ms ease,
-      filter 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      opacity var(--flint-dur-fast) var(--flint-ease-snappy),
+      filter var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       box-shadow: none;
@@ -3024,9 +2898,9 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-lg);
     box-shadow: none;
     transition:
-      transform 120ms var(--flint-ease-snappy),
-      border-color 120ms ease,
-      background 120ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover {
       transform: none;
@@ -3039,13 +2913,11 @@ $_section-header-height: 22px;
     border-radius: var(--openbitfun-radius-base);
   }
 
-  &__mode-pill-liquid,
-  &__mode-pill-liquid.is-morph-to-assistant,
-  &__mode-pill-liquid.is-morph-to-pro {
+  &__mode-pill-liquid {
     animation: none;
     transition:
-      transform 180ms var(--flint-ease-spring),
-      background 180ms ease;
+      transform var(--flint-dur-fast) var(--flint-ease-spring),
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy);
   }
 }
 
@@ -3070,20 +2942,20 @@ $_section-header-height: 22px;
 }
 
 .openbitfun-nav-panel__footer-menu {
-  animation: openbitfun-nav-popover-in 165ms var(--flint-ease-arc) both;
+  animation: openbitfun-nav-popover-in var(--flint-dur-fast) var(--flint-ease-gentle) both;
 
   &.is-closing {
-    animation: openbitfun-nav-popover-out 100ms var(--flint-ease-exit) both;
+    animation: openbitfun-nav-popover-out var(--flint-dur-fast) var(--flint-ease-exit) both;
   }
 }
 
 .openbitfun-nav-panel__remote-disclaimer-btn {
   border-radius: var(--openbitfun-radius-sm);
   transition:
-    transform 120ms var(--flint-ease-snappy),
-    border-color 120ms ease,
-    background 120ms ease,
-    color 120ms ease;
+    transform var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 @keyframes openbitfun-nav-popover-in {
@@ -3300,7 +3172,7 @@ $_section-header-height: 22px;
   width: 20px;
   height: 20px;
   margin-inline-start: 2px;
-  border-radius: var(--openbitfun-radius-sm, 6px);
+  border-radius: var(--flint-radius-sm);
   color: var(--openbitfun-color-content-secondary);
   opacity: 0.88;
   transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);

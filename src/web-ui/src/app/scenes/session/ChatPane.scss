@@ -169,12 +169,16 @@
 :root[data-flint-prism-wallpaper='on'],
 :root[data-openbitfun-skin-id],
 .openbitfun-app-layout[data-openbitfun-background-media='video'] {
-  .openbitfun-chat-pane__drop-overlay,
-  .openbitfun-chat-pane__file-preview::before,
-  .openbitfun-chat-pane__file-preview::after,
-  .openbitfun-chat-pane__file-front {
-    -webkit-backdrop-filter: var(--openbitfun-effect-blur-medium);
-    backdrop-filter: var(--openbitfun-effect-blur-medium);
+  .openbitfun-chat-pane__drop-overlay {
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .openbitfun-chat-pane__drop-overlay {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

@@ -21,8 +21,14 @@
     justify-content: center;
     
     background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 80%, transparent);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: var(--flint-backdrop-floating);
+    backdrop-filter: var(--flint-backdrop-floating);
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 92%, transparent);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
     
     border: 3px dashed color-mix(in srgb, var(--openbitfun-color-accent-hover) 40%, transparent);
     border-radius: var(--openbitfun-radius-lg);
