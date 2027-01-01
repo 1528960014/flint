@@ -128,7 +128,7 @@
     align-items: center;
     gap: 4px;
     padding: 2px;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-md);
     background: var(--openbitfun-color-surface-subtle);
   }
@@ -147,9 +147,9 @@
     font-weight: var(--openbitfun-font-weight-medium);
     cursor: pointer;
     transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:hover:not(:disabled) {
       color: var(--openbitfun-color-content-primary);

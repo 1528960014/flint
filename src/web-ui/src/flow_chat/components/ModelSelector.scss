@@ -115,7 +115,7 @@ $model-mode-dust-sizes: ();
     align-items: center;
     justify-content: center;
     padding: 1px 4px;
-    border-radius: 3px;
+    border-radius: var(--flint-radius-xs);
     background: color-mix(in srgb, var(--openbitfun-color-accent-default) 15%, transparent);
     color: color-mix(in srgb, var(--openbitfun-color-accent-default) 90%, var(--openbitfun-color-content-primary));
     font-size: var(--openbitfun-type-flow-meta-font-size);
@@ -174,7 +174,7 @@ $model-mode-dust-sizes: ();
   &__chevron {
     color: var(--openbitfun-color-content-muted);
     flex-shrink: 0;
-    transition: transform 0.2s ease;
+    transition: transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     .openbitfun-model-selector__trigger--open & {
       transform: rotate(180deg);
@@ -204,8 +204,8 @@ $model-mode-dust-sizes: ();
     z-index: var(--openbitfun-layer-popover);
     transform-origin: left top;
     transition:
-      opacity 170ms var(--flint-ease-spring),
-      transform 170ms var(--flint-ease-spring);
+      opacity var(--flint-dur-fast) var(--flint-ease-gentle),
+      transform var(--flint-dur-fast) var(--flint-ease-gentle);
 
     &[data-open='true']:not([data-keyboard-open='true']) {
       @starting-style {
@@ -537,8 +537,8 @@ $model-mode-dust-sizes: ();
   // the surface resizing on its own.
   &__level {
     transition:
-      opacity 170ms var(--flint-ease-spring),
-      transform 170ms var(--flint-ease-spring);
+      opacity var(--flint-dur-fast) var(--flint-ease-gentle),
+      transform var(--flint-dur-fast) var(--flint-ease-gentle);
 
     &[data-direction='forward'] {
       @starting-style {

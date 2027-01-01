@@ -65,7 +65,7 @@
     gap: var(--openbitfun-space-3);
     min-width: 0;
     padding: var(--openbitfun-space-3) var(--openbitfun-space-4);
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-lg);
     background: var(--openbitfun-color-surface-subtle);
   }
@@ -95,7 +95,7 @@
 
   &__reason {
     padding: 0 var(--openbitfun-space-2);
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-pill);
     color: var(--openbitfun-color-content-secondary);
     font-family: var(--openbitfun-type-label-xs-font-family);

@@ -64,9 +64,10 @@
   align-items: center;
   justify-content: space-between;
   padding: 12px 20px;
-  background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 90%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--openbitfun-color-content-on-light) 92%, transparent);
+  border-bottom: 1px solid var(--flint-hairline);
+  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+  backdrop-filter: var(--flint-backdrop-chrome);
   flex-shrink: 0;
   z-index: 2;
   pointer-events: auto;
@@ -180,8 +181,17 @@
   gap: 12px;
   color: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 90%, transparent);
   font-size: var(--openbitfun-type-body-md-font-size);
-  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: var(--flint-backdrop-floating);
+  backdrop-filter: var(--flint-backdrop-floating);
   z-index: 1000;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .fullscreen-loading-overlay {
+    background: var(--openbitfun-color-content-on-light);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .fullscreen-loading-overlay .loading-spinner {

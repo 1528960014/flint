@@ -71,7 +71,7 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-lg);
     background: var(--openbitfun-color-surface-raised);
     box-shadow:
@@ -85,7 +85,7 @@
     justify-content: space-between;
     gap: var(--openbitfun-space-3);
     padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
-    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    border-bottom: 1px solid var(--flint-hairline);
     background: var(--openbitfun-color-surface-panel);
   }
 
@@ -214,7 +214,7 @@
   margin: var(--openbitfun-space-3) var(--openbitfun-space-3) var(--openbitfun-space-3) 0;
   min-width: 320px;
   overflow: hidden;
-  border: 1px solid var(--openbitfun-color-border-subtle);
+  border: 1px solid var(--flint-hairline);
   border-radius: var(--openbitfun-radius-lg);
   background: var(--openbitfun-color-surface-raised);
   color: var(--openbitfun-color-content-primary);
@@ -237,7 +237,7 @@
     justify-content: space-between;
     gap: var(--openbitfun-space-3);
     padding: var(--openbitfun-space-3) var(--openbitfun-space-3) var(--openbitfun-space-2);
-    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    border-bottom: 1px solid var(--flint-hairline);
 
     h3 {
       margin: 0;
@@ -264,7 +264,7 @@
     display: flex;
     gap: var(--openbitfun-space-2);
     padding: var(--openbitfun-space-3);
-    border-bottom: 1px solid var(--openbitfun-color-border-subtle);
+    border-bottom: 1px solid var(--flint-hairline);
     background: var(--openbitfun-color-status-warning-surface);
 
     svg {
@@ -325,7 +325,7 @@
       width: 100%;
       min-height: 96px;
       resize: vertical;
-      border: 1px solid var(--openbitfun-color-border-subtle);
+      border: 1px solid var(--flint-hairline);
       border-radius: var(--openbitfun-radius-base);
       padding: var(--openbitfun-space-2);
       background: var(--openbitfun-color-surface-subtle);
@@ -386,7 +386,7 @@
     min-height: 220px;
     margin: 0 var(--openbitfun-space-3) var(--openbitfun-space-3);
     overflow: hidden;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-base);
     background: var(--openbitfun-color-surface-scene);
 
@@ -449,7 +449,7 @@
     flex: 1 1 0;
     min-height: 180px;
     overflow: hidden;
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     border-radius: var(--openbitfun-radius-base);
     background: var(--openbitfun-color-surface-canvas);
   }
@@ -458,13 +458,13 @@
     justify-content: flex-end;
     gap: var(--openbitfun-space-2);
     padding: var(--openbitfun-space-3);
-    border-top: 1px solid var(--openbitfun-color-border-subtle);
+    border-top: 1px solid var(--flint-hairline);
 
   }
 
   &__busy {
     gap: var(--openbitfun-space-2);
-    border: 1px solid var(--openbitfun-color-border-subtle);
+    border: 1px solid var(--flint-hairline);
     color: var(--openbitfun-color-content-secondary);
   }
 }
@@ -520,7 +520,7 @@
       gap: var(--openbitfun-space-1);
       margin: 0;
       padding: var(--openbitfun-space-2) var(--openbitfun-space-3);
-      border: 1px solid var(--openbitfun-color-border-subtle);
+      border: 1px solid var(--flint-hairline);
       border-radius: var(--openbitfun-radius-base);
       background: var(--openbitfun-color-surface-subtle);
       font-family: var(--openbitfun-type-code-sm-font-family);

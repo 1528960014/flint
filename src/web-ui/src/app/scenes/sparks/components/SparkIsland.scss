@@ -5,14 +5,17 @@
   transform: translateX(-50%);
   z-index: 60;
   max-width: min(480px, calc(100vw - 260px));
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   overflow: hidden;
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 92%, transparent);
+  background: var(--flint-glass-floating);
   backdrop-filter: var(--flint-backdrop-floating);
-  border: 1px solid color-mix(in srgb, var(--spark-island-accent, #e4a85d) 36%, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  border: 1px solid color-mix(in srgb, var(--spark-island-accent, var(--openbitfun-color-accent-default)) 36%, var(--flint-hairline-elevated));
+  box-shadow: var(--flint-shadow-floating);
   color: var(--openbitfun-color-content-primary);
-  transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease;
+  transition:
+    transform var(--flint-dur-mid) var(--flint-ease-spring),
+    opacity var(--flint-dur-mid) var(--flint-ease-snappy),
+    border-color var(--flint-dur-mid) var(--flint-ease-snappy);
 }
 
 .spark-island__body {
@@ -39,9 +42,9 @@
 .spark-island__dot {
   width: 9px;
   height: 9px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   flex-shrink: 0;
-  background: var(--spark-island-accent, #e4a85d);
+  background: var(--spark-island-accent, var(--openbitfun-color-accent-default));
 }
 
 .spark-island__orb.is-live,
@@ -108,8 +111,8 @@
 .spark-island__eq-bar {
   width: 3px;
   height: 100%;
-  border-radius: 999px;
-  background: var(--spark-island-accent, #e4a85d);
+  border-radius: var(--flint-radius-pill);
+  background: var(--spark-island-accent, var(--openbitfun-color-accent-default));
   transform-origin: center bottom;
   transition: transform 80ms var(--flint-ease-snappy);
 }
@@ -127,42 +130,44 @@
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   border: 0;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
   color: inherit;
   cursor: pointer;
-  transition: background 0.14s ease, transform 0.12s ease;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 }
 
 .spark-island__btn:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 16%, transparent);
 }
 
 .spark-island__btn:active {
-  transform: scale(0.94);
+  transform: scale(var(--flint-press-scale-icon));
 }
 
 .spark-island__btn.is-primary {
-  background: var(--spark-island-accent, #e4a85d);
-  color: #14120e;
+  background: var(--spark-island-accent, var(--openbitfun-color-accent-default));
+  color: var(--openbitfun-color-action-primary-content);
 }
 
 .spark-island__btn--close:hover {
-  background: rgba(244, 63, 94, 0.75);
-  color: #fff;
+  background: var(--openbitfun-color-status-danger-content);
+  color: var(--openbitfun-color-action-primary-content);
 }
 
 .spark-island__progress {
   height: 2px;
   width: 100%;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 10%, transparent);
 }
 
 .spark-island__progress-fill {
   width: 100%;
   height: 100%;
-  background: var(--spark-island-accent, #e4a85d);
+  background: var(--spark-island-accent, var(--openbitfun-color-accent-default));
   transform-origin: 0 50%;
   transition: transform 120ms linear;
 }
@@ -200,10 +205,11 @@
   align-items: center;
   gap: 6px;
   padding: 5px 8px 5px 10px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--openbitfun-color-surface-raised) 94%, transparent);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  border-radius: var(--flint-radius-pill);
+  background: var(--flint-glass-floating);
+  backdrop-filter: var(--flint-backdrop-floating);
+  border: 1px solid var(--flint-hairline-elevated);
+  box-shadow: var(--flint-shadow-floating);
   color: var(--openbitfun-color-content-primary);
   font-size: var(--openbitfun-font-size-meta);
 }
@@ -235,17 +241,18 @@
   min-width: 22px;
   padding: 0 5px;
   border: 0;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: var(--flint-radius-sm);
+  background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
   color: inherit;
   font-size: 11px;
   cursor: pointer;
+  transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy), color var(--flint-dur-fast) var(--flint-ease-snappy);
 }
 
 .spark-pip-strip__btn:hover,
 .spark-pip-strip__btn.is-active {
   background: var(--openbitfun-color-accent-default);
-  color: #14120e;
+  color: var(--openbitfun-color-action-primary-content);
 }
 
 .spark-pip-strip__btn--dock {
@@ -254,6 +261,16 @@
 }
 
 .spark-pip-strip__btn--close:hover {
-  background: rgba(244, 63, 94, 0.8);
-  color: #fff;
+  background: var(--openbitfun-color-status-danger-content);
+  color: var(--openbitfun-color-action-primary-content);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spark-island,
+  .spark-island__eq-bar,
+  .spark-island__btn,
+  .spark-island__progress-fill,
+  .spark-pip-strip__btn {
+    transition: none;
+  }
 }

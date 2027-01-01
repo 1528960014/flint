@@ -58,12 +58,12 @@
   color: var(--openbitfun-color-content-primary);
   line-height: var(--openbitfun-type-body-sm-line-height);
   
-  /* Glassmorphism effect */
-  background: var(--openbitfun-color-surface-subtle);
-  border: 1px solid var(--openbitfun-color-border-default);
+  /* Elevated translucent field without live backdrop-filter (165Hz) */
+  background: color-mix(in srgb, var(--openbitfun-color-surface-subtle) 92%, transparent);
+  border: 1px solid var(--flint-hairline);
   border-radius: var(--openbitfun-radius-base);
-  backdrop-filter: var(--openbitfun-effect-blur-subtle);
-  -webkit-backdrop-filter: var(--openbitfun-effect-blur-subtle);
+  backdrop-filter: var(--flint-backdrop-chrome);
+  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
   box-shadow: var(--openbitfun-shadow-sm);
   
   transition:

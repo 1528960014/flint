@@ -340,8 +340,8 @@
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  background: var(--openbitfun-color-content-on-dark);
+  box-shadow: var(--flint-shadow-switch-thumb);
   transform: translateX(0);
   transition: transform 180ms var(--flint-ease-gentle);
 
@@ -401,8 +401,8 @@
   width: 10px;
   height: 10px;
   border-radius: 999px;
-  background: var(--tone-swatch, #4e7fd1);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+  background: var(--tone-swatch, var(--openbitfun-color-accent-default));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-on-dark) 24%, transparent);
   flex-shrink: 0;
 }
 

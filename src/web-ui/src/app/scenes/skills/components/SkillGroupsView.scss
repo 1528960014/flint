@@ -159,7 +159,7 @@
 .skill-group-editor__members {
   min-block-size: 80px;
   max-block-size: min(360px, 42vh);
-  border-block: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-block: var(--openbitfun-border-width-default) solid var(--flint-hairline);
 }
 
 .skill-group-editor__member {
@@ -168,7 +168,7 @@
   overflow-wrap: anywhere;
 
   & + & {
-    border-block-start: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+    border-block-start: var(--openbitfun-border-width-default) solid var(--flint-hairline);
   }
 }
 

@@ -107,16 +107,20 @@ export const SceneTabArchiveDrawer: React.FC<SceneTabArchiveDrawerProps> = ({
       closeDrawer();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeDrawer();
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+      closeDrawer();
     };
     const handleResize = () => updateAnchorPosition();
     const removeOverlay = subscribeOverlayInteraction(popoverRef, 'mousedown', handleOutside);
-    window.addEventListener('keydown', handleKeyDown);
+    const removeOverlayKeyDown = subscribeOverlayInteraction(popoverRef, 'keydown', handleKeyDown);
     window.addEventListener('resize', handleResize);
     return () => {
       window.clearTimeout(focusTimer);
       removeOverlay?.();
-      window.removeEventListener('keydown', handleKeyDown);
+      removeOverlayKeyDown();
       window.removeEventListener('resize', handleResize);
     };
   }, [closeDrawer, open, updateAnchorPosition]);

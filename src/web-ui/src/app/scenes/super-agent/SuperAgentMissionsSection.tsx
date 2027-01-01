@@ -362,7 +362,7 @@ const SuperAgentMissionsSection: React.FC<SuperAgentMissionsSectionProps> = ({
                       ) : (
                         <span
                           className="sa2-mini-dot"
-                          style={{ background: 'var(--openbitfun-color-accent-primary)' }}
+                          style={{ background: 'var(--openbitfun-color-accent-default)' }}
                         />
                       )}
                       {owner?.displayLabel ?? mission.leadAssistantId}

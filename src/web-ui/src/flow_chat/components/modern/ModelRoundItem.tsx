@@ -424,9 +424,10 @@ export const ModelRoundItem = React.memo<ModelRoundItemProps>(
       if (!isCopyMenuOpen) return;
 
       const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-          setIsCopyMenuOpen(false);
-        }
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setIsCopyMenuOpen(false);
       };
 
       const removeOverlayKeydown1 = subscribeOverlayInteraction(copyMenuRef, 'keydown', handleKeyDown);

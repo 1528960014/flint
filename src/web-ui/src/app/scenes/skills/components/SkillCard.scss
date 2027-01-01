@@ -2,15 +2,11 @@
 
 .skills-card,
 .skills-card-skeleton {
-  --skills-card-bg: var(--openbitfun-color-surface-raised, var(--openbitfun-color-surface-panel));
-  --skills-card-border: color-mix(in srgb, var(--openbitfun-color-border-subtle) 85%, transparent);
-  --skills-card-border-hover: var(--openbitfun-color-border-default);
-  --skills-card-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.03),
-    0 4px 12px -10px rgba(15, 23, 42, 0.12);
-  --skills-card-shadow-hover:
-    0 4px 12px -2px rgba(15, 23, 42, 0.06),
-    0 14px 28px -16px rgba(15, 23, 42, 0.16);
+  --skills-card-bg: var(--openbitfun-color-surface-raised);
+  --skills-card-border: var(--flint-hairline);
+  --skills-card-border-hover: var(--flint-hairline-elevated);
+  --skills-card-shadow: var(--flint-shadow-card);
+  --skills-card-shadow-hover: var(--flint-shadow-floating);
   --skills-ease: var(--flint-ease-spring);
 
   position: relative;
@@ -20,7 +16,7 @@
   justify-content: flex-start;
   min-inline-size: 0;
   padding: 15px 16px;
-  border-radius: 14px;
+  border-radius: var(--flint-radius-lg);
   border: 1px solid var(--skills-card-border);
   background: var(--skills-card-bg);
   box-shadow: var(--skills-card-shadow);
@@ -31,10 +27,10 @@
 
 .skills-card {
   transition:
-    border-color 160ms var(--skills-ease),
-    box-shadow 200ms var(--skills-ease),
-    transform 180ms var(--skills-ease),
-    background-color 160ms var(--skills-ease);
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    box-shadow var(--flint-dur-mid) var(--flint-ease-snappy),
+    transform var(--flint-dur-mid) var(--flint-ease-spring),
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
   &:is(:hover, :focus-within) {
     border-color: var(--skills-card-border-hover);
@@ -107,21 +103,21 @@
   line-height: 1;
 
   &--gold {
-    border-color: color-mix(in srgb, #f59e0b 45%, transparent);
-    background: color-mix(in srgb, #f59e0b 14%, transparent);
-    color: #d97706;
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 42%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 14%, transparent);
+    color: var(--openbitfun-color-status-warning-content);
   }
 
   &--silver {
-    border-color: color-mix(in srgb, #94a3b8 45%, transparent);
-    background: color-mix(in srgb, #94a3b8 14%, transparent);
-    color: #64748b;
+    border-color: color-mix(in srgb, var(--openbitfun-color-content-secondary) 38%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-content-secondary) 12%, transparent);
+    color: var(--openbitfun-color-content-secondary);
   }
 
   &--bronze {
-    border-color: color-mix(in srgb, #ea580c 42%, transparent);
-    background: color-mix(in srgb, #ea580c 13%, transparent);
-    color: #c2410c;
+    border-color: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 38%, transparent);
+    background: color-mix(in srgb, var(--openbitfun-color-status-danger-content) 12%, transparent);
+    color: var(--openbitfun-color-status-danger-content);
   }
 }
 
@@ -130,8 +126,8 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--openbitfun-color-accent-primary, #6366f1) 11%, transparent);
+  border-radius: var(--flint-radius-pill);
+  background: color-mix(in srgb, var(--openbitfun-color-accent-default) 11%, transparent);
   color: var(--openbitfun-color-content-secondary);
   font-family: var(--openbitfun-type-meta-font-family);
   font-size: 10px;
@@ -168,8 +164,8 @@
   }
 
   &--shadowed {
-    background: color-mix(in srgb, #f59e0b 12%, transparent);
-    color: #d97706;
+    background: color-mix(in srgb, var(--openbitfun-color-status-warning-content) 12%, transparent);
+    color: var(--openbitfun-color-status-warning-content);
   }
 }
 
@@ -197,17 +193,16 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--skills-card-bg) 94%, transparent);
-  backdrop-filter: blur(8px);
-  border: 1px solid color-mix(in srgb, var(--openbitfun-color-border-subtle) 82%, transparent);
-  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.12);
+  border-radius: var(--flint-radius-sm);
+  background: var(--flint-glass-floating);
+  border: 1px solid var(--flint-hairline);
+  box-shadow: var(--flint-shadow-floating);
   opacity: 0;
   transform: translateY(-2px);
   pointer-events: none;
   transition:
-    opacity 150ms var(--skills-ease),
-    transform 150ms var(--skills-ease);
+    opacity var(--flint-dur-fast) var(--flint-ease-gentle),
+    transform var(--flint-dur-fast) var(--flint-ease-gentle);
 
   &.is-pinned {
     opacity: 0.88;
@@ -224,21 +219,26 @@
   block-size: 22px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--flint-radius-xs);
   background: transparent;
   color: var(--openbitfun-color-content-muted);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-arc);
 
   &:hover:not(:disabled) {
     background: color-mix(in srgb, var(--openbitfun-color-content-primary) 8%, transparent);
     color: var(--openbitfun-color-content-primary);
   }
 
+  &:active:not(:disabled) {
+    transform: scale(var(--flint-press-scale-icon));
+  }
+
   &:focus-visible {
-    outline: var(--openbitfun-focus-width, 2px) solid var(--openbitfun-color-focus-ring);
+    outline: var(--openbitfun-focus-width) solid var(--openbitfun-color-focus-ring);
     outline-offset: 1px;
   }
 
@@ -317,35 +317,8 @@
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Dark Mode Shadows & Reduced Motion / Touch
+// Reduced Motion / Touch
 // ══════════════════════════════════════════════════════════════════════════════
-
-:root[data-openbitfun-appearance-mode='dark'] .skills-card,
-:root[data-openbitfun-appearance-mode='dark'] .skills-card-skeleton {
-  --skills-card-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.28),
-    0 6px 16px -10px rgba(0, 0, 0, 0.48);
-  --skills-card-shadow-hover:
-    0 4px 12px rgba(0, 0, 0, 0.38),
-    0 16px 32px -16px rgba(0, 0, 0, 0.64);
-}
-
-:root[data-openbitfun-appearance-mode='dark'] .skills-card__rank {
-  &--gold {
-    border-color: color-mix(in srgb, #fbbf24 50%, transparent);
-    color: #fbbf24;
-  }
-
-  &--silver {
-    border-color: color-mix(in srgb, #cbd5e1 45%, transparent);
-    color: #cbd5e1;
-  }
-
-  &--bronze {
-    border-color: color-mix(in srgb, #fb923c 48%, transparent);
-    color: #fb923c;
-  }
-}
 
 @media (hover: none) {
   .skills-card__float-actions {

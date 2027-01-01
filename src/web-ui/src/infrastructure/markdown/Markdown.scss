@@ -386,20 +386,20 @@
 .markdown-renderer pre:has(.code-block-wrapper),
 .markdown-renderer pre:has(.mermaid-block),
 .markdown-renderer pre:has(.flint-visual-card) {
-  margin: var(--markdown-code-block-gap) 0 !important;
-  padding: 0 !important;
-  border: none !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  position: static !important;
+  margin: var(--markdown-code-block-gap) 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  position: static;
 }
 
 .markdown-renderer pre:has(.code-block-wrapper):hover,
 .markdown-renderer pre:has(.mermaid-block):hover,
 .markdown-renderer pre:has(.flint-visual-card):hover {
-  border: none !important;
-  box-shadow: none !important;
+  border: none;
+  box-shadow: none;
 }
 
 .markdown-renderer blockquote,

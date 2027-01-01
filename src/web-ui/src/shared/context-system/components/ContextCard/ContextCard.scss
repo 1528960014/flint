@@ -10,12 +10,12 @@
     color-mix(in srgb, var(--openbitfun-color-content-on-dark) 8%, transparent) 50%,
     color-mix(in srgb, var(--openbitfun-color-content-on-dark) 12%, transparent) 100%
   );
-  border: 1px solid var(--openbitfun-color-border-default);
+  border: 1px solid var(--flint-hairline);
   border-radius: var(--openbitfun-radius-base);
   padding: var(--openbitfun-space-3);
-  
-  backdrop-filter: var(--openbitfun-effect-blur-base);
-  -webkit-backdrop-filter: var(--openbitfun-effect-blur-base);
+
+  backdrop-filter: var(--flint-backdrop-chrome);
+  -webkit-backdrop-filter: var(--flint-backdrop-chrome);
   
   transition:
     background-color var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard),

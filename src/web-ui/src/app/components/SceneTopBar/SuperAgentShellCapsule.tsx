@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hasOverlayLayers } from '@openbitfun/ui';
 import { ArrowUpRight, Bell, Check, Inbox, Radar, X } from 'lucide-react';
 import {
   useSuperAgentStore,
@@ -150,13 +151,17 @@ export const SuperAgentShellCapsule: React.FC = () => {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeInbox();
+      if (event.key !== 'Escape' || event.defaultPrevented || hasOverlayLayers(document)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+      closeInbox();
     };
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, closeInbox]);
 

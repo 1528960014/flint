@@ -16,8 +16,10 @@
   :root[data-flint-prism-wallpaper='on'] &,
   :root[data-openbitfun-skin-id] &,
   .openbitfun-app-layout[data-openbitfun-background-media='video'] & {
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
+    background: color-mix(in srgb, var(--openbitfun-color-surface-workbench) 94%, transparent);
+    border-inline-start: 1px solid var(--flint-hairline);
+    -webkit-backdrop-filter: var(--flint-backdrop-chrome);
+    backdrop-filter: var(--flint-backdrop-chrome);
   }
 
 

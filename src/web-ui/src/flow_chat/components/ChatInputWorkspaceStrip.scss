@@ -42,7 +42,7 @@ $track-item-gap: 10px;
   min-width: 0;
   padding: 0 7px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   background: transparent;
   color: var(--openbitfun-color-content-muted);
   font: inherit;
@@ -358,9 +358,9 @@ $track-item-gap: 10px;
     height: var(--openbitfun-space-6);
     padding: 0;
     transition:
-      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
-      transform var(--openbitfun-motion-duration-instant) var(--openbitfun-motion-easing-standard);
+      background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+      color var(--flint-dur-fast) var(--flint-ease-snappy),
+      transform var(--flint-dur-fast) var(--flint-ease-snappy);
 
     // The composer context band already has a tint. Neutral interaction fills
     // remain distinct on that surface in both light and dark themes.
@@ -375,7 +375,7 @@ $track-item-gap: 10px;
 
     &:active:not(:disabled) {
       background: var(--openbitfun-color-action-neutral-surface-pressed);
-      transform: scale(0.94);
+      transform: scale(var(--flint-press-scale-icon));
     }
   }
 
@@ -445,7 +445,7 @@ $track-item-gap: 10px;
       // the ordinary workspace variant adds the switchable modifier below.
       height: 18px;
       padding: 0 7px;
-      border-radius: 999px;
+      border-radius: var(--flint-radius-pill);
     }
 
     &--branch-switchable {
@@ -502,7 +502,7 @@ $track-item-gap: 10px;
     height: 18px;
     padding: 0 7px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--flint-radius-pill);
     background: transparent;
     color: inherit;
     font-family:var(--openbitfun-type-body-sm-font-family);

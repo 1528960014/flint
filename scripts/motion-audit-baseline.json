@@ -6,7 +6,7 @@
     "0.22,1,0.36,1",
     "0.3,0,1,1"
   ],
-  "cubicBezierNonWhitelistedMax": 53,
+  "cubicBezierNonWhitelistedMax": 9,
   "layoutPropAnimationLocations": [],
   "unresolvedKeyframesLocations": []
 }

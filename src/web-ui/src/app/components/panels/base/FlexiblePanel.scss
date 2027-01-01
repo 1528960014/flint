@@ -7,7 +7,7 @@
   justify-content: flex-start;
   height: 100%;
   background: var(--openbitfun-color-surface-workbench);
-  border: none !important;
+  border: none;
   border-radius: 0;
   box-shadow: none;
   overflow: hidden;
@@ -495,18 +495,18 @@
   justify-content: flex-start;
   height: 100%;
   background: var(--openbitfun-color-surface-tertiary);
-  margin: 0 !important;
-  padding: 0 !important;
-  border: none !important;
+  margin: 0;
+  padding: 0;
+  border: none;
 
   .openbitfun-flexible-panel__code-content {
     flex: 1;
     overflow: hidden;
     background: var(--openbitfun-color-surface-canvas);
     transition: box-shadow var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-standard);
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
+    margin: 0;
+    padding: 0;
+    border: none;
 
     &.needs-fix {
       box-shadow: 
@@ -530,16 +530,16 @@
   justify-content: flex-start;
   height: 100%;
   background: var(--openbitfun-color-surface-tertiary);
-  margin: 0 !important;
-  padding: 0 !important;
-  border: none !important;
+  margin: 0;
+  padding: 0;
+  border: none;
 
   .openbitfun-flexible-panel__image-viewer {
     flex: 1;
     overflow: hidden;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
+    margin: 0;
+    padding: 0;
+    border: none;
   }
 }
 
@@ -552,18 +552,18 @@
   justify-content: flex-start;
   height: 100%;
   min-width: 0;
-  margin: 0 !important;
-  padding: 0 !important;
-  border: none !important;
+  margin: 0;
+  padding: 0;
+  border: none;
   background: var(--openbitfun-color-surface-tertiary);
 
   .openbitfun-flexible-panel__pdf-viewer {
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
+    margin: 0;
+    padding: 0;
+    border: none;
   }
 }
 
@@ -580,11 +580,11 @@
 // ==================== Panel CodeViewer Style ====================
 
 .openbitfun-flexible-panel__panel-code-viewer {
-  border: none !important;
-  border-radius: 0 !important;
+  border: none;
+  border-radius: 0;
   height: 100%;
-  margin: 0 !important;
-  padding: 0 !important;
+  margin: 0;
+  padding: 0;
 
   .openbitfun-flexible-panel__code-viewer-header {
     background: var(--openbitfun-color-surface-canvas);

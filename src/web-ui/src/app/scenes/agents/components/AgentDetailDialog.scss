@@ -118,7 +118,7 @@
   }
 
   &__body {
-    animation: openbitfun-agent-detail-page-enter var(--openbitfun-motion-duration-base) var(--openbitfun-motion-easing-enter) both;
+    animation: openbitfun-agent-detail-page-enter var(--flint-dur-mid) var(--openbitfun-motion-easing-enter) both;
 
     > * {
       flex-shrink: 0;
@@ -169,7 +169,7 @@
   &__capability-card {
     min-block-size: 112px;
     cursor: pointer;
-    transition: background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+    transition: background-color var(--flint-dur-fast) var(--flint-ease-snappy);
 
     &:last-child:nth-child(odd) { grid-column: 1 / -1; }
     &:hover { background-color: var(--openbitfun-color-surface-subtle); }

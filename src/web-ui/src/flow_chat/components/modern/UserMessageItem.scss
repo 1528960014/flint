@@ -38,7 +38,7 @@
   margin-block: 0;
   margin-inline: auto 0;
   box-shadow: none;
-  transition: opacity 140ms ease;
+  transition: opacity var(--flint-dur-fast) var(--flint-ease-snappy);
   /*
    * No CSS mount animation: virtualized remounts are already settled.
    * useSubmittedMessageMotion owns the one-shot feedback for an explicit send;
@@ -169,7 +169,7 @@
   flex-shrink: 0;
   width: fit-content;
   padding: 0.12rem 0.44rem;
-  border-radius: 999px;
+  border-radius: var(--flint-radius-pill);
   font-size: var(--openbitfun-type-flow-micro-font-size);
   font-weight: var(--openbitfun-type-label-selected-font-weight);
   line-height: var(--openbitfun-type-flow-meta-line-height);
@@ -464,7 +464,7 @@
   img {
     max-width: 90vw;
     max-height: 85vh;
-    border-radius: 8px;
+    border-radius: var(--flint-radius-md);
     box-shadow: 0 8px 32px var(--openbitfun-color-overlay-scrim);
     object-fit: contain;
   }
@@ -485,10 +485,16 @@
   justify-content: center;
   color: var(--openbitfun-color-content-on-dark);
   cursor: pointer;
-  transition: transform var(--flint-dur-fast) var(--flint-ease-spring);
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    transform var(--flint-dur-fast) var(--flint-ease-spring);
 
   &:hover {
     background: color-mix(in srgb, var(--openbitfun-color-content-on-dark) 30%, transparent);
+  }
+
+  &:active {
+    transform: scale(var(--flint-press-scale-icon));
   }
 
   &:focus-visible {
