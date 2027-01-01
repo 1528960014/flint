@@ -7,6 +7,11 @@ const mocks = vi.hoisted(() => ({
   emit: vi.fn(),
   execute: vi.fn(),
   notifyError: vi.fn(),
+  getControllerClipboardImage: vi.fn(),
+}));
+
+vi.mock('@/infrastructure/files/controllerFiles', () => ({
+  getControllerClipboardImage: mocks.getControllerClipboardImage,
 }));
 
 vi.mock('@/infrastructure/i18n', () => ({
@@ -31,7 +36,47 @@ import { CutCommand } from './commands/builtin/CutCommand';
 import { PasteCommand } from './commands/builtin/PasteCommand';
 import { SelectAllCommand } from './commands/builtin/SelectAllCommand';
 
-let clipboard: { writeText: ReturnType<typeof vi.fn>; readText: ReturnType<typeof vi.fn> };
+let clipboard: {
+  writeText: ReturnType<typeof vi.fn>;
+  readText: ReturnType<typeof vi.fn>;
+  read?: ReturnType<typeof vi.fn>;
+};
+const originalDataTransfer = globalThis.DataTransfer;
+const originalClipboardEvent = globalThis.ClipboardEvent;
+
+function installSyntheticClipboardEvent(): void {
+  class MockDataTransfer {
+    private readonly store = new Map<string, string>();
+    readonly files: File[] = [];
+    readonly items = {
+      add: (file: File) => {
+        this.files.push(file);
+      },
+    };
+    setData(type: string, value: string): void {
+      this.store.set(type, value);
+    }
+    getData(type: string): string {
+      return this.store.get(type) ?? '';
+    }
+  }
+
+  class MockClipboardEvent extends Event {
+    readonly clipboardData: DataTransfer | null;
+    constructor(type: string, init?: ClipboardEventInit) {
+      super(type, init);
+      this.clipboardData = init?.clipboardData ?? null;
+    }
+  }
+
+  Object.defineProperty(globalThis, 'DataTransfer', { configurable: true, value: MockDataTransfer });
+  Object.defineProperty(globalThis, 'ClipboardEvent', { configurable: true, value: MockClipboardEvent });
+}
+
+function clearDesktopHostBridge(): void {
+  delete (window as Window & { __FLINT_DESKTOP_HOST__?: unknown }).__FLINT_DESKTOP_HOST__;
+  delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+}
 
 function appendTextarea(value: string): HTMLTextAreaElement {
   const element = document.createElement('textarea');
@@ -106,11 +151,16 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
   mocks.execute.mockResolvedValue({ success: true });
+  mocks.getControllerClipboardImage.mockResolvedValue(null);
+  clearDesktopHostBridge();
 });
 
 afterEach(() => {
   document.body.replaceChildren();
   window.getSelection()?.removeAllRanges();
+  clearDesktopHostBridge();
+  Object.defineProperty(globalThis, 'DataTransfer', { configurable: true, value: originalDataTransfer });
+  Object.defineProperty(globalThis, 'ClipboardEvent', { configurable: true, value: originalClipboardEvent });
   vi.clearAllMocks();
 });
 
@@ -310,5 +360,114 @@ describe('text input edit commands', () => {
 
     expect(result.success).toBe(false);
     expect(result.message).toBe('errors:contextMenu.clipboardUnavailable');
+  });
+
+  it('uses Electron native paste even when readText is empty and restores focus/selection first', async () => {
+    clipboard.readText.mockResolvedValue('');
+    const textarea = appendTextarea('hello');
+    textarea.setSelectionRange(1, 3);
+    const context = contextFor(textarea);
+
+    // Simulate focus having moved to the context menu button before clicking Paste.
+    const menuButton = document.createElement('button');
+    document.body.append(menuButton);
+    menuButton.focus();
+
+    let snapshot: { activeElement: Element | null; start: number | null; end: number | null } | null = null;
+    const pasteSpy = vi.fn(async () => {
+      snapshot = {
+        activeElement: document.activeElement,
+        start: textarea.selectionStart,
+        end: textarea.selectionEnd,
+      };
+      return true;
+    });
+    (window as Window & { __FLINT_DESKTOP_HOST__?: unknown }).__FLINT_DESKTOP_HOST__ = {
+      host: 'electron',
+      transport: { invoke: vi.fn(), listen: vi.fn(() => () => {}) },
+      clipboard: {
+        readText: vi.fn(async () => ''),
+        paste: pasteSpy,
+      },
+    };
+
+    const result = await new PasteCommand().execute(context);
+
+    expect(result.success).toBe(true);
+    expect(pasteSpy).toHaveBeenCalledOnce();
+    expect(snapshot).toEqual({ activeElement: textarea, start: 1, end: 3 });
+    expect(clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it('falls back to web clipboard image paste for contenteditable and textarea when readText is empty', async () => {
+    installSyntheticClipboardEvent();
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const readMock = vi.fn().mockImplementation(async () => [
+      {
+        types: ['image/png'],
+        getType: async () => new Blob([pngBytes], { type: 'image/png' }),
+      },
+    ]);
+    clipboard.readText.mockResolvedValue('');
+    clipboard.read = readMock;
+
+    const host = appendComposer('');
+    let composerFile: File | undefined;
+    host.addEventListener('paste', event => {
+      const clipboardEvent = event as ClipboardEvent;
+      composerFile = clipboardEvent.clipboardData?.files?.[0];
+      if (composerFile) event.preventDefault();
+    });
+
+    const composerResult = await new PasteCommand().execute(contextFor(host));
+    expect(composerResult.success).toBe(true);
+    expect(composerFile).toBeInstanceOf(File);
+    expect(composerFile?.type).toBe('image/png');
+
+    const textarea = appendTextarea('');
+    let textareaFile: File | undefined;
+    textarea.addEventListener('paste', event => {
+      const clipboardEvent = event as ClipboardEvent;
+      textareaFile = clipboardEvent.clipboardData?.files?.[0];
+      if (textareaFile) event.preventDefault();
+    });
+
+    const textareaResult = await new PasteCommand().execute(contextFor(textarea));
+    expect(textareaResult.success).toBe(true);
+    expect(textareaFile).toBeInstanceOf(File);
+    expect(textareaFile?.type).toBe('image/png');
+  });
+
+  it('uses desktop controller clipboard image fallback on non-Electron desktop runtimes and reports empty when unconsumed', async () => {
+    installSyntheticClipboardEvent();
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: vi.fn(),
+    };
+    clipboard.readText.mockResolvedValue('');
+    mocks.getControllerClipboardImage.mockResolvedValue({
+      base64: btoa('fake-png-bytes'),
+      mimeType: 'image/png',
+    });
+
+    const textarea = appendTextarea('');
+    let received: File | undefined;
+    textarea.addEventListener('paste', event => {
+      const clipboardEvent = event as ClipboardEvent;
+      received = clipboardEvent.clipboardData?.files?.[0];
+      if (received) event.preventDefault();
+    });
+
+    const okResult = await new PasteCommand().execute(contextFor(textarea));
+    expect(okResult.success).toBe(true);
+    expect(mocks.getControllerClipboardImage).toHaveBeenCalledOnce();
+    expect(received?.type).toBe('image/png');
+
+    // Plain <input> without a paste listener does not consume the image -> clipboardEmpty.
+    const plainInput = document.createElement('input');
+    plainInput.type = 'text';
+    document.body.append(plainInput);
+    const rejectedResult = await new PasteCommand().execute(contextFor(plainInput));
+    expect(rejectedResult.success).toBe(false);
+    expect(rejectedResult.message).toBe('errors:contextMenu.clipboardEmpty');
   });
 });

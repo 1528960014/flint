@@ -2541,6 +2541,13 @@ export function registerIpcHandlers(
   handle(IPC_CHANNELS.CLIPBOARD_WRITE_TEXT, (_event, text: string) => {
     clipboard.writeText(text);
   });
+  handle(IPC_CHANNELS.CLIPBOARD_PASTE, event => {
+    if (!event.sender || event.sender.isDestroyed()) {
+      return false;
+    }
+    event.sender.paste();
+    return true;
+  });
 
   handle(IPC_CHANNELS.WINDOW_SHOW, event => {
     resolveSenderWindow(event)?.show();

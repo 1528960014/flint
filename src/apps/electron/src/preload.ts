@@ -610,6 +610,9 @@ export function createDesktopHostBridge(deps: PreloadBridgeDeps) {
       writeText(text: string): Promise<void> {
         return ipc.invoke(IPC_CHANNELS.CLIPBOARD_WRITE_TEXT, text) as Promise<void>;
       },
+      paste(): Promise<boolean> {
+        return ipc.invoke(IPC_CHANNELS.CLIPBOARD_PASTE) as Promise<boolean>;
+      },
     },
 
     window: {

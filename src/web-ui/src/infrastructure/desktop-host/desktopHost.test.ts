@@ -20,6 +20,7 @@ import {
   getWindowGeometry,
   hasDesktopAppDataFullFs,
   hasDesktopAppDataReadDir,
+  hasDesktopClipboardPaste,
   hasDesktopHostLogSink,
   hasDesktopNativeClipboard,
   invokeDesktopHost,
@@ -35,6 +36,7 @@ import {
   openDesktopAuxiliaryWindow,
   openDesktopDialog,
   openExternalUrl,
+  pasteDesktopClipboard,
   readDesktopAppDataDir,
   readDesktopAppDataFile,
   readDesktopClipboardText,
@@ -601,5 +603,34 @@ describe('desktop-host facade', () => {
     await expect(setWindowTitleBarStyle('overlay')).resolves.toBeUndefined();
     await expect(centerWindow()).resolves.toBeUndefined();
     await expect(focusWindow()).resolves.toBeUndefined();
+  });
+
+  it('bridges pasteDesktopClipboard to Electron and returns false when unavailable', async () => {
+    await expect(pasteDesktopClipboard()).resolves.toBe(false);
+    expect(hasDesktopClipboardPaste()).toBe(false);
+
+    const bridgeWithoutPaste = makeElectronBridge({
+      clipboard: {
+        readText: vi.fn(async () => ''),
+      },
+    });
+    vi.stubGlobal('window', { __FLINT_DESKTOP_HOST__: bridgeWithoutPaste });
+    expect(hasDesktopClipboardPaste()).toBe(false);
+    await expect(pasteDesktopClipboard()).resolves.toBe(false);
+
+    const pasteSpy = vi.fn(async () => true);
+    const bridgeWithPaste = makeElectronBridge({
+      clipboard: {
+        paste: pasteSpy,
+      },
+    });
+    vi.stubGlobal('window', { __FLINT_DESKTOP_HOST__: bridgeWithPaste });
+    expect(hasDesktopNativeClipboard()).toBe(true);
+    expect(hasDesktopClipboardPaste()).toBe(true);
+    await expect(pasteDesktopClipboard()).resolves.toBe(true);
+    expect(pasteSpy).toHaveBeenCalledOnce();
+
+    pasteSpy.mockResolvedValueOnce(false);
+    await expect(pasteDesktopClipboard()).resolves.toBe(false);
   });
 });

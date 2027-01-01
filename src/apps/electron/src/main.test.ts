@@ -1845,3 +1845,39 @@ test('armUpdateWaiterBeforeQuit aborts loudly on failure and deduplicates concur
   const enCopy = formatWindowsUpdateHandoffErrorDialog('boom-en', 'C:\\logs\\update-handoff.log', 'en-US');
   assert.ok(enCopy.detail.includes('boom-en') && enCopy.detail.includes('C:\\logs\\update-handoff.log'));
 });
+
+test('CLIPBOARD_PASTE delegates to event.sender.paste and guards destroyed senders', async () => {
+  const { createDesktopHostBridge } = await import('./preload.ts');
+  registerIpcHandlers({ allowsIpc: () => true } as unknown as Parameters<typeof registerIpcHandlers>[0]);
+  const pasteHandler = handlers.get(IPC_CHANNELS.CLIPBOARD_PASTE);
+  assert.equal(typeof pasteHandler, 'function');
+
+  let pasteCalls = 0;
+  let destroyed = false;
+  const sender = {
+    isDestroyed: () => destroyed,
+    paste: () => {
+      pasteCalls += 1;
+    },
+  };
+  const event = { sender } as unknown as IpcMainInvokeEvent;
+
+  const host = createDesktopHostBridge({
+    ipc: {
+      invoke: async (channel, ...args) => handlers.get(channel)!(event, ...args),
+      send: () => {},
+      on: () => {},
+      removeListener: () => {},
+    },
+  });
+
+  assert.equal(await host.clipboard.paste(), true);
+  assert.equal(pasteCalls, 1);
+
+  destroyed = true;
+  assert.equal(await pasteHandler!(event), false);
+  assert.equal(pasteCalls, 1);
+
+  assert.equal(await pasteHandler!({} as unknown as IpcMainInvokeEvent), false);
+  assert.equal(pasteCalls, 1);
+});

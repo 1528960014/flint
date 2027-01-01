@@ -4,7 +4,8 @@ import { BaseCommand } from '../BaseCommand';
 import { CommandResult } from '../../types/command.types';
 import { MenuContext, ContextType, SelectionContext, EditorContext, TextInputContext } from '../../types/context.types';
 import { MonacoHelper } from '@/shared/helpers/MonacoHelper';
-import { insertTextIntoElement, readClipboardText } from '@/shared/utils/nativeTextEditing';
+import { hasNativeClipboardPaste, pasteNativeClipboard } from '@/shared/utils/nativeClipboard';
+import { insertTextIntoElement, readClipboardImageFile, readClipboardText } from '@/shared/utils/nativeTextEditing';
 import { dispatchPasteIntoTextInput, focusTextInputTarget } from '../../utils/textInputActions';
 import { createLogger } from '@/shared/utils/logger';
 import { i18nService } from '@/infrastructure/i18n';
@@ -76,8 +77,10 @@ export class PasteCommand extends BaseCommand {
   }
   
   /**
-   * Field paste is delivered as a native `paste` event first, so rich editors
-   * keep their own paste semantics; plain fields fall back to insertion.
+   * Field paste prefers the Electron host's trusted `webContents.paste()` so
+   * screenshots, copied files (with native paths), capsules, and text share
+   * the exact Ctrl+V path. Non-Electron hosts fall back to reading text and
+   * image payloads and dispatching a synthetic `paste` event.
    */
   private async executeForTextInput(context: TextInputContext): Promise<CommandResult> {
     const t = i18nService.getT();
@@ -86,25 +89,60 @@ export class PasteCommand extends BaseCommand {
       return this.failure(t('errors:contextMenu.notEditable'));
     }
 
+    if (hasNativeClipboardPaste()) {
+      const initialTarget = focusTextInputTarget(context);
+      if (!initialTarget) {
+        return this.failure(t('errors:contextMenu.pasteFailed'));
+      }
+
+      // MenuPopover.activate() invokes onClose() just before onSelect(); yield
+      // one macrotask so React commits the close and useFocusScope restores
+      // focus before we re-focus the target and trigger webContents.paste().
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      const element = focusTextInputTarget(context);
+      if (!element) {
+        return this.failure(t('errors:contextMenu.pasteFailed'));
+      }
+
+      if (element.ownerDocument.activeElement === element && await pasteNativeClipboard()) {
+        return this.success(t('common:contextMenu.status.pasteSuccess'));
+      }
+    }
+
     const text = await readClipboardText();
+    if (text) {
+      const element = focusTextInputTarget(context);
+      if (!element) {
+        return this.failure(t('errors:contextMenu.pasteFailed'));
+      }
+
+      if (dispatchPasteIntoTextInput(element, { text }) || insertTextIntoElement(element, text)) {
+        return this.success(t('common:contextMenu.status.pasteSuccess'), { text });
+      }
+
+      return this.failure(t('errors:contextMenu.pasteFailed'));
+    }
+
+    const imageFile = await readClipboardImageFile();
+    if (imageFile) {
+      const element = focusTextInputTarget(context);
+      if (!element) {
+        return this.failure(t('errors:contextMenu.pasteFailed'));
+      }
+
+      if (dispatchPasteIntoTextInput(element, { files: [imageFile] })) {
+        return this.success(t('common:contextMenu.status.pasteSuccess'));
+      }
+
+      return this.failure(t('errors:contextMenu.clipboardEmpty'));
+    }
+
     if (text === null) {
       return this.failure(t('errors:contextMenu.clipboardUnavailable'));
     }
 
-    if (!text) {
-      return this.failure(t('errors:contextMenu.clipboardEmpty'));
-    }
-
-    const element = focusTextInputTarget(context);
-    if (!element) {
-      return this.failure(t('errors:contextMenu.pasteFailed'));
-    }
-
-    if (dispatchPasteIntoTextInput(element, text) || insertTextIntoElement(element, text)) {
-      return this.success(t('common:contextMenu.status.pasteSuccess'), { text });
-    }
-
-    return this.failure(t('errors:contextMenu.pasteFailed'));
+    return this.failure(t('errors:contextMenu.clipboardEmpty'));
   }
 
    

@@ -7,8 +7,10 @@
  * tests) keeps the Web API path.
  */
 import {
+  hasDesktopClipboardPaste,
   hasDesktopNativeClipboard,
   isElectronDesktopHost,
+  pasteDesktopClipboard,
   readDesktopClipboardText,
   writeDesktopClipboardText,
 } from '@/infrastructure/desktop-host';
@@ -58,6 +60,28 @@ export async function readNativeClipboardText(): Promise<string | null> {
   } catch (error) {
     log.warn('Native clipboard read failed', { error });
     return null;
+  }
+}
+
+/** True when the native host exposes a trusted Chromium paste action. */
+export function hasNativeClipboardPaste(): boolean {
+  return hasDesktopClipboardPaste();
+}
+
+/**
+ * Trigger a native trusted paste via the desktop host (`webContents.paste()`).
+ * Returns `false` when unavailable or failed so the caller can fall back.
+ */
+export async function pasteNativeClipboard(): Promise<boolean> {
+  if (!hasDesktopClipboardPaste()) {
+    return false;
+  }
+
+  try {
+    return await pasteDesktopClipboard();
+  } catch (error) {
+    log.warn('Native clipboard paste failed', { error });
+    return false;
   }
 }
 

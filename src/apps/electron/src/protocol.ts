@@ -36,6 +36,7 @@ export const IPC_CHANNELS = {
   // Clipboard
   CLIPBOARD_READ_TEXT: 'flint:clipboard:read-text',
   CLIPBOARD_WRITE_TEXT: 'flint:clipboard:write-text',
+  CLIPBOARD_PASTE: 'flint:clipboard:paste',
 
   // Window controls & lifecycle
   WINDOW_SHOW: 'flint:window:show',

@@ -209,6 +209,74 @@ export async function readClipboardText(): Promise<string | null> {
   return null;
 }
 
+function imageExtensionFromMime(mimeType: string): string {
+  const normalized = mimeType.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') {
+    return 'jpg';
+  }
+  const subtype = normalized.startsWith('image/') ? normalized.slice('image/'.length) : '';
+  if (subtype && /^[a-z0-9]+$/.test(subtype)) {
+    return subtype;
+  }
+  return 'png';
+}
+
+function decodeBase64Bytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+/**
+ * Fallback clipboard image read for non-Electron hosts (Tauri / Web / tests).
+ * Prefers the controller host's native image read on desktop runtimes, then
+ * falls back to `navigator.clipboard.read()`.
+ */
+export async function readClipboardImageFile(): Promise<File | null> {
+  if (isDesktopRuntime()) {
+    try {
+      const { getControllerClipboardImage } = await import('@/infrastructure/files/controllerFiles');
+      const image = await getControllerClipboardImage();
+      if (image?.base64 && image.mimeType) {
+        const mimeType = image.mimeType;
+        const bytes = decodeBase64Bytes(image.base64);
+        return new File([bytes], `pasted-image-${Date.now()}.${imageExtensionFromMime(mimeType)}`, {
+          type: mimeType,
+        });
+      }
+    } catch (error) {
+      log.warn('Failed to read desktop clipboard image', { error });
+    }
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.read === 'function') {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find(type => type.startsWith('image/'));
+        if (!imageType) {
+          continue;
+        }
+        const blob = await item.getType(imageType);
+        if (blob && blob.size > 0) {
+          const mimeType = blob.type || imageType;
+          return new File([blob], `pasted-image-${Date.now()}.${imageExtensionFromMime(mimeType)}`, {
+            type: mimeType,
+          });
+        }
+      }
+    }
+  } catch (error) {
+    log.warn('Failed to read clipboard image via navigator.clipboard.read', { error });
+  }
+
+  return null;
+}
+
 export function insertTextIntoElement(element: Element | null, text: string): boolean {
   if (!text) {
     return false;

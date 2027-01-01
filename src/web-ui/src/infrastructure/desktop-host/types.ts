@@ -258,6 +258,7 @@ export interface DesktopHostFs {
 export interface DesktopHostClipboard {
   readText?(): Promise<string>;
   writeText?(text: string): Promise<void>;
+  paste?(): Promise<boolean>;
 }
 
 export interface DesktopHostLog {

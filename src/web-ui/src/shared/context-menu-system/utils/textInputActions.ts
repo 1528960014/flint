@@ -67,13 +67,29 @@ export function focusTextInputTarget(context: TextInputContext): HTMLElement | n
   return element;
 }
 
+export interface TextInputPastePayload {
+  text?: string;
+  files?: File[];
+}
+
 /**
- * Deliver pasted text as a native `paste` event so rich editors keep their own
- * paste semantics (inline token capsules, large-paste handling). Returns false
- * when the host did not consume the event, so the caller can insert plainly.
+ * Deliver pasted text or files as a native `paste` event so rich editors and
+ * attachment-aware textareas keep their own paste semantics (inline token
+ * capsules, large-paste handling, screenshot attachments). Returns false when
+ * the host did not consume the event, so the caller can fall back.
  */
-export function dispatchPasteIntoTextInput(element: HTMLElement, text: string): boolean {
-  if (!isContentEditableHost(element) || !text) {
+export function dispatchPasteIntoTextInput(
+  element: HTMLElement,
+  payload: string | TextInputPastePayload,
+): boolean {
+  if (!isContentEditableHost(element) && !isEditableInput(element)) {
+    return false;
+  }
+
+  const normalized: TextInputPastePayload = typeof payload === 'string' ? { text: payload } : payload;
+  const text = normalized.text ?? '';
+  const files = normalized.files ?? [];
+  if (!text && files.length === 0) {
     return false;
   }
 
@@ -83,7 +99,14 @@ export function dispatchPasteIntoTextInput(element: HTMLElement, text: string): 
 
   try {
     const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', text);
+    if (text) {
+      clipboardData.setData('text/plain', text);
+    }
+    if (files.length > 0 && clipboardData.items?.add) {
+      for (const file of files) {
+        clipboardData.items.add(file);
+      }
+    }
     const event = new ClipboardEvent('paste', {
       clipboardData,
       bubbles: true,

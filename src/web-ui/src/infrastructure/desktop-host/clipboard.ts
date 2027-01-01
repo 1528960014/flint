@@ -13,9 +13,18 @@ function loadTauriClipboard(): Promise<TauriClipboardModule> {
 export function hasDesktopNativeClipboard(): boolean {
   const bridge = getDesktopHostBridge();
   if (bridge) {
-    return typeof bridge.clipboard?.readText === 'function' || typeof bridge.clipboard?.writeText === 'function';
+    return (
+      typeof bridge.clipboard?.readText === 'function'
+      || typeof bridge.clipboard?.writeText === 'function'
+      || typeof bridge.clipboard?.paste === 'function'
+    );
   }
   return isTauriDesktopHost();
+}
+
+export function hasDesktopClipboardPaste(): boolean {
+  const bridge = getDesktopHostBridge();
+  return typeof bridge?.clipboard?.paste === 'function';
 }
 
 export async function readDesktopClipboardText(): Promise<string> {
@@ -34,4 +43,16 @@ export async function writeDesktopClipboardText(text: string): Promise<void> {
   }
   const tauriClipboard = await loadTauriClipboard();
   return tauriClipboard.writeText(text);
+}
+
+/**
+ * Trigger the desktop host's native paste command (Chromium `webContents.paste()`).
+ * Returns `false` when the host does not expose native paste so callers fall back.
+ */
+export async function pasteDesktopClipboard(): Promise<boolean> {
+  const bridge = getDesktopHostBridge();
+  if (!bridge?.clipboard?.paste) {
+    return false;
+  }
+  return Boolean(await bridge.clipboard.paste());
 }
