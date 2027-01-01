@@ -1403,7 +1403,7 @@ fn graceful_exit_bytes(shell_type: &ShellType) -> &'static [u8] {
 
 struct InteractivePtySession {
     session_id: String,
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     pid: Option<u32>,
     master: SharedPtyMaster,
     writer: SharedPtyWriter,
@@ -1519,7 +1519,7 @@ impl InteractivePtySession {
         Ok(PtySpawnOutput {
             pty: Self {
                 session_id: spec.session_id.to_string(),
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 pid,
                 master: Arc::new(StdMutex::new(Some(pair.master))),
                 writer: Arc::new(StdMutex::new(Some(writer))),
