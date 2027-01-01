@@ -3,6 +3,7 @@
   "subtitle": "Connect external agents through ACP to run tasks in Flint",
   "views": {
     "local": "Local",
+    "accounts": "Account Pool",
     "ssh": "SSH",
     "json": "Advanced JSON"
   },
@@ -211,6 +212,12 @@
     "addAccountHint": "Sign in to another Google account. Saved accounts stay here to switch between.",
     "signInHint": "Sign in with Google to use Antigravity.",
     "isolationNote": "Account data stays in Flint's own Antigravity home; your Gemini CLI settings are not modified.",
+    "poolSummary": "{{count}} account(s) · Active: {{active}}",
+    "poolSummaryEmpty": "Isolated account pool for instant Google account switching and quota visibility.",
+    "openPoolTooltip": "Open Antigravity account pool",
+    "probeUsageNow": "Check quota",
+    "probeUsageTooltip": "Query quota for this account only (on-demand, no batch requests)",
+    "usageUpdatedAt": "Updated {{age}}",
     "signInMethod": {
       "label": "Sign-in method"
     },

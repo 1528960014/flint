@@ -1,0 +1,72 @@
+.openbitfun-antigravity-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: var(--openbitfun-space-1);
+  padding: 2px 8px 2px 7px;
+  border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-border-subtle);
+  border-radius: var(--openbitfun-radius-pill);
+  background: var(--openbitfun-color-surface-subtle);
+  color: var(--openbitfun-color-content-secondary);
+  font-size: var(--openbitfun-type-body-xs-font-size);
+  line-height: var(--openbitfun-type-body-xs-line-height);
+  cursor: pointer;
+  transition:
+    background-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    border-color var(--flint-dur-fast) var(--flint-ease-snappy),
+    color var(--flint-dur-fast) var(--flint-ease-snappy);
+
+  &:hover {
+    background: var(--openbitfun-color-action-quiet-hover);
+    border-color: var(--openbitfun-color-border-default);
+    color: var(--openbitfun-color-content-primary);
+  }
+
+  &__dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: var(--openbitfun-color-content-muted);
+
+    &--healthy,
+    &--reset {
+      background: var(--openbitfun-color-status-success-emphasis);
+    }
+
+    &--warning {
+      background: var(--openbitfun-color-status-warning-emphasis);
+    }
+
+    &--danger {
+      background: var(--openbitfun-color-status-danger-emphasis);
+    }
+  }
+
+  &__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__count {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: var(--openbitfun-radius-pill);
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+    color: var(--openbitfun-color-content-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__arrow {
+    flex: 0 0 auto;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}

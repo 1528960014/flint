@@ -51,15 +51,24 @@ vi.mock('@/infrastructure/i18n', () => ({
 
 vi.mock('@/features/antigravity', () => ({
   AntigravityAccountsSection: () => <div data-testid="antigravity-section" />,
+  AntigravityInlineAccountPill: ({ onOpenPool }: { onOpenPool: () => void }) => (
+    <button type="button" data-testid="antigravity-inline-pool-pill" onClick={onOpenPool}>
+      Pool
+    </button>
+  ),
 }));
 
 vi.mock('@/infrastructure/config/components/AcpAgentsConfig', () => ({
   default: ({
     viewId,
     onViewChange,
+    accountsTab,
+    renderLocalPresetMeta,
   }: {
     viewId: string;
-    onViewChange?: (view: 'local' | 'ssh' | 'json') => void;
+    onViewChange?: (view: 'local' | 'accounts' | 'ssh' | 'json') => void;
+    accountsTab?: { label: React.ReactNode; content: React.ReactNode };
+    renderLocalPresetMeta?: (presetId: string) => React.ReactNode;
   }) => (
     <div data-testid="acp-agents-stub" data-view={viewId}>
       <button
@@ -69,6 +78,17 @@ vi.mock('@/infrastructure/config/components/AcpAgentsConfig', () => ({
       >
         JSON
       </button>
+      {accountsTab && (
+        <button
+          type="button"
+          data-testid="open-acp-accounts"
+          onClick={() => onViewChange?.('accounts')}
+        >
+          {accountsTab.label}
+        </button>
+      )}
+      {viewId === 'local' && renderLocalPresetMeta?.('antigravity')}
+      {viewId === 'accounts' && accountsTab?.content}
     </div>
   ),
 }));
@@ -257,5 +277,22 @@ describe('ExternalAgentsSettingsPage shared JSON modal', () => {
     expect(notifySuccessMock).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().activeViewId).toBe('json');
     expect(document.querySelector<HTMLTextAreaElement>('[data-testid="acp-json-input"]')!.value).toContain('next');
+  });
+
+  it('promotes Antigravity accounts to a dedicated tab and opens it from the inline preset pill', async () => {
+    act(() => {
+      root.render(<SettingsScene />);
+    });
+
+    const stub = document.querySelector('[data-testid="acp-agents-stub"]')!;
+    expect(stub.getAttribute('data-view')).toBe('local');
+    expect(document.querySelector('[data-testid="open-acp-accounts"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="antigravity-section"]')).toBeNull();
+
+    const inlinePill = document.querySelector<HTMLButtonElement>('[data-testid="antigravity-inline-pool-pill"]')!;
+    await act(async () => inlinePill.click());
+
+    expect(useSettingsStore.getState().activeViewId).toBe('accounts');
+    expect(document.querySelector('[data-testid="antigravity-section"]')).not.toBeNull();
   });
 });

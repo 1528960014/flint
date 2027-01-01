@@ -140,11 +140,16 @@ interface InstallConfirmation {
   packageName: string;
 }
 
-export type AcpConfigView = 'local' | 'ssh' | 'json';
+export type AcpConfigView = 'local' | 'accounts' | 'ssh' | 'json';
 
 export interface AcpAgentsConfigHandle {
   /** The configuration owner resolves pending edits before closing its host. */
   requestClose: () => void;
+}
+
+export interface AcpAccountsTabConfig {
+  label: React.ReactNode;
+  content: React.ReactNode;
 }
 
 interface AcpAgentsConfigProps {
@@ -158,9 +163,14 @@ interface AcpAgentsConfigProps {
   settingsDraftEnabled?: boolean;
   /** Product-owned content rendered at the top of the local manager view. */
   localTopSlot?: React.ReactNode;
+  /** Product-owned dedicated accounts pool view promoted to a top-level tab. */
+  accountsTab?: AcpAccountsTabConfig;
+  /** Optional inline metadata rendered under a preset's title/description on the local list. */
+  renderLocalPresetMeta?: (presetId: string) => React.ReactNode;
 }
 
-function normalizeAcpConfigView(viewId?: string): AcpConfigView {
+function normalizeAcpConfigView(viewId?: string, allowAccounts = false): AcpConfigView {
+  if (allowAccounts && viewId === 'accounts') return 'accounts';
   return viewId === 'ssh' || viewId === 'json' ? viewId : 'local';
 }
 
@@ -485,10 +495,13 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   onViewChange,
   settingsDraftEnabled = false,
   localTopSlot,
+  accountsTab,
+  renderLocalPresetMeta,
 }, ref) {
   const { t } = useI18n(['settings/acp-agents', 'settings']);
   const { error: notifyError, info: notifyInfo, success: notifySuccess } = useNotification();
   const jsonEditorRef = useRef<HTMLTextAreaElement>(null);
+  const hasAccountsTab = Boolean(accountsTab);
 
   const [config, setConfig] = useState<AcpClientConfigFile>({ acpClients: {} });
   const [clients, setClients] = useState<AcpClientInfo[]>([]);
@@ -502,7 +515,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   const [jsonConfig, setJsonConfig] = useState('');
   const [jsonBaseline, setJsonBaseline] = useState(formatConfig({ acpClients: {} }));
   const [jsonDirty, setJsonDirty] = useState(false);
-  const [activeView, setActiveView] = useState<AcpConfigView>(() => normalizeAcpConfigView(viewId));
+  const [activeView, setActiveView] = useState<AcpConfigView>(() => normalizeAcpConfigView(viewId, hasAccountsTab));
   const [pendingView, setPendingView] = useState<AcpConfigView | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({});
@@ -1320,6 +1333,14 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
       panelId: 'acp-config-local-panel',
       value: 'local',
     },
+    ...(accountsTab
+      ? [{
+          id: 'acp-config-accounts-tab',
+          label: accountsTab.label,
+          panelId: 'acp-config-accounts-panel',
+          value: 'accounts',
+        }]
+      : []),
     {
       id: 'acp-config-ssh-tab',
       label: t('views.ssh'),
@@ -1332,7 +1353,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
       panelId: 'acp-config-json-panel',
       value: 'json',
     },
-  ].filter(tab => !clientIds || tab.value !== 'json'), [clientIds, t]);
+  ].filter(tab => !clientIds || tab.value !== 'json'), [accountsTab, clientIds, t]);
 
   const activateView = useCallback((nextView: AcpConfigView) => {
     if (nextView === 'json') {
@@ -1345,7 +1366,8 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   }, [config]);
 
   const handleViewChange = useCallback((value: string) => {
-    if (value !== 'local' && value !== 'ssh' && value !== 'json') return;
+    const validAccounts = hasAccountsTab && value === 'accounts';
+    if (value !== 'local' && value !== 'ssh' && value !== 'json' && !validAccounts) return;
     if (value === activeView) return;
     if (!settingsDraftEnabled && activeView === 'json' && jsonDirty) {
       setPendingView(value);
@@ -1356,7 +1378,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
       return;
     }
     activateView(value);
-  }, [activateView, activeView, jsonDirty, onViewChange, settingsDraftEnabled]);
+  }, [activateView, activeView, hasAccountsTab, jsonDirty, onViewChange, settingsDraftEnabled]);
 
   const discardJsonChanges = useCallback(() => {
     const nextView = pendingView;
@@ -1377,14 +1399,14 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
   useEffect(() => {
     if (lastNavigationRequestIdRef.current === navigationRequestId) return;
     lastNavigationRequestIdRef.current = navigationRequestId;
-    const requestedView = normalizeAcpConfigView(viewId);
+    const requestedView = normalizeAcpConfigView(viewId, hasAccountsTab);
     if (requestedView === activeView) return;
     if (!settingsDraftEnabled && activeView === 'json' && jsonDirty) {
       setPendingView(requestedView);
       return;
     }
     activateView(requestedView);
-  }, [activeView, activateView, jsonDirty, navigationRequestId, settingsDraftEnabled, viewId]);
+  }, [activeView, activateView, hasAccountsTab, jsonDirty, navigationRequestId, settingsDraftEnabled, viewId]);
 
   // The dialog host owns its title, gutters and scrolling. Keep the page shell
   // only for settings so the same manager never nests two scrolling surfaces.
@@ -1432,7 +1454,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
       className={layoutClassName}
       data-openbitfun-component="acp-agents-config"
       data-openbitfun-part="root"
-      data-openbitfun-view={activeView}
+      data-openbitfun-view={activeView === 'accounts' ? 'local' : activeView}
     >
       {presentation === 'page' ? <ConfigPageHeader
         title={t('title')}
@@ -1458,7 +1480,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
           />
           <ToolbarGroup className="openbitfun-acp-agents__toolbar-actions">
             {isStandalone ? documentationAction : null}
-            {dirty && activeView !== 'json' ? (
+            {dirty && activeView !== 'json' && activeView !== 'accounts' ? (
               <Button
                 variant="primary"
                 size="sm"
@@ -1497,6 +1519,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
           data-openbitfun-part="manager"
         >
           {activeView === 'local' && localTopSlot ? localTopSlot : null}
+          {activeView === 'accounts' && accountsTab ? accountsTab.content : null}
           {activeView === 'json' && (
             <ConfigPageSection
               title={t('json.title')}
@@ -1676,6 +1699,7 @@ const AcpAgentsConfig = forwardRef<AcpAgentsConfigHandle, AcpAgentsConfigProps>(
                         <p className="openbitfun-acp-agents__registry-description">
                           {formatStandaloneUiText(getPresetDescription(preset.id))}
                         </p>
+                        {renderLocalPresetMeta?.(preset.id)}
                       </div>
                     </div>
                     <div

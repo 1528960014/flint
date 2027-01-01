@@ -1,12 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw, Trash2, UserPlus } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import {
   Alert,
   Button,
-  FormSection,
   IconButton,
   Input,
-  Select,
   Spinner,
   StatusPill,
   Tooltip,
@@ -14,7 +23,15 @@ import {
 import { useI18n } from '@/infrastructure/i18n';
 import { antigravityErrorKey } from './antigravityErrors';
 import {
-  formatShortResetCountdown,
+  clampQuotaPercent,
+  formatWindowQuotaValue,
+  pickActiveAntigravityAccount,
+  resolveAccountAvatarTone,
+  resolveAccountInitial,
+  resolveMetricResetHint,
+  resolveWindowQuotaTone,
+} from './antigravityAccountUi';
+import {
   formatUsageStatusNotice,
   summarizeAccountUsage,
 } from './antigravityUsageApi';
@@ -71,12 +88,6 @@ function statusPresentation(
   }
 }
 
-function normalizeMethodValue(value: string | number | (string | number)[]): AntigravityAuthKind {
-  const raw = String(Array.isArray(value) ? (value[0] ?? 'google_oauth') : value);
-  if (raw === 'api_key' || raw === 'vertex') return raw;
-  return 'google_oauth';
-}
-
 export function AntigravityAccountsSection() {
   const { t, formatDate } = useI18n('settings/acp-agents');
   const snapshot = useAntigravityAuthStore(state => state.snapshot);
@@ -128,20 +139,63 @@ export function AntigravityAccountsSection() {
   const nativeGoogleSignedIn = snapshot.status === 'signed_in'
     && (activeAuthKind === 'google_oauth' || activeAuthKind === undefined);
   const hasGoogleAccount = googleAccounts.length > 0 || nativeGoogleSignedIn;
+  const activeAccount = useMemo(
+    () => pickActiveAntigravityAccount(snapshot.accounts, snapshot.activeAccountId),
+    [snapshot.accounts, snapshot.activeAccountId],
+  );
 
-  const methodOptions = useMemo(() => [
-    { value: 'google_oauth', label: t('antigravity.authKind.google') },
-    { value: 'api_key', label: t('antigravity.authKind.apiKey') },
-    { value: 'vertex', label: t('antigravity.authKind.vertex') },
-  ], [t]);
+  const methodTabs = useMemo(() => [
+    {
+      value: 'google_oauth' as const,
+      label: t('antigravity.authKind.google'),
+      count: googleAccounts.length > 0 ? googleAccounts.length : null,
+      ready: hasGoogleAccount,
+      activeKind: activeAuthKind === 'google_oauth' || (activeAuthKind === undefined && nativeGoogleSignedIn),
+    },
+    {
+      value: 'api_key' as const,
+      label: t('antigravity.authKind.apiKey'),
+      count: apiKeyAccounts.length > 0 ? apiKeyAccounts.length : null,
+      ready: apiKeyAccounts.length > 0,
+      activeKind: activeAuthKind === 'api_key',
+    },
+    {
+      value: 'vertex' as const,
+      label: t('antigravity.authKind.vertex'),
+      count: null,
+      ready: adcAvailable,
+      activeKind: activeAuthKind === 'vertex',
+    },
+  ], [
+    activeAuthKind,
+    adcAvailable,
+    apiKeyAccounts.length,
+    googleAccounts.length,
+    hasGoogleAccount,
+    nativeGoogleSignedIn,
+    t,
+  ]);
 
   const status = statusPresentation(snapshot.status, t);
   const unavailable = snapshot.status === 'unavailable';
   const cliMissing = snapshot.status === 'cli_missing';
   const busy = refreshing || Boolean(switchingAccountId) || Boolean(pendingAccountId);
 
-  const handleMethodChange = (value: string | number | (string | number)[]) => {
-    setPickedMethod(normalizeMethodValue(value));
+  const headerSubtitle = useMemo(() => {
+    if (activeAccount && snapshot.accounts.length > 0) {
+      return t('antigravity.poolSummary', {
+        count: snapshot.accounts.length,
+        active: resolveAccountPrimaryLabel(activeAccount, t),
+        defaultValue: `共 ${snapshot.accounts.length} 个账号 · 当前使用 ${resolveAccountPrimaryLabel(activeAccount, t)}`,
+      });
+    }
+    return t('antigravity.poolSummaryEmpty', {
+      defaultValue: '独立隔离账号池，支持多 Google 账号无缝切换与配额监控。',
+    });
+  }, [activeAccount, snapshot.accounts.length, t]);
+
+  const handleMethodChange = (next: AntigravityAuthKind) => {
+    setPickedMethod(next);
     setConfirmRemoveId(null);
   };
 
@@ -170,6 +224,38 @@ export function AntigravityAccountsSection() {
     }
   };
 
+  const renderQuotaTrack = (
+    windowLabel: string,
+    remaining: number | null,
+    resetPassed: boolean,
+  ) => {
+    const valueText = formatWindowQuotaValue(remaining, resetPassed);
+    if (!valueText) return null;
+    const percent = clampQuotaPercent(remaining);
+    const tone = resolveWindowQuotaTone(remaining, resetPassed);
+    return (
+      <div className="openbitfun-antigravity-accounts__track-row">
+        <span className="openbitfun-antigravity-accounts__track-window">{windowLabel}</span>
+        <div
+          className="openbitfun-antigravity-accounts__track-bar"
+          role="progressbar"
+          aria-valuenow={percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${windowLabel} ${valueText}`}
+        >
+          <span
+            className={`openbitfun-antigravity-accounts__track-fill openbitfun-antigravity-accounts__track-fill--${tone}`}
+            style={{ transform: `scaleX(${percent / 100})` }}
+          />
+        </div>
+        <span className={`openbitfun-antigravity-accounts__track-val openbitfun-antigravity-accounts__track-val--${tone}`}>
+          {valueText}
+        </span>
+      </div>
+    );
+  };
+
   const renderAccountRow = (account: AntigravityAccountRecord) => {
     const primary = resolveAccountPrimaryLabel(account, t);
     const displayNameDetail = account.displayName?.trim()
@@ -196,6 +282,12 @@ export function AntigravityAccountsSection() {
       lastVerified ? t('antigravity.lastVerified', { date: lastVerified }) : null,
     ].filter(Boolean).join(' · ');
 
+    const avatarInitial = resolveAccountInitial(primary);
+    const avatarTone = resolveAccountAvatarTone(account.email || account.id);
+    const hasUsageMetrics = Boolean(
+      usageSummary && usageSummary.status === 'ok' && usageSummary.metrics.length > 0,
+    );
+
     return (
       <div
         key={account.id}
@@ -204,331 +296,415 @@ export function AntigravityAccountsSection() {
         data-active={isActive ? 'true' : 'false'}
         data-testid={`antigravity-account-row-${account.id}`}
       >
-        <div className="openbitfun-antigravity-accounts__identity">
-          <div className="openbitfun-antigravity-accounts__primary-line">
-            <span className="openbitfun-antigravity-accounts__name" title={primary}>
-              {primary}
+        <div className="openbitfun-antigravity-accounts__row-header">
+          <div className="openbitfun-antigravity-accounts__row-lead">
+            <span
+              className={`openbitfun-antigravity-accounts__avatar openbitfun-antigravity-accounts__avatar--${avatarTone}`}
+              aria-hidden="true"
+            >
+              {account.authKind === 'api_key' ? (
+                <KeyRound size={13} />
+              ) : account.authKind === 'vertex' ? (
+                <Terminal size={13} />
+              ) : (
+                avatarInitial
+              )}
             </span>
-            {isActive && (
-              <StatusPill tone="success">{t('antigravity.active')}</StatusPill>
-            )}
-          </div>
-          {detailText && (
-            <span className="openbitfun-antigravity-accounts__meta">{detailText}</span>
-          )}
-          {canProbeUsage && (
-            <div className="openbitfun-antigravity-accounts__quota-row">
-              {usageSummary && usageSummary.status === 'ok' && usageSummary.metrics.length > 0 ? (
-                <>
-                  {usageSummary.metrics.map(metric => {
-                    const fhText = metric.fiveHourRemaining !== null
-                      ? (metric.fiveHourResetPassed ? '5h 已重置' : `5h ${metric.fiveHourRemaining}%`)
-                      : null;
-                    const wkText = metric.weeklyRemaining !== null
-                      ? (metric.weeklyResetPassed ? '7d 已重置' : `7d ${metric.weeklyRemaining}%`)
-                      : null;
-                    const fhReset = !metric.fiveHourResetPassed
-                      ? formatShortResetCountdown(metric.fiveHourResetsAt)
-                      : null;
-                    return (
-                      <span
-                        key={metric.shortLabel}
-                        className={`openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--${metric.tone}`}
-                        title={fhReset ? `${metric.shortLabel} · 5h ${fhReset}` : metric.shortLabel}
-                      >
-                        <span className="openbitfun-antigravity-accounts__quota-label">
-                          {metric.shortLabel}
-                        </span>
-                        <span>{[fhText, wkText].filter(Boolean).join(' · ')}</span>
-                      </span>
-                    );
-                  })}
-                  {usageSummary.staleLabel && (
-                    <span className="openbitfun-antigravity-accounts__meta">
-                      {usageSummary.staleLabel}
-                    </span>
-                  )}
-                </>
-              ) : (() => {
-                const notice = formatUsageStatusNotice(usageSummary, 'detailed');
-                return notice.tone === 'danger' ? (
-                  <span
-                    className="openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--danger"
-                    title={notice.title}
-                  >
-                    {notice.text}
-                  </span>
-                ) : (
-                  <span className="openbitfun-antigravity-accounts__meta" title={notice.title}>
-                    {notice.text}
-                  </span>
-                );
-              })()}
+
+            <div className="openbitfun-antigravity-accounts__identity">
+              <div className="openbitfun-antigravity-accounts__primary-line">
+                <span className="openbitfun-antigravity-accounts__name" title={primary}>
+                  {primary}
+                </span>
+                {isActive && (
+                  <StatusPill tone="success">{t('antigravity.active')}</StatusPill>
+                )}
+              </div>
+              {detailText && (
+                <span className="openbitfun-antigravity-accounts__meta">{detailText}</span>
+              )}
             </div>
-          )}
-        </div>
-        <div className="openbitfun-antigravity-accounts__actions">
-          {canProbeUsage && (
-            <Tooltip content="仅查询该账号当前配额（按需单查，不批量请求）">
-              <IconButton
-                variant="quiet"
-                size="xs"
-                aria-label="查询该账号配额"
-                disabled={busy || Boolean(refreshingUsageAccountId)}
-                icon={isRefreshingUsage
-                  ? <Loader2 size={12} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
-                  : <RefreshCw size={12} aria-hidden="true" />}
-                onClick={() => void refreshAccountUsage?.(account.id, { force: true })}
-              />
-            </Tooltip>
-          )}
-          {isSwitching && <Spinner size="xs" />}
-          {!isActive && (
-            <>
-              <Button
-                variant="quiet"
-                size="xs"
-                disabled={busy}
-                onClick={() => void switchAccount(account.id)}
-              >
-                {t('antigravity.switch')}
-              </Button>
-              {confirmRemoveId === account.id ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    tone="danger"
-                    size="xs"
-                    loading={isPending}
-                    onClick={() => {
-                      void removeAccount(account.id).then(removed => {
-                        if (removed) setConfirmRemoveId(null);
-                      });
-                    }}
-                  >
-                    {t('antigravity.confirmRemove')}
-                  </Button>
+          </div>
+
+          <div className="openbitfun-antigravity-accounts__actions">
+            {canProbeUsage && (
+              <Tooltip content={t('antigravity.probeUsageTooltip', { defaultValue: '仅查询该账号当前配额（按需单查，不批量请求）' })}>
+                <IconButton
+                  variant="quiet"
+                  size="xs"
+                  aria-label="查询该账号配额"
+                  disabled={busy || Boolean(refreshingUsageAccountId)}
+                  icon={isRefreshingUsage
+                    ? <Loader2 size={13} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
+                    : <RefreshCw size={13} aria-hidden="true" />}
+                  onClick={() => void refreshAccountUsage?.(account.id, { force: true })}
+                />
+              </Tooltip>
+            )}
+            {isSwitching && <Spinner size="xs" />}
+            {!isActive && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void switchAccount(account.id)}
+                >
+                  {t('antigravity.switch')}
+                </Button>
+                {confirmRemoveId === account.id ? (
+                  <div className="openbitfun-antigravity-accounts__confirm-group">
+                    <Button
+                      variant="secondary"
+                      tone="danger"
+                      size="xs"
+                      loading={isPending}
+                      onClick={() => {
+                        void removeAccount(account.id).then(removed => {
+                          if (removed) setConfirmRemoveId(null);
+                        });
+                      }}
+                    >
+                      {t('antigravity.confirmRemove')}
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      size="xs"
+                      disabled={isPending}
+                      onClick={() => setConfirmRemoveId(null)}
+                    >
+                      {t('antigravity.cancel')}
+                    </Button>
+                  </div>
+                ) : (
                   <Button
                     variant="quiet"
                     size="xs"
-                    disabled={isPending}
-                    onClick={() => setConfirmRemoveId(null)}
+                    disabled={busy}
+                    className="openbitfun-antigravity-accounts__remove-btn"
+                    leadingIcon={<Trash2 size={12} aria-hidden="true" />}
+                    onClick={() => setConfirmRemoveId(account.id)}
                   >
-                    {t('antigravity.cancel')}
+                    {t('antigravity.remove')}
                   </Button>
-                </>
-              ) : (
-                <Button
-                  variant="quiet"
-                  size="xs"
-                  disabled={busy}
-                  leadingIcon={<Trash2 size={12} aria-hidden="true" />}
-                  onClick={() => setConfirmRemoveId(account.id)}
-                >
-                  {t('antigravity.remove')}
-                </Button>
-              )}
-            </>
-          )}
+                )}
+              </>
+            )}
+          </div>
         </div>
+
+        {canProbeUsage && (
+          <div className="openbitfun-antigravity-accounts__quota-panel">
+            {hasUsageMetrics && usageSummary ? (
+              <>
+                <div className="openbitfun-antigravity-accounts__quota-grid">
+                  {usageSummary.metrics.map(metric => {
+                    const resetHint = resolveMetricResetHint(metric);
+                    return (
+                      <div
+                        key={metric.shortLabel}
+                        className="openbitfun-antigravity-accounts__quota-card"
+                        data-tone={metric.tone}
+                      >
+                        <div className="openbitfun-antigravity-accounts__quota-card-head">
+                          <span className="openbitfun-antigravity-accounts__quota-group">
+                            {metric.shortLabel}
+                          </span>
+                          {resetHint && (
+                            <span className="openbitfun-antigravity-accounts__quota-reset">
+                              <Clock size={10} aria-hidden="true" />
+                              <span>{resetHint}</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="openbitfun-antigravity-accounts__quota-tracks">
+                          {renderQuotaTrack('5h', metric.fiveHourRemaining, metric.fiveHourResetPassed)}
+                          {renderQuotaTrack('7d', metric.weeklyRemaining, metric.weeklyResetPassed)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {usageSummary.staleLabel && (
+                  <div className="openbitfun-antigravity-accounts__quota-foot">
+                    <span className="openbitfun-antigravity-accounts__meta">
+                      {t('antigravity.usageUpdatedAt', {
+                        age: usageSummary.staleLabel,
+                        defaultValue: `${usageSummary.staleLabel}更新`,
+                      })}
+                    </span>
+                  </div>
+                )}
+              </>
+            ) : (() => {
+              const notice = formatUsageStatusNotice(usageSummary, 'detailed');
+              return (
+                <div
+                  className={`openbitfun-antigravity-accounts__quota-notice openbitfun-antigravity-accounts__quota-notice--${notice.tone}`}
+                  title={notice.title}
+                >
+                  <span className="openbitfun-antigravity-accounts__quota-notice-text">
+                    {notice.text}
+                  </span>
+                  {notice.tone !== 'danger' && (
+                    <button
+                      type="button"
+                      className="openbitfun-antigravity-accounts__quota-probe-link"
+                      disabled={busy || Boolean(refreshingUsageAccountId)}
+                      onClick={() => void refreshAccountUsage?.(account.id, { force: true })}
+                    >
+                      {isRefreshingUsage
+                        ? <Loader2 size={11} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
+                        : <RefreshCw size={11} aria-hidden="true" />}
+                      <span>{t('antigravity.probeUsageNow', { defaultValue: '立即查额度' })}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        )}
       </div>
     );
   };
 
   return (
-    <div data-openbitfun-component="antigravity-accounts" data-openbitfun-part="root">
-      <FormSection
-        className="openbitfun-antigravity-accounts"
-        headingAs="h3"
-      title={t('antigravity.title')}
-      description={t('antigravity.description')}
-      actions={(
-        <Tooltip content={t('antigravity.refresh')}>
-          <IconButton
-            variant="quiet"
-            size="sm"
-            aria-label={t('antigravity.refresh')}
-            disabled={unavailable || refreshing}
-            icon={refreshing
-              ? <Loader2 size={14} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
-              : <RefreshCw size={14} aria-hidden="true" />}
-            onClick={() => void refresh({ force: true })}
-          />
-        </Tooltip>
-      )}
+    <div
+      className="openbitfun-antigravity-accounts"
+      data-openbitfun-component="antigravity-accounts"
+      data-openbitfun-part="root"
     >
-      <div className="openbitfun-antigravity-accounts__body">
-        <div className="openbitfun-antigravity-accounts__card" data-testid="antigravity-unified-card">
-          {/* Top header row: Sign-in method selector */}
-          <div className="openbitfun-antigravity-accounts__method-row">
-            <div className="openbitfun-antigravity-accounts__method-heading">
-              <span className="openbitfun-antigravity-accounts__method-title">
-                {t('antigravity.signInMethod.label')}
+      <div
+        className="openbitfun-antigravity-accounts__card"
+        data-testid="antigravity-unified-card"
+      >
+        {/* Pool header: identity + live status + primary CTA */}
+        <div className="openbitfun-antigravity-accounts__header">
+          <div className="openbitfun-antigravity-accounts__header-main">
+            <div className="openbitfun-antigravity-accounts__title-row">
+              <span className="openbitfun-antigravity-accounts__brand-badge" aria-hidden="true">
+                <Sparkles size={14} />
               </span>
-              <div className="openbitfun-antigravity-accounts__status-inline">
-                <StatusPill tone={status.tone}>{status.label}</StatusPill>
-                {snapshot.cliVersion && (
-                  <span className="openbitfun-antigravity-accounts__meta">
-                    {t('antigravity.cliVersion', { version: snapshot.cliVersion })}
-                  </span>
-                )}
-              </div>
+              <h3 className="openbitfun-antigravity-accounts__title">
+                {t('antigravity.title')}
+              </h3>
+              <StatusPill tone={status.tone}>{status.label}</StatusPill>
+              {snapshot.cliVersion && (
+                <span className="openbitfun-antigravity-accounts__version-pill">
+                  {t('antigravity.cliVersion', { version: snapshot.cliVersion })}
+                </span>
+              )}
             </div>
-            <div className="openbitfun-antigravity-accounts__method-select">
-              <Select
-                size="sm"
-                value={selectedMethod}
-                options={methodOptions}
-                disabled={unavailable}
-                aria-label={t('antigravity.signInMethod.label')}
-                data-testid="antigravity-sign-in-method"
-                onValueChange={handleMethodChange}
-              />
-            </div>
+            <p className="openbitfun-antigravity-accounts__subtitle">
+              {headerSubtitle}
+            </p>
           </div>
 
-          {unavailable && (
-            <div className="openbitfun-antigravity-accounts__alert-row">
-              <Alert
-                tone="warning"
-                message={t('antigravity.unavailable')}
-                description={t('antigravity.unavailableDescription')}
-              />
-              <Button variant="secondary" size="xs" loading={refreshing} onClick={() => void retry()}>
-                {t('antigravity.retry')}
-              </Button>
-            </div>
-          )}
-
-          {cliMissing && (
-            <div className="openbitfun-antigravity-accounts__alert-row">
-              <Alert
-                tone="warning"
-                message={t('antigravity.cliMissing')}
-                description={t('antigravity.cliMissingDescription')}
-              />
-            </div>
-          )}
-
-          {errorCode && !unavailable && !cliMissing && !signIn && (
-            <div className="openbitfun-antigravity-accounts__alert-row">
-              <Alert tone="error" message={t(antigravityErrorKey(errorCode))} />
-            </div>
-          )}
-
-          {/* Google Account mode */}
-          {!unavailable && selectedMethod === 'google_oauth' && (
-            <>
-              {googleAccounts.length > 0 ? (
-                <div className="openbitfun-antigravity-accounts__rows" role="list">
-                  {googleAccounts.map(renderAccountRow)}
-                </div>
-              ) : !signIn ? (
-                <div className="openbitfun-antigravity-accounts__empty-row">
-                  <span className="openbitfun-antigravity-accounts__empty">
-                    {nativeGoogleSignedIn
-                      ? t('antigravity.nativeLoginOnly')
-                      : t('antigravity.noAccounts')}
-                  </span>
-                </div>
-              ) : null}
-
-              <div className="openbitfun-antigravity-accounts__footer-row">
-                {signIn ? (
-                  <AntigravitySignInPanel compact />
-                ) : (
-                  <>
-                    <span className="openbitfun-antigravity-accounts__meta">
-                      {hasGoogleAccount
-                        ? t('antigravity.addAccountHint')
-                        : t('antigravity.signInHint')}
-                    </span>
-                    <Button
-                      variant={hasGoogleAccount ? 'secondary' : 'primary'}
-                      size="xs"
-                      loading={startingSignIn}
-                      disabled={cliMissing || busy}
-                      leadingIcon={<UserPlus size={13} aria-hidden="true" />}
-                      data-testid="antigravity-add-account-btn"
-                      onClick={() => void handleStartGoogleSignIn()}
-                    >
-                      {hasGoogleAccount
-                        ? t('antigravity.signIn.addAccount')
-                        : t('antigravity.signIn.signInWithGoogle')}
-                    </Button>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* Gemini API key mode */}
-          {!unavailable && selectedMethod === 'api_key' && (
-            <>
-              {apiKeyAccounts.length > 0 && (
-                <div className="openbitfun-antigravity-accounts__rows" role="list">
-                  {apiKeyAccounts.map(renderAccountRow)}
-                </div>
-              )}
-              <form
-                className="openbitfun-antigravity-accounts__key-form"
-                data-testid="antigravity-api-key-form"
-                onSubmit={event => void handleSetApiKey(event)}
+          <div className="openbitfun-antigravity-accounts__header-actions">
+            {!unavailable && selectedMethod === 'google_oauth' && !signIn && (
+              <Button
+                variant={hasGoogleAccount ? 'secondary' : 'primary'}
+                size="sm"
+                loading={startingSignIn}
+                disabled={cliMissing || busy}
+                leadingIcon={<UserPlus size={14} aria-hidden="true" />}
+                data-testid="antigravity-add-account-btn"
+                onClick={() => void handleStartGoogleSignIn()}
               >
-                <div className="openbitfun-antigravity-accounts__key-inputs">
-                  <Input
-                    type="password"
-                    size="sm"
-                    value={apiKey}
-                    onValueChange={setApiKey}
-                    placeholder={t('antigravity.apiKey.placeholder')}
-                    aria-label={t('antigravity.apiKey.placeholder')}
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={cliMissing || savingApiKey}
-                  />
-                  <Input
-                    size="sm"
-                    value={geminiDir}
-                    onValueChange={setGeminiDir}
-                    placeholder={
-                      snapshot.defaultGeminiDir
-                        ? t('antigravity.apiKey.geminiDirDefault', { path: snapshot.defaultGeminiDir })
-                        : t('antigravity.apiKey.geminiDirPlaceholder')
-                    }
-                    aria-label={t('antigravity.apiKey.geminiDirLabel')}
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={cliMissing || savingApiKey}
-                  />
-                </div>
-                <div className="openbitfun-antigravity-accounts__key-actions">
-                  <span className="openbitfun-antigravity-accounts__meta">
-                    {t('antigravity.apiKey.storageNote')}
-                  </span>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="xs"
-                    loading={savingApiKey}
-                    disabled={cliMissing || !apiKey.trim()}
-                  >
-                    {t('antigravity.apiKey.save')}
-                  </Button>
-                </div>
-              </form>
-            </>
-          )}
+                {hasGoogleAccount
+                  ? t('antigravity.signIn.addAccount')
+                  : t('antigravity.signIn.signInWithGoogle')}
+              </Button>
+            )}
+            <Tooltip content={t('antigravity.refresh')}>
+              <IconButton
+                variant="quiet"
+                size="sm"
+                aria-label={t('antigravity.refresh')}
+                disabled={unavailable || refreshing}
+                icon={refreshing
+                  ? <Loader2 size={14} className="openbitfun-antigravity-accounts__spin" aria-hidden="true" />
+                  : <RefreshCw size={14} aria-hidden="true" />}
+                onClick={() => void refresh({ force: true })}
+              />
+            </Tooltip>
+          </div>
+        </div>
 
-          {/* gcloud ADC mode */}
-          {!unavailable && selectedMethod === 'vertex' && (
-            <>
-              {vertexAccounts.length > 0 && (
-                <div className="openbitfun-antigravity-accounts__rows" role="list">
-                  {vertexAccounts.map(renderAccountRow)}
-                </div>
-              )}
-              <div className="openbitfun-antigravity-accounts__adc-row" data-testid="antigravity-adc-panel">
+        {/* Auth method segmented switcher */}
+        <div className="openbitfun-antigravity-accounts__method-bar">
+          <div
+            className="openbitfun-antigravity-accounts__segmented"
+            role="tablist"
+            aria-label={t('antigravity.signInMethod.label')}
+            data-testid="antigravity-sign-in-method"
+          >
+            {methodTabs.map(tab => {
+              const selected = selectedMethod === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  disabled={unavailable}
+                  data-method={tab.value}
+                  data-testid={`antigravity-method-${tab.value}`}
+                  className={[
+                    'openbitfun-antigravity-accounts__seg-btn',
+                    selected ? 'openbitfun-antigravity-accounts__seg-btn--active' : '',
+                  ].filter(Boolean).join(' ')}
+                  onClick={() => handleMethodChange(tab.value)}
+                >
+                  {tab.activeKind && (
+                    <span className="openbitfun-antigravity-accounts__seg-dot" aria-hidden="true" />
+                  )}
+                  <span>{tab.label}</span>
+                  {tab.count !== null && (
+                    <span className="openbitfun-antigravity-accounts__seg-count">{tab.count}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {unavailable && (
+          <div className="openbitfun-antigravity-accounts__alert-row">
+            <Alert
+              tone="warning"
+              message={t('antigravity.unavailable')}
+              description={t('antigravity.unavailableDescription')}
+            />
+            <Button variant="secondary" size="xs" loading={refreshing} onClick={() => void retry()}>
+              {t('antigravity.retry')}
+            </Button>
+          </div>
+        )}
+
+        {cliMissing && (
+          <div className="openbitfun-antigravity-accounts__alert-row">
+            <Alert
+              tone="warning"
+              message={t('antigravity.cliMissing')}
+              description={t('antigravity.cliMissingDescription')}
+            />
+          </div>
+        )}
+
+        {errorCode && !unavailable && !cliMissing && !signIn && (
+          <div className="openbitfun-antigravity-accounts__alert-row">
+            <Alert tone="error" message={t(antigravityErrorKey(errorCode))} />
+          </div>
+        )}
+
+        {/* Google Account mode */}
+        {!unavailable && selectedMethod === 'google_oauth' && (
+          <>
+            {signIn && (
+              <div className="openbitfun-antigravity-accounts__sign-in-band">
+                <AntigravitySignInPanel compact />
+              </div>
+            )}
+
+            {googleAccounts.length > 0 ? (
+              <div className="openbitfun-antigravity-accounts__rows" role="list">
+                {googleAccounts.map(renderAccountRow)}
+              </div>
+            ) : !signIn ? (
+              <div className="openbitfun-antigravity-accounts__empty-state">
+                <span className="openbitfun-antigravity-accounts__empty-title">
+                  {nativeGoogleSignedIn
+                    ? t('antigravity.nativeLoginOnly')
+                    : t('antigravity.noAccounts')}
+                </span>
+                <span className="openbitfun-antigravity-accounts__meta">
+                  {hasGoogleAccount
+                    ? t('antigravity.addAccountHint')
+                    : t('antigravity.signInHint')}
+                </span>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {/* Gemini API key mode */}
+        {!unavailable && selectedMethod === 'api_key' && (
+          <>
+            {apiKeyAccounts.length > 0 && (
+              <div className="openbitfun-antigravity-accounts__rows" role="list">
+                {apiKeyAccounts.map(renderAccountRow)}
+              </div>
+            )}
+            <form
+              className="openbitfun-antigravity-accounts__key-form"
+              data-testid="antigravity-api-key-form"
+              onSubmit={event => void handleSetApiKey(event)}
+            >
+              <div className="openbitfun-antigravity-accounts__key-inputs">
+                <Input
+                  type="password"
+                  size="sm"
+                  value={apiKey}
+                  onValueChange={setApiKey}
+                  placeholder={t('antigravity.apiKey.placeholder')}
+                  aria-label={t('antigravity.apiKey.placeholder')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={cliMissing || savingApiKey}
+                />
+                <Input
+                  size="sm"
+                  value={geminiDir}
+                  onValueChange={setGeminiDir}
+                  placeholder={
+                    snapshot.defaultGeminiDir
+                      ? t('antigravity.apiKey.geminiDirDefault', { path: snapshot.defaultGeminiDir })
+                      : t('antigravity.apiKey.geminiDirPlaceholder')
+                  }
+                  aria-label={t('antigravity.apiKey.geminiDirLabel')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={cliMissing || savingApiKey}
+                />
+              </div>
+              <div className="openbitfun-antigravity-accounts__key-actions">
+                <span className="openbitfun-antigravity-accounts__meta">
+                  {t('antigravity.apiKey.storageNote')}
+                </span>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={savingApiKey}
+                  disabled={cliMissing || !apiKey.trim()}
+                >
+                  {t('antigravity.apiKey.save')}
+                </Button>
+              </div>
+            </form>
+          </>
+        )}
+
+        {/* gcloud ADC mode */}
+        {!unavailable && selectedMethod === 'vertex' && (
+          <>
+            {vertexAccounts.length > 0 && (
+              <div className="openbitfun-antigravity-accounts__rows" role="list">
+                {vertexAccounts.map(renderAccountRow)}
+              </div>
+            )}
+            <div className="openbitfun-antigravity-accounts__adc-row" data-testid="antigravity-adc-panel">
+              <div className="openbitfun-antigravity-accounts__adc-lead">
+                <span
+                  className={[
+                    'openbitfun-antigravity-accounts__adc-icon',
+                    adcAvailable ? 'openbitfun-antigravity-accounts__adc-icon--ready' : '',
+                  ].filter(Boolean).join(' ')}
+                  aria-hidden="true"
+                >
+                  {adcAvailable ? <CheckCircle2 size={16} /> : <Terminal size={16} />}
+                </span>
                 <div className="openbitfun-antigravity-accounts__identity">
                   <span className="openbitfun-antigravity-accounts__name">
                     {t('antigravity.adc.title')}
@@ -539,25 +715,25 @@ export function AntigravityAccountsSection() {
                       : t('antigravity.adc.notDetected')}
                   </span>
                 </div>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  loading={refreshing}
-                  disabled={cliMissing}
-                  onClick={() => void refresh({ force: true })}
-                >
-                  {t('antigravity.adc.recheck')}
-                </Button>
               </div>
-            </>
-          )}
-        </div>
-
-        <p className="openbitfun-antigravity-accounts__note">
-          {t('antigravity.isolationNote')}
-        </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={refreshing}
+                disabled={cliMissing}
+                onClick={() => void refresh({ force: true })}
+              >
+                {t('antigravity.adc.recheck')}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
-      </FormSection>
+
+      <p className="openbitfun-antigravity-accounts__note">
+        <ShieldCheck size={13} className="openbitfun-antigravity-accounts__note-icon" aria-hidden="true" />
+        <span>{t('antigravity.isolationNote')}</span>
+      </p>
     </div>
   );
 }

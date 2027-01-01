@@ -7,6 +7,16 @@ export const antigravityAccountsAppearanceDescriptor: AppearanceSurfaceDescripto
 
 export const antigravityAccountSwitcherAppearanceDescriptor: AppearanceSurfaceDescriptor = {
   id: 'antigravity-account-switcher',
+  parts: [
+    { id: 'root' },
+    { id: 'trigger' },
+    { id: 'popover' },
+    { id: 'list' },
+  ],
+};
+
+export const antigravityInlineAccountPillAppearanceDescriptor: AppearanceSurfaceDescriptor = {
+  id: 'antigravity-inline-account-pill',
   parts: [{ id: 'root' }],
 };
 

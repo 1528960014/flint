@@ -1,6 +1,8 @@
 export { AntigravityAccountSwitcherChip } from './AntigravityAccountSwitcherChip';
 export type { AntigravityAccountSwitcherChipProps } from './AntigravityAccountSwitcherChip';
 export { AntigravityAccountsSection } from './AntigravityAccountsSection';
+export { AntigravityInlineAccountPill } from './AntigravityInlineAccountPill';
+export type { AntigravityInlineAccountPillProps } from './AntigravityInlineAccountPill';
 export { AntigravityAuthRecoveryCard } from './AntigravityAuthRecoveryCard';
 export type { AntigravityAuthRecoveryCardProps } from './AntigravityAuthRecoveryCard';
 export { AntigravityLoginModal } from './AntigravityLoginModal';

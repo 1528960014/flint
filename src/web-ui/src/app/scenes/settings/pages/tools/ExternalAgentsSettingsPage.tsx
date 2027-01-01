@@ -4,8 +4,10 @@ import type { SettingsPageProps } from '@/app/scenes/settings/settingsTypes';
 import AcpAgentsConfig from '@/infrastructure/config/components/AcpAgentsConfig';
 import { ACPClientAPI } from '@/infrastructure/api/service-api/ACPClientAPI';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
-import { Disclosure } from '@openbitfun/ui';
-import { AntigravityAccountsSection } from '@/features/antigravity';
+import {
+  AntigravityAccountsSection,
+  AntigravityInlineAccountPill,
+} from '@/features/antigravity';
 import { useI18n } from '@/infrastructure/i18n';
 import { useNotification } from '@/shared/notification-system';
 import {
@@ -77,7 +79,6 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps & { embedded?: bool
   embedded = false,
 }) => {
   const { t } = useI18n('settings/acp-agents');
-  const { t: tSettings } = useI18n('settings');
   const { success: notifySuccess } = useNotification();
   const setActiveView = useSettingsStore((state) => state.setActiveView);
 
@@ -88,7 +89,7 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps & { embedded?: bool
   // can still be cancelled by the settings draft guard.
   const jsonModalOpen = viewId === 'json';
   const effectiveView = jsonModalOpen ? lastNonJsonView : viewId === 'ssh' ? 'ssh' : viewId === 'accounts' ? 'accounts' : 'local';
-  const configView: 'local' | 'ssh' = effectiveView === 'ssh' ? 'ssh' : 'local';
+  const configView: 'local' | 'accounts' | 'ssh' = effectiveView;
   const [surface] = useState(getActiveSurfaceScope);
   const [jsonInitialValue, setJsonInitialValue] = useState('');
   const [jsonLoading, setJsonLoading] = useState(true);
@@ -153,14 +154,14 @@ const ExternalAgentsSettingsPage: React.FC<SettingsPageProps & { embedded?: bool
         settingsDraftEnabled
         presentation={embedded ? 'embedded' : 'page'}
         viewId={configView}
-        localTopSlot={(
-          <Disclosure
-            key={effectiveView === 'accounts' ? 'accounts-open' : 'accounts'}
-            summary={tSettings('acpExtra.antigravityAccountsTitle', { defaultValue: 'Antigravity 账号池（Google OAuth）' })}
-            defaultOpen={effectiveView === 'accounts'}
-          >
-            <AntigravityAccountsSection />
-          </Disclosure>
+        accountsTab={{
+          label: t('views.accounts', { defaultValue: '账号池' }),
+          content: <AntigravityAccountsSection />,
+        }}
+        renderLocalPresetMeta={(presetId) => (
+          presetId === 'antigravity' ? (
+            <AntigravityInlineAccountPill onOpenPool={() => setActiveView('accounts')} />
+          ) : null
         )}
       />
       <SharedJsonConfigModal

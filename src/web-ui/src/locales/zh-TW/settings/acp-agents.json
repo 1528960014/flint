@@ -3,6 +3,7 @@
   "subtitle": "透過 ACP 接入外部智能體，在 Flint 中執行任務",
   "views": {
     "local": "本機",
+    "accounts": "帳號池",
     "ssh": "SSH",
     "json": "進階 JSON"
   },
@@ -211,6 +212,12 @@
     "addAccountHint": "登入另一個 Google 帳戶，已儲存的帳戶會保留在此隨時切換。",
     "signInHint": "使用 Google 帳戶登入以啟用 Antigravity。",
     "isolationNote": "帳戶資料保存在 Flint 自己的 Antigravity 主目錄中，不會修改你的 Gemini CLI 設定。",
+    "poolSummary": "共 {{count}} 個帳號 · 目前使用 {{active}}",
+    "poolSummaryEmpty": "獨立隔離帳號池，支援多 Google 帳號無縫切換與配額監控。",
+    "openPoolTooltip": "查看與切換 Antigravity 帳號池",
+    "probeUsageNow": "立即查額度",
+    "probeUsageTooltip": "僅查詢該帳號目前配額（按需單查，不批次請求）",
+    "usageUpdatedAt": "{{age}}更新",
     "signInMethod": {
       "label": "登入方式"
     },

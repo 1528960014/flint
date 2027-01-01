@@ -14,11 +14,13 @@ const storeMocks = vi.hoisted(() => ({
     signIn: null as unknown,
     errorCode: null as string | null,
     refreshing: false,
+    refreshingUsageAccountId: null as string | null,
     switchingAccountId: null as string | null,
     pendingAccountId: null as string | null,
   },
   initialize: vi.fn(),
   refresh: vi.fn().mockResolvedValue(undefined),
+  refreshAccountUsage: vi.fn().mockResolvedValue(null),
   retry: vi.fn().mockResolvedValue(undefined),
   switchAccount: vi.fn().mockResolvedValue(true),
   removeAccount: vi.fn().mockResolvedValue(true),
@@ -35,6 +37,7 @@ vi.mock('./useAntigravityAuthStore', () => ({
       ...storeMocks.state,
       initialize: storeMocks.initialize,
       refresh: storeMocks.refresh,
+      refreshAccountUsage: storeMocks.refreshAccountUsage,
       retry: storeMocks.retry,
       switchAccount: storeMocks.switchAccount,
       removeAccount: storeMocks.removeAccount,
@@ -174,6 +177,7 @@ describe('AntigravityAccountsSection', () => {
     storeMocks.state.signIn = null;
     storeMocks.state.errorCode = null;
     storeMocks.state.refreshing = false;
+    storeMocks.state.refreshingUsageAccountId = null;
     storeMocks.state.switchingAccountId = null;
     storeMocks.state.pendingAccountId = null;
     container = document.createElement('div');
@@ -278,22 +282,80 @@ describe('AntigravityAccountsSection', () => {
 
     await act(async () => root.render(<AntigravityAccountsSection />));
 
-    const select = container.querySelector<HTMLSelectElement>('[data-testid="antigravity-sign-in-method"]')!;
-    expect(select.value).toBe('google_oauth');
+    const googleTab = container.querySelector<HTMLButtonElement>('[data-testid="antigravity-method-google_oauth"]')!;
+    const apiKeyTab = container.querySelector<HTMLButtonElement>('[data-testid="antigravity-method-api_key"]')!;
+    const vertexTab = container.querySelector<HTMLButtonElement>('[data-testid="antigravity-method-vertex"]')!;
+    expect(googleTab.getAttribute('aria-selected')).toBe('true');
 
-    await act(async () => {
-      select.value = 'api_key';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await act(async () => apiKeyTab.click());
+    expect(apiKeyTab.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-testid="antigravity-api-key-form"]')).not.toBeNull();
     expect(container.textContent).not.toContain('alice@example.com');
 
-    await act(async () => {
-      select.value = 'vertex';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await act(async () => vertexTab.click());
+    expect(vertexTab.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-testid="antigravity-adc-panel"]')).not.toBeNull();
     expect(container.textContent).toContain('antigravity.adc.notDetected');
+  });
+
+  it('renders quota progress bars with reset countdown and inline probe trigger for accounts without cache', async () => {
+    const futureReset = new Date(Date.now() + 90 * 60_000).toISOString();
+    setSnapshot({
+      status: 'signed_in',
+      accounts: [
+        {
+          id: 'account-with-quota',
+          email: 'quota@example.com',
+          displayName: null,
+          authKind: 'google_oauth',
+          geminiDir: null,
+          active: true,
+          lastVerifiedAt: null,
+          usage: {
+            status: 'ok',
+            accountId: 'account-with-quota',
+            checkedAt: new Date().toISOString(),
+            cached: true,
+            groups: [
+              {
+                name: 'Gemini',
+                buckets: [
+                  { id: 'g-5h', name: '5h', window: '5h', remainingPercent: 82, usedPercent: 18, resetsAt: futureReset },
+                  { id: 'g-7d', name: 'weekly', window: 'weekly', remainingPercent: 64, usedPercent: 36 },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          id: 'account-empty-quota',
+          email: 'nocache@example.com',
+          displayName: null,
+          authKind: 'google_oauth',
+          geminiDir: null,
+          active: false,
+          lastVerifiedAt: null,
+        },
+      ],
+      activeAccountId: 'account-with-quota',
+      backendAvailable: true,
+      checkedAt: new Date().toISOString(),
+    });
+
+    await act(async () => root.render(<AntigravityAccountsSection />));
+
+    const bars = container.querySelectorAll('[role="progressbar"]');
+    expect(bars.length).toBe(2);
+    expect(container.textContent).toContain('82%');
+    expect(container.textContent).toContain('64%');
+    expect(container.textContent).toContain('后重置');
+
+    const probeBtn = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.includes('antigravity.probeUsageNow'),
+    );
+    expect(probeBtn).toBeDefined();
+    await act(async () => probeBtn!.click());
+    expect(storeMocks.refreshAccountUsage).toHaveBeenCalledWith('account-empty-quota', { force: true });
   });
 
   it('opens on active ADC without a Vertex account row and uses the current probe result', async () => {
@@ -309,9 +371,9 @@ describe('AntigravityAccountsSection', () => {
     setSnapshot(snapshot);
     await act(async () => root.render(<AntigravityAccountsSection />));
 
-    const select = container.querySelector<HTMLSelectElement>('[data-testid="antigravity-sign-in-method"]')!;
+    const vertexTab = container.querySelector<HTMLButtonElement>('[data-testid="antigravity-method-vertex"]')!;
     const adcPanel = container.querySelector('[data-testid="antigravity-adc-panel"]')!;
-    expect(select.value).toBe('vertex');
+    expect(vertexTab.getAttribute('aria-selected')).toBe('true');
     expect(adcPanel.textContent).toContain('antigravity.adc.detected');
 
     setSnapshot({ ...snapshot, adcAvailable: false });

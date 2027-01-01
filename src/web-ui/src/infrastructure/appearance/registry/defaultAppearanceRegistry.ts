@@ -99,6 +99,7 @@ import {
   antigravityAccountSwitcherAppearanceDescriptor,
   antigravityAccountsAppearanceDescriptor,
   antigravityAuthRecoveryAppearanceDescriptor,
+  antigravityInlineAccountPillAppearanceDescriptor,
   antigravitySignInAppearanceDescriptor,
 } from '@/features/antigravity/appearance';
 import { contentCanvasAppearanceDescriptor } from '@/app/components/panels/content-canvas/appearance';
@@ -349,6 +350,7 @@ export function createDefaultAppearanceRegistry(): AppearanceRegistry {
     .registerComponent(assistantAvatarAppearanceDescriptor)
     .registerComponent(antigravityAccountsAppearanceDescriptor)
     .registerComponent(antigravityAccountSwitcherAppearanceDescriptor)
+    .registerComponent(antigravityInlineAccountPillAppearanceDescriptor)
     .registerComponent(antigravityAuthRecoveryAppearanceDescriptor)
     .registerComponent(antigravitySignInAppearanceDescriptor)
     .registerComponent(sessionNavigationAppearanceDescriptor)

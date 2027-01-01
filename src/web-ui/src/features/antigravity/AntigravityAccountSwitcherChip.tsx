@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, RefreshCw, Settings, Trash2, UserPlus } from 'lucide-react';
+import { Check, ChevronDown, Clock, KeyRound, RefreshCw, Settings, Terminal, Trash2, UserPlus } from 'lucide-react';
 import {
   createOverlayPortal,
   OverflowText,
@@ -11,6 +11,13 @@ import { quickActions } from '@/shared/services/ide-control';
 import { notificationService } from '@/shared/notification-system';
 import { AntigravityLoginModal } from './AntigravityLoginModal';
 import {
+  authKindShortBadge,
+  clampQuotaPercent,
+  resolveAccountAvatarTone,
+  resolveAccountInitial,
+  resolveMetricResetHint,
+} from './antigravityAccountUi';
+import {
   formatShortResetCountdown,
   formatUsageStatusNotice,
   summarizeAccountUsage,
@@ -21,7 +28,6 @@ import { useAntigravityAuthStore } from './useAntigravityAuthStore';
 import {
   isAntigravityAgentType,
   type AntigravityAccountRecord,
-  type AntigravityAuthKind,
 } from './types';
 import './AntigravityAccountSwitcherChip.scss';
 
@@ -37,21 +43,17 @@ function accountPrimaryLabel(
   return account.email?.trim() || account.displayName?.trim() || fallback;
 }
 
-function authKindBadge(kind: AntigravityAuthKind): string {
-  switch (kind) {
-    case 'api_key':
-      return 'API Key';
-    case 'vertex':
-      return 'Vertex';
-    default:
-      return 'Google';
-  }
-}
-
 function metricChipPrefix(metric: CompactQuotaMetric): string {
   if (metric.groupKey === 'gemini') return 'G';
   if (metric.groupKey === 'third_party') return 'C';
   return metric.shortLabel.slice(0, 2);
+}
+
+function resolveMetricBarPercent(metric: CompactQuotaMetric): number {
+  const candidates = [metric.fiveHourRemaining, metric.weeklyRemaining]
+    .filter((value): value is number => typeof value === 'number');
+  if (candidates.length === 0) return 0;
+  return clampQuotaPercent(Math.min(...candidates));
 }
 
 function formatMetricTooltip(metric: CompactQuotaMetric, staleLabel: string | null): string {
@@ -139,7 +141,7 @@ export function AntigravityAccountSwitcherChip({
       const trigger = triggerRef.current;
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
-      const width = Math.min(348, window.innerWidth - 16);
+      const width = Math.min(368, window.innerWidth - 16);
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       const bottom = Math.max(8, window.innerHeight - rect.top + 6);
       setPopoverStyle({
@@ -265,6 +267,8 @@ export function AntigravityAccountSwitcherChip({
         ref={triggerRef}
         type="button"
         className={`openbitfun-antigravity-chip__trigger ${menuOpen ? 'openbitfun-antigravity-chip__trigger--open' : ''}`}
+        data-openbitfun-component="antigravity-account-switcher"
+        data-openbitfun-part="trigger"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-label={t('antigravityChip.switchAccount', { defaultValue: '切换 Antigravity 账号' })}
@@ -302,6 +306,8 @@ export function AntigravityAccountSwitcherChip({
         <div
           ref={popoverRef}
           className="openbitfun-antigravity-chip__popover"
+          data-openbitfun-component="antigravity-account-switcher"
+          data-openbitfun-part="popover"
           style={popoverStyle}
           role="menu"
           aria-label={t('antigravityChip.switchAccount', { defaultValue: '切换 Antigravity 账号' })}
@@ -316,7 +322,11 @@ export function AntigravityAccountSwitcherChip({
             </span>
           </div>
 
-          <div className="openbitfun-antigravity-chip__list">
+          <div
+            className="openbitfun-antigravity-chip__list"
+            data-openbitfun-component="antigravity-account-switcher"
+            data-openbitfun-part="list"
+          >
             {snapshot.accounts.map(account => {
               const isActive = account.id === activeAccount?.id;
               const isSwitching = switchingAccountId === account.id;
@@ -325,6 +335,11 @@ export function AntigravityAccountSwitcherChip({
               const canProbeUsage = account.authKind === 'google_oauth';
               const rowLabel = accountPrimaryLabel(account, fallbackLabel);
               const summary = canProbeUsage ? summarizeAccountUsage(account.usage) : null;
+              const avatarInitial = resolveAccountInitial(rowLabel);
+              const avatarTone = resolveAccountAvatarTone(account.email || account.id);
+              const primaryResetHint = summary?.metrics
+                .map(resolveMetricResetHint)
+                .find((hint): hint is string => Boolean(hint)) ?? null;
 
               return (
                 <div
@@ -339,13 +354,25 @@ export function AntigravityAccountSwitcherChip({
                     disabled={busy}
                     onClick={() => void handleSelectAccount(account)}
                   >
+                    <span
+                      className={`openbitfun-antigravity-chip__avatar openbitfun-antigravity-chip__avatar--${avatarTone}`}
+                      aria-hidden="true"
+                    >
+                      {account.authKind === 'api_key' ? (
+                        <KeyRound size={11} />
+                      ) : account.authKind === 'vertex' ? (
+                        <Terminal size={11} />
+                      ) : (
+                        avatarInitial
+                      )}
+                    </span>
                     <span className="openbitfun-antigravity-chip__row-main">
                       <span className="openbitfun-antigravity-chip__row-top">
                         <OverflowText className="openbitfun-antigravity-chip__row-name">
                           {rowLabel}
                         </OverflowText>
                         <span className="openbitfun-antigravity-chip__row-badge">
-                          {authKindBadge(account.authKind)}
+                          {authKindShortBadge(account.authKind)}
                         </span>
                         {isSwitching ? (
                           <Spinner size="xs" />
@@ -359,10 +386,10 @@ export function AntigravityAccountSwitcherChip({
                       </span>
 
                       {canProbeUsage && (
-                        <span className="openbitfun-antigravity-chip__quota-line">
+                        <span className="openbitfun-antigravity-chip__quota-block">
                           {summary && summary.status === 'ok' && summary.metrics.length > 0 ? (
                             <>
-                              <span className="openbitfun-antigravity-chip__quota-pills">
+                              <span className="openbitfun-antigravity-chip__quota-bars">
                                 {summary.metrics.map(metric => {
                                   const fhText = metric.fiveHourRemaining !== null
                                     ? (metric.fiveHourResetPassed ? '5h 已重置' : `5h ${metric.fiveHourRemaining}%`)
@@ -370,23 +397,42 @@ export function AntigravityAccountSwitcherChip({
                                   const wkText = metric.weeklyRemaining !== null
                                     ? (metric.weeklyResetPassed ? '7d 已重置' : `7d ${metric.weeklyRemaining}%`)
                                     : null;
+                                  const barPct = resolveMetricBarPercent(metric);
                                   return (
                                     <span
                                       key={metric.shortLabel}
-                                      className={`openbitfun-antigravity-chip__quota-pill openbitfun-antigravity-chip__quota-pill--${metric.tone}`}
+                                      className={`openbitfun-antigravity-chip__quota-meter openbitfun-antigravity-chip__quota-meter--${metric.tone}`}
                                       title={formatMetricTooltip(metric, summary.staleLabel)}
                                     >
                                       <span className="openbitfun-antigravity-chip__quota-prefix">
                                         {metricChipPrefix(metric)}
                                       </span>
-                                      <span>{[fhText, wkText].filter(Boolean).join(' · ')}</span>
+                                      <span className="openbitfun-antigravity-chip__quota-track" aria-hidden="true">
+                                        <span
+                                          className={`openbitfun-antigravity-chip__quota-fill openbitfun-antigravity-chip__quota-fill--${metric.tone}`}
+                                          style={{ transform: `scaleX(${barPct / 100})` }}
+                                        />
+                                      </span>
+                                      <span className="openbitfun-antigravity-chip__quota-vals">
+                                        {[fhText, wkText].filter(Boolean).join(' · ')}
+                                      </span>
                                     </span>
                                   );
                                 })}
                               </span>
-                              {summary.staleLabel && (
-                                <span className="openbitfun-antigravity-chip__quota-age">
-                                  {summary.staleLabel}
+                              {(primaryResetHint || summary.staleLabel) && (
+                                <span className="openbitfun-antigravity-chip__quota-meta-line">
+                                  {primaryResetHint && (
+                                    <span className="openbitfun-antigravity-chip__quota-reset">
+                                      <Clock size={9} aria-hidden />
+                                      <span>{primaryResetHint}</span>
+                                    </span>
+                                  )}
+                                  {summary.staleLabel && (
+                                    <span className="openbitfun-antigravity-chip__quota-age">
+                                      {summary.staleLabel}
+                                    </span>
+                                  )}
                                 </span>
                               )}
                             </>
@@ -459,7 +505,7 @@ export function AntigravityAccountSwitcherChip({
               className="openbitfun-antigravity-chip__action"
               onClick={() => {
                 setMenuOpen(false);
-                quickActions.openSettings({ pageId: 'tools.external-agents' });
+                quickActions.openSettings({ pageId: 'tools.external-agents', viewId: 'accounts' });
               }}
             >
               <Settings size={13} aria-hidden />
