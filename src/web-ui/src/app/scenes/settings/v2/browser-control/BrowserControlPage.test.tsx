@@ -205,4 +205,52 @@ describe('Settings v2 BrowserControlPage redesign', () => {
     await flush();
     expect(host.querySelector('[data-testid="browser-control-settings-v2"]')).toBeTruthy();
   });
+
+  it('preserves browser connection errors across the follow-up status refresh', async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'slipwing_browser_connect') {
+        throw new Error('Select a visible Chrome window');
+      }
+      return {
+        computerUseEnabled: true,
+        platformNote: null,
+        slipwing: {
+          supported: true,
+          bundled: true,
+          bundleVersion: '0.4.0',
+          nodeSupported: true,
+          nodeVersion: '22.0.0',
+          running: true,
+          status: 'running',
+          toolCount: 12,
+          defaultMode: 'background',
+          defaultBrowser: 'chrome',
+          shareWithAcp: false,
+          dataDir: '/data/slipwing',
+          error: null,
+          browserConnection: {
+            status: 'disconnected',
+            connected: false,
+            routeSaved: false,
+            tabs: null,
+            cdpUrl: null,
+            chromeInstalled: true,
+            chromeRunning: true,
+            remoteDebuggingReady: true,
+            error: null,
+          },
+        },
+      };
+    });
+
+    await act(async () => { root.render(<BrowserControlPage navigationRequestId={1} />); });
+    await flush();
+    const connectSwitch = [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find(el =>
+      (el.getAttribute('aria-label') || '').toLowerCase().includes('chrome'),
+    );
+    expect(connectSwitch).toBeTruthy();
+    await act(async () => { connectSwitch!.click(); });
+    await flush();
+    expect(host.textContent).toContain('Select a visible Chrome window');
+  });
 });

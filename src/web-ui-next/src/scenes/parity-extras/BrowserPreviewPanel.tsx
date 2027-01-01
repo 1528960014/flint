@@ -3,7 +3,7 @@ import { bindLocalOwner, previews } from '@/domains/parity-extras/localOwner';
 import { Button, Input } from '@/ui';
 
 export function BrowserPreviewPanel({workspaceId}: {workspaceId:string}) {
-  const [draft,setDraft]=useState(''),[address,open]=useState(''),[frame,paint]=useState(''),[error,fail]=useState('');
+  const [draft,setDraft]=useState(''),[address,open]=useState(''),[nonce,retry]=useState(0),[frame,paint]=useState(''),[error,fail]=useState('');
   useEffect(()=>{
     let live=true;
     const active=()=>live;
@@ -19,7 +19,12 @@ export function BrowserPreviewPanel({workspaceId}: {workspaceId:string}) {
       release=resource.release;
       const ws=socket=new WebSocket(resource.url);let id=0;
       const send=(method:string,params:object)=>ws.send(JSON.stringify({id:++id,method,params}));
-      ws.onopen=()=>{if(active())send('Page.startScreencast',{format:'jpeg',quality:72,maxWidth:1440,maxHeight:900});};
+      ws.onopen=()=>{
+        if(!active())return;
+        send('Page.enable',{});
+        send('Page.navigate',{url:address});
+        send('Page.startScreencast',{format:'jpeg',quality:72,maxWidth:1440,maxHeight:900});
+      };
       ws.onmessage=event=>{
         if(!active())return;
         try {
@@ -36,12 +41,12 @@ export function BrowserPreviewPanel({workspaceId}: {workspaceId:string}) {
       ws.onerror=ws.onclose=()=>lost('实时视图已断开，请重新打开。');
     }).catch(e=>lost(String(e)));
     return ()=>{live=false;close();};
-  },[workspaceId,address]);
+  },[workspaceId,address,nonce]);
   return <section data-slot="browser-preview" className="grid gap-3">
     <h2 className="text-lg font-semibold">指纹浏览器 · 只读实时视图</h2>
-    <form className="flex gap-2" onSubmit={e=>{e.preventDefault();open(draft.trim());}}>
+    <form className="flex gap-2" onSubmit={e=>{e.preventDefault();open(draft.trim());retry(n=>n+1);}}>
       <Input type="url" required aria-label="网页地址" value={draft} onChange={e=>setDraft(e.target.value)} placeholder="https://…"/>
-      <Button type="submit" disabled={!draft || draft===address}>打开</Button></form>
+      <Button type="submit" disabled={!draft || (draft===address && !error)}>打开</Button></form>
     {address && <Button onClick={()=>open('')}>关闭并回收目标</Button>}
     {error?<p role="alert">{error}</p>:frame?<img src={frame} alt="隔离浏览器当前页面的实时画面" className="max-w-full"/>:
       address && <p role="status">正在等待首帧…</p>}

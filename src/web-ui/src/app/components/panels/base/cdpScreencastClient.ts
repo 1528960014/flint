@@ -90,18 +90,39 @@ export class CdpScreencastClient {
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
+      let settled = false;
 
-      function handleOpen() {
-        ws.removeEventListener('error', handleInitError);
-        resolve();
-      }
-      function handleInitError() {
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(handshakeTimer);
         ws.removeEventListener('open', handleOpen);
-        reject(new Error('无法连接到指纹浏览器 CDP WebSocket'));
-      }
+        ws.removeEventListener('error', handleInitError);
+        ws.removeEventListener('close', handleInitClose);
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      };
+
+      const handleOpen = () => finish();
+      const handleInitError = () => finish(new Error('无法连接到指纹浏览器 CDP WebSocket'));
+      const handleInitClose = () =>
+        finish(new Error(this.disposed ? 'CDP client disposed' : '指纹浏览器 CDP WebSocket 在握手阶段已关闭'));
+
+      const handshakeTimer = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+          // Ignore close failures on timed-out handshake
+        }
+        finish(new Error('连接指纹浏览器 CDP WebSocket 超时'));
+      }, 15_000);
 
       ws.addEventListener('open', handleOpen, { once: true });
       ws.addEventListener('error', handleInitError, { once: true });
+      ws.addEventListener('close', handleInitClose, { once: true });
 
       ws.addEventListener('message', event => {
         this.handleMessage(String(event.data ?? ''));
@@ -344,6 +365,10 @@ export class CdpScreencastClient {
     this.disposed = true;
     const ws = this.ws;
     this.ws = null;
+    for (const call of this.pending.values()) {
+      call.reject(new Error('CDP client disposed'));
+    }
+    this.pending.clear();
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(JSON.stringify({ id: this.nextId++, method: 'Page.stopScreencast', params: {} }));
@@ -354,6 +379,5 @@ export class CdpScreencastClient {
     } else if (ws && ws.readyState === WebSocket.CONNECTING) {
       ws.close();
     }
-    this.pending.clear();
   }
 }

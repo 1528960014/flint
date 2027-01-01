@@ -971,3 +971,124 @@ test('W3C WebDriver BiDi string error frames surface real code/message and mid-h
     await server.close();
   }
 });
+
+test('concurrent ensure() coalesces into one socket/session and reconnect re-applies data_only intercepts', async () => {
+  let active = 0;
+  let intercepts = 0;
+  const server = await startWispServer({
+    'session.new': async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      if (active >= 1) {
+        throw Object.assign(new Error('Maximum number of active sessions'), { bidiError: 'session not created' });
+      }
+      active++;
+      return { sessionId: 'coalesced-sess-' + active, capabilities: {} };
+    },
+    'session.end': async () => { active = 0; return {}; },
+    'network.addIntercept': async () => ({ intercept: 'int-' + (++intercepts) }),
+  });
+  try {
+    const client = new wisp.WispBiDi({ url: server.url, idleTimeoutMs: 0 });
+    const [a, b] = await Promise.all([client.ensure(), client.ensure()]);
+    assert.equal(server.state.sockets, 1, 'concurrent ensure() must share one WebSocket');
+    assert.equal(a.sessionId, b.sessionId);
+
+    await client.setResourcePolicy('data_only');
+    assert.equal(intercepts, 1);
+
+    // Simulate transport drop and reconnect.
+    active = 0;
+    await server.close();
+    const server2 = await startWispServer({
+      'session.new': async () => ({ sessionId: 'reconnected-sess', capabilities: {} }),
+      'network.addIntercept': async () => ({ intercept: 'int-' + (++intercepts) }),
+    });
+    try {
+      client.url = server2.url;
+      await until(() => client.sessionId === undefined, 2000);
+      await client.ensure();
+      assert.equal(intercepts, 2, 'reconnect must re-register data_only intercept on the new BiDi session');
+      await client.close();
+    } finally {
+      await server2.close();
+    }
+  } finally {
+    await server.close().catch(() => {});
+  }
+});
+
+test('wisp-client page.url() tracks active tab without shadowing TypeError and tapRead() cursor never skips entries', async () => {
+  const wispClient = require('../lib/wisp-client');
+  const tabs = [
+    { context: 'ctx-1', url: 'https://example.test/tab1', children: [] },
+    { context: 'ctx-2', url: 'https://example.test/tab2', children: [] },
+  ];
+  const server = await startWispServer({
+    'browsingContext.getTree': async params => {
+      if (params.root) {
+        const hit = tabs.find(t => t.context === params.root);
+        return { contexts: hit ? [hit] : [] };
+      }
+      return { contexts: tabs };
+    },
+  });
+  try {
+    const page = await wispClient.connect(server.url);
+    try {
+      await page.useTab('tab2');
+      assert.equal(await page.url(), 'https://example.test/tab2');
+
+      await page.tapStart({ patterns: ['api.example.test'], limit: 10 });
+      server.emit('network.responseCompleted', { request: { request: 'r1', url: 'https://api.example.test/1', method: 'GET' }, response: { status: 200 } });
+      server.emit('network.responseCompleted', { request: { request: 'r2', url: 'https://api.example.test/2', method: 'GET' }, response: { status: 200 } });
+      await until(() => page.raw.tap.entries.length === 2);
+
+      const p1 = await page.tapRead({ after: 0, limit: 1 });
+      assert.deepEqual(p1.entries.map(e => e.requestId), ['r1']);
+      const p2 = await page.tapRead({ after: p1.next, limit: 10 });
+      assert.deepEqual(p2.entries.map(e => e.requestId), ['r2']);
+
+      server.emit('network.responseCompleted', { request: { request: 'r3', url: 'https://api.example.test/3', method: 'GET' }, response: { status: 200 } });
+      await until(() => page.raw.tap.entries.length === 3);
+      const p3 = await page.tapRead({ after: p2.next, limit: 10 });
+      assert.deepEqual(p3.entries.map(e => e.requestId), ['r3']);
+    } finally {
+      await page.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test('wisp-http unwraps W3C BiDi BytesValue cookies and script-web retries late elements on Wisp', async () => {
+  assert.equal(
+    wispHttp.cookieHeader([
+      { name: 'plain', value: 'v1' },
+      { name: 'bidi_str', value: { type: 'string', value: 'v2' } },
+      { name: 'bidi_b64', value: { type: 'base64', value: Buffer.from('v3').toString('base64') } },
+    ]),
+    'plain=v1; bidi_str=v2; bidi_b64=v3',
+  );
+
+  const server = await startWispServer();
+  const home = tempHome();
+  try {
+    await withEnv({ FLINT_WISP_BIDI_URL: server.url, AGENT_DESKTOP_HOME: home.home }, async () => {
+      const { web } = createWeb({
+        call: () => { throw new Error('binary must not be called on Wisp'); },
+        step: async (_name, _subject, run) => run(),
+      });
+      // Element appears asynchronously after 120ms — must retry instead of failing with `has no "find" command`.
+      setTimeout(() => {
+        server.state.elements.push({ tagName: 'BUTTON', text: '延迟按钮', attrs: {}, clicks: 0 });
+      }, 120);
+      await web.click('延迟按钮', { timeout: 2000 });
+      const btn = server.state.elements.find(e => e.text === '延迟按钮');
+      assert.equal(btn?.clicks, 1);
+    });
+  } finally {
+    home.drop();
+    await wisp.closeAll();
+    await server.close();
+  }
+});

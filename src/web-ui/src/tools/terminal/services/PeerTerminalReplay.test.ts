@@ -282,5 +282,17 @@ describe('PeerTerminalReplay', () => {
       tracked.follow(0);
       expect(events).toEqual([{ type: 'Error', payload: { session_id: 't1', message: 'older OpenBitFun version' } }]);
     });
+
+    it('clears a pre-catchup sync error once onSessionReady recovers the stream', async () => {
+      mocks.invoke.mockResolvedValueOnce(page('recovered', 9));
+      tracked.start();
+      [...mocks.syncError].forEach(listener =>
+        listener({ sessionId: 'terminal-t1', targetDeviceId: 'peer-cli', message: 'transient sync blip' }),
+      );
+      ready();
+      tracked.follow(0);
+      await flush();
+      expect(events).toEqual([{ type: 'Data', payload: { session_id: 't1', data: 'recovered' } }]);
+    });
   });
 });

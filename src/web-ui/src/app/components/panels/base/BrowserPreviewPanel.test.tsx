@@ -140,14 +140,44 @@ describe('CdpScreencastClient', () => {
     expect(computeCdpModifiers({ altKey: true, ctrlKey: true, shiftKey: true })).toBe(1 | 2 | 8);
     expect(computeCdpModifiers({ metaKey: true })).toBe(4);
   });
+
+  it('rejects connect when the WebSocket closes before opening and rejects pending calls on dispose', async () => {
+    const client = new CdpScreencastClient('ws://127.0.0.1:9333/devtools/page/preclose', {
+      onFrame: () => {},
+    });
+    const pendingConnect = client.connect({ width: 800, height: 600 });
+    const ws1 = FakeWebSocket.instances[0];
+    ws1.close();
+    await expect(pendingConnect).rejects.toThrow();
+
+    const client2 = new CdpScreencastClient('ws://127.0.0.1:9333/devtools/page/pending', {
+      onFrame: () => {},
+    });
+    const connect2 = client2.connect({ width: 800, height: 600 });
+    const ws2 = FakeWebSocket.instances[1];
+    ws2.open();
+    await connect2;
+    // Override send so the next RPC stays pending until dispose().
+    ws2.send = () => {};
+    const inflight = client2.send('Page.reload');
+    client2.dispose();
+    await expect(inflight).rejects.toThrow('CDP client disposed');
+  });
 });
 
+const browserApiMocks = vi.hoisted(() => ({
+  getStatus: vi.fn().mockResolvedValue({ installed: false, enabled: false }),
+  openPreviewTarget: vi.fn(),
+  closePreviewTarget: vi.fn().mockResolvedValue(true),
+  launchProfile: vi.fn(),
+}));
+
 vi.mock('@/infrastructure/api/service-api/FingerprintBrowserAPI', () => ({
-  fingerprintBrowserAPI: {
-    getStatus: vi.fn().mockResolvedValue({ installed: false, enabled: false }),
-    openPreviewTarget: vi.fn(),
-    launchProfile: vi.fn(),
-  },
+  fingerprintBrowserAPI: browserApiMocks,
+}));
+
+vi.mock('@/infrastructure/runtime', () => ({
+  isDesktopRuntime: () => true,
 }));
 
 vi.mock('@/infrastructure/api/service-api/SystemAPI', () => ({
@@ -178,6 +208,7 @@ describe('BrowserPreviewPanel iframe fallback', () => {
   });
 
   it('renders iframe directly for localhost URLs without external hint', async () => {
+    browserApiMocks.getStatus.mockResolvedValueOnce({ installed: false, enabled: false });
     await act(async () => {
       root.render(<BrowserPreviewPanel url="http://127.0.0.1:18086/readyz" />);
     });
@@ -186,5 +217,68 @@ describe('BrowserPreviewPanel iframe fallback', () => {
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute('src')).toBe('http://127.0.0.1:18086/readyz');
     expect(container.querySelector('.openbitfun-browser-preview__hint')).toBeNull();
+  });
+
+  it('stays in iframe mode when Camoufox is the active engine instead of probing CDP', async () => {
+    browserApiMocks.openPreviewTarget.mockClear();
+    browserApiMocks.getStatus.mockResolvedValueOnce({
+      installed: true,
+      enabled: true,
+      engine: 'camoufox',
+    });
+    await act(async () => {
+      root.render(<BrowserPreviewPanel url="https://example.test/" />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('iframe')).not.toBeNull();
+    expect(browserApiMocks.openPreviewTarget).not.toHaveBeenCalled();
+  });
+
+  it('closes the allocated preview target on unmount when Chromium live preview is active', async () => {
+    const originalWs = globalThis.WebSocket;
+    FakeWebSocket.instances = [];
+    // @ts-expect-error test double
+    globalThis.WebSocket = FakeWebSocket;
+    try {
+      browserApiMocks.closePreviewTarget.mockClear();
+      browserApiMocks.getStatus.mockResolvedValueOnce({
+        installed: true,
+        enabled: true,
+        engine: 'chromium',
+      });
+      browserApiMocks.openPreviewTarget.mockResolvedValueOnce({
+        profileId: 'agent-default',
+        cdpPort: 9333,
+        cdpUrl: 'http://127.0.0.1:9333',
+        targetId: 'target-leak-check',
+        pageWsUrl: 'ws://127.0.0.1:9333/devtools/page/target-leak-check',
+        url: 'https://example.test/',
+        title: 'Example',
+      });
+
+      await act(async () => {
+        root.render(<BrowserPreviewPanel url="https://example.test/" />);
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(browserApiMocks.openPreviewTarget).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        root.unmount();
+      });
+      expect(browserApiMocks.closePreviewTarget).toHaveBeenCalledWith(
+        'agent-default',
+        'target-leak-check',
+      );
+      root = createRoot(container);
+    } finally {
+      globalThis.WebSocket = originalWs;
+    }
   });
 });

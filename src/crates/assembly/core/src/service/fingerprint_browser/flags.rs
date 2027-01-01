@@ -12,7 +12,7 @@ pub const VALID_DISABLE_SPOOFING_ITEMS: [&str; 5] =
 
 /// Trusted Flint desktop WebView origins permitted to attach to loopback CDP
 /// endpoints for live in-app Screencast preview (`BrowserPreviewPanel`).
-pub const TRUSTED_CDP_ORIGINS: &str = "http://openbitfun-ui.localhost,https://openbitfun-ui.localhost,openbitfun-ui://localhost,http://tauri.localhost,https://tauri.localhost,tauri://localhost,http://localhost:1422,http://127.0.0.1:1422";
+pub const TRUSTED_CDP_ORIGINS: &str = "flint://app,http://openbitfun-ui.localhost,https://openbitfun-ui.localhost,openbitfun-ui://localhost,http://tauri.localhost,https://tauri.localhost,tauri://localhost,http://localhost:1422,http://127.0.0.1:1422,http://localhost:1423,http://127.0.0.1:1423";
 
 pub fn host_default_platform() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -51,7 +51,8 @@ pub fn sanitize_disable_spoofing(items: &[String]) -> Vec<String> {
 }
 
 fn has_control_or_newline(s: &str) -> bool {
-    s.chars().any(|c| c.is_control() || matches!(c, '\r' | '\n'))
+    s.chars()
+        .any(|c| c.is_control() || matches!(c, '\r' | '\n'))
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
@@ -380,16 +381,10 @@ pub fn build_slipwing_browser_env_for_engine(
         BrowserEngineKind::Camoufox => {
             let mut env = vec![
                 ("FLINT_WISP_ENGINE".to_string(), "camoufox".to_string()),
-                (
-                    "FLINT_WISP_PROFILE_ID".to_string(),
-                    profile.id.clone(),
-                ),
+                ("FLINT_WISP_PROFILE_ID".to_string(), profile.id.clone()),
             ];
             if let Some(port) = bidi_port {
-                env.push((
-                    "FLINT_WISP_BIDI_URL".to_string(),
-                    bidi_url_for_port(port),
-                ));
+                env.push(("FLINT_WISP_BIDI_URL".to_string(), bidi_url_for_port(port)));
             }
             env
         }
@@ -472,7 +467,11 @@ mod tests {
         assert!(direct.contains(&"--remote-debugging-port=9222".to_string()));
         assert!(direct
             .iter()
-            .any(|arg| arg.starts_with("--remote-allow-origins=http://openbitfun-ui.localhost")));
+            .any(|arg| arg.starts_with("--remote-allow-origins=")
+                && arg.contains("flint://app")
+                && arg.contains("http://openbitfun-ui.localhost")
+                && arg.contains("http://localhost:1423")
+                && arg.contains("http://127.0.0.1:1423")));
         assert!(direct.contains(&"--headless=new".to_string()));
         assert_eq!(
             direct.last().map(String::as_str),
@@ -615,18 +614,30 @@ mod tests {
         assert!(config_json.len() > 2048);
 
         let env = encode_camou_config_env(&config_json);
-        assert!(env.len() >= 2, "oversized config splits into CAMOU_CONFIG_1..N");
+        assert!(
+            env.len() >= 2,
+            "oversized config splits into CAMOU_CONFIG_1..N"
+        );
         for (idx, (name, chunk)) in env.iter().enumerate() {
             assert_eq!(name.as_str(), format!("CAMOU_CONFIG_{}", idx + 1));
             assert!(chunk.len() <= 2048, "chunk {idx} exceeds 2 KiB");
-            assert!(std::str::from_utf8(chunk.as_bytes()).is_ok(), "chunk split mid-char");
+            assert!(
+                std::str::from_utf8(chunk.as_bytes()).is_ok(),
+                "chunk split mid-char"
+            );
         }
         let joined: String = env.into_iter().map(|(_, v)| v).collect();
         assert_eq!(joined, config_json, "chunks concatenate back losslessly");
 
         // Small config: exactly one numbered chunk.
         let small = encode_camou_config_env("{\"fingerprint\":[1]}");
-        assert_eq!(small, vec![("CAMOU_CONFIG_1".to_string(), "{\"fingerprint\":[1]}".to_string())]);
+        assert_eq!(
+            small,
+            vec![(
+                "CAMOU_CONFIG_1".to_string(),
+                "{\"fingerprint\":[1]}".to_string()
+            )]
+        );
         assert!(encode_camou_config_env("").is_empty());
     }
 
@@ -663,7 +674,9 @@ mod tests {
             Some("ws://127.0.0.1:9333/session")
         );
         assert_eq!(
-            camoufox_map.get("FLINT_WISP_PROFILE_ID").map(String::as_str),
+            camoufox_map
+                .get("FLINT_WISP_PROFILE_ID")
+                .map(String::as_str),
             Some("agent-default")
         );
         assert!(!camoufox_map.contains_key("AGENT_BROWSER_EXECUTABLE_PATH"));
@@ -727,7 +740,9 @@ mod tests {
         profile.proxy_server = Some("http://127.0.0.1:7890\n--evil".to_string());
 
         let flags = build_fingerprint_flags(&profile);
-        assert!(flags.iter().all(|f| !f.contains('\n') && !f.contains('\r') && !f.contains('\0')));
+        assert!(flags
+            .iter()
+            .all(|f| !f.contains('\n') && !f.contains('\r') && !f.contains('\0')));
         assert!(!flags.iter().any(|f| f.contains("--gpu-launcher")));
         assert!(!flags.iter().any(|f| f.contains("--load-extension")));
         assert!(!flags.iter().any(|f| f.contains("--no-sandbox")));
@@ -739,7 +754,9 @@ mod tests {
         assert!(!env_map.contains_key("AGENT_BROWSER_PROXY"));
         let args = env_map.get("AGENT_BROWSER_ARGS").unwrap();
         assert!(!args.lines().any(|line| line.starts_with("--gpu-launcher")));
-        assert!(args.lines().any(|line| line == "--disable-spoofing=gpu,canvas"));
+        assert!(args
+            .lines()
+            .any(|line| line == "--disable-spoofing=gpu,canvas"));
     }
 
     #[test]
@@ -747,7 +764,11 @@ mod tests {
         let profile = sample_profile();
 
         // Allowed URLs get separated with `--`
-        for allowed in ["https://example.com/a?b=1", "http://127.0.0.1:8080", "about:blank"] {
+        for allowed in [
+            "https://example.com/a?b=1",
+            "http://127.0.0.1:8080",
+            "about:blank",
+        ] {
             let args = build_chromium_launch_args(
                 &profile,
                 &PathBuf::from("C:/tmp/profile"),
@@ -778,9 +799,14 @@ mod tests {
                 false,
                 Some(blocked),
             );
-            assert!(!args.iter().any(|a| a == blocked), "blocked URL leaked: {blocked}");
+            assert!(
+                !args.iter().any(|a| a == blocked),
+                "blocked URL leaked: {blocked}"
+            );
             assert!(!args.contains(&"--".to_string()));
-            assert!(args.iter().any(|a| a.starts_with("--disable-spoofing=") && a.contains("canvas")));
+            assert!(args
+                .iter()
+                .any(|a| a.starts_with("--disable-spoofing=") && a.contains("canvas")));
         }
     }
 }

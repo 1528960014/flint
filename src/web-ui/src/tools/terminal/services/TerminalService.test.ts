@@ -340,6 +340,39 @@ describe('TerminalService device surface switching', () => {
       await service.disconnect();
       expect(replayMock.created[1].close).toHaveBeenCalledTimes(1);
     });
+
+    it('does not remove a newly registered listener when a stale unsubscribe runs after SessionDestroyed', async () => {
+      let emitTerminalEvent: ((payload: unknown) => void) | null = null;
+      listenMock.mockImplementation((_event: string, callback: (payload: unknown) => void) => {
+        emitTerminalEvent = callback;
+        return () => {};
+      });
+
+      const service = freshTerminalService();
+      await service.connect();
+
+      const oldListener = vi.fn();
+      const staleUnsubscribe = service.onSessionEvent('t-reuse', oldListener);
+      emitTerminalEvent?.({
+        type: 'SessionDestroyed',
+        payload: { session_id: 't-reuse' },
+      });
+
+      const newListener = vi.fn();
+      service.onSessionEvent('t-reuse', newListener);
+      // Old component unmounts after the session ID was recreated.
+      staleUnsubscribe();
+
+      emitTerminalEvent?.({
+        type: 'Data',
+        payload: { session_id: 't-reuse', data: 'still-live' },
+      });
+      expect(newListener).toHaveBeenCalledWith({
+        type: 'output',
+        sessionId: 't-reuse',
+        data: 'still-live',
+      });
+    });
   });
 
   describe('per-session serialized write queue', () => {

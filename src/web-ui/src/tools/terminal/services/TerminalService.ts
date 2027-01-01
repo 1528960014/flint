@@ -137,6 +137,7 @@ export class TerminalService {
       this.unlistenFn();
       this.unlistenFn = null;
     }
+    this.connectingPromise = null;
     this.streamScope = null;
     this.connected = false;
     this.unsubscribePeers?.();
@@ -295,7 +296,7 @@ export class TerminalService {
 
     return () => {
       listeners?.delete(callback);
-      if (listeners?.size === 0) {
+      if (listeners?.size === 0 && this.eventListeners.get(sessionId) === listeners) {
         this.eventListeners.delete(sessionId);
         this.reconcilePeerReplays();
       }

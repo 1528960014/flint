@@ -451,13 +451,10 @@ pub fn spawn_pty(
                 Ok(n) => {
                     let data = buffer[..n].to_vec();
 
-                    // Use try_send to avoid blocking
-                    if event_tx_read.try_send(PtyEvent::Data(data)).is_err() {
-                        // Channel full or closed
-                        if event_tx_read.is_closed() {
-                            break;
-                        }
-                        thread::sleep(std::time::Duration::from_millis(1));
+                    // Block on backpressure in this dedicated OS reader thread so burst output
+                    // is never silently dropped mid-UTF-8 / mid-ANSI sequence.
+                    if event_tx_read.blocking_send(PtyEvent::Data(data)).is_err() {
+                        break;
                     }
                 }
                 Err(e) => {

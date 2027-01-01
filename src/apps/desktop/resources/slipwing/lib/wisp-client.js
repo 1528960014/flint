@@ -86,7 +86,7 @@ async function connect(targetOrOptions, maybeOptions = {}) {
   }
 
   const page = {
-    url: () => client.url(),
+    url: () => client.currentUrl(),
     bidiUrl: url,
     raw: client,
     ensure: () => client.ensure(),

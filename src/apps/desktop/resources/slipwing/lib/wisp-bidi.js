@@ -184,26 +184,35 @@ class WispBiDi {
     this.#nextId = 0;
   }
 
-  #socket; #idleTimer; #nextId; #pending; #listeners; #intercepts; #subscribed;
+  #socket; #idleTimer; #nextId; #pending; #listeners; #intercepts; #subscribed; #connecting;
 
   /** Connects (or reconnects), opens the BiDi session and picks the tab to work in. */
   async ensure() {
     if (this.closed) throw new Error('The Wisp engine connection was closed and cannot be reused.');
     if (this.#socket && this.sessionId) { this.#touch(); return this.info(); }
-    await this.#open();
+    if (this.#connecting) return this.#connecting;
+    const connecting = (async () => {
+      await this.#open();
+      try {
+        const { sessionId } = await this.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
+        this.sessionId = sessionId;
+        this.#subscribed = await this.send('session.subscribe', { events: ['network.beforeRequestSent', 'network.responseCompleted'] }).then(() => true, () => false);
+        const { contexts } = await this.send('browsingContext.getTree', { maxDepth: 1 });
+        const tabs = contexts ?? [];
+        this.context = tabs[0]?.context ?? (await this.send('browsingContext.create', { type: 'tab', url: 'about:blank' })).context;
+        if (this.resourcePolicy === 'data_only') await this.#applyPolicy('data_only').catch(() => {});
+        this.#touch();
+        return this.info(tabs.length);
+      } catch (err) {
+        await this.close().catch(() => {});
+        throw err;
+      }
+    })();
+    this.#connecting = connecting;
     try {
-      const { sessionId } = await this.send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
-      this.sessionId = sessionId;
-      this.#subscribed = await this.send('session.subscribe', { events: ['network.beforeRequestSent', 'network.responseCompleted'] }).then(() => true, () => false);
-      const { contexts } = await this.send('browsingContext.getTree', { maxDepth: 1 });
-      const tabs = contexts ?? [];
-      this.context = tabs[0]?.context ?? (await this.send('browsingContext.create', { type: 'tab', url: 'about:blank' })).context;
-      if (this.resourcePolicy === 'data_only') await this.#applyPolicy('data_only').catch(() => {});
-      this.#touch();
-      return this.info(tabs.length);
-    } catch (err) {
-      await this.close().catch(() => {});
-      throw err;
+      return await connecting;
+    } finally {
+      if (this.#connecting === connecting) this.#connecting = undefined;
     }
   }
 
@@ -291,7 +300,13 @@ class WispBiDi {
     return fromRemoteValue(result?.result);
   }
 
-  async url() { await this.ensure(); return (await this.send('browsingContext.getTree', { maxDepth: 0 })).contexts?.[0]?.url; }
+  async currentUrl() {
+    await this.ensure();
+    const params = this.context ? { maxDepth: 0, root: this.context } : { maxDepth: 0 };
+    const { contexts } = await this.send('browsingContext.getTree', params);
+    const active = this.context ? contexts?.find(c => c.context === this.context) : undefined;
+    return (active ?? contexts?.[0])?.url;
+  }
 
   async screenshot({ context = this.context, timeout = 30000 } = {}) {
     await this.ensure();
@@ -340,7 +355,8 @@ class WispBiDi {
   async tapRead({ limit = 50, after = 0, withBody = false } = {}) {
     await this.ensure();
     const from = Math.max(0, Number(after) || 0);
-    const picked = this.tap.entries.filter(entry => entry.seq > from).slice(-Math.min(Math.max(1, Number(limit) || 50), 500));
+    const max = Math.min(Math.max(1, Number(limit) || 50), 500);
+    const picked = this.tap.entries.filter(entry => entry.seq > from).slice(0, max);
     const entries = [];
     for (const entry of picked) {
       const one = { ...entry };
@@ -353,7 +369,7 @@ class WispBiDi {
       }
       entries.push(one);
     }
-    return { entries, next: entries.length ? entries[entries.length - 1].seq + 1 : from, dropped: this.tap.dropped, capturing: this.tap.on };
+    return { entries, next: entries.length ? entries[entries.length - 1].seq : from, dropped: this.tap.dropped, capturing: this.tap.on };
   }
 
   async tapClear() {
@@ -445,13 +461,28 @@ class WispBiDi {
     const socket = new WebSocket(this.url);
     this.#socket = socket;
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { try { socket.close(); } catch { /* Never opened. */ } reject(new Error('The Wisp engine at ' + this.url + ' did not answer within ' + this.connectTimeoutMs + ' ms.')); }, this.connectTimeoutMs);
-      socket.onopen = () => { clearTimeout(timer); resolve(); };
-      socket.onerror = () => { clearTimeout(timer); reject(new Error('The Wisp engine refused the connection at ' + this.url + '.')); };
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const timer = setTimeout(() => {
+        try { socket.close(); } catch { /* Never opened. */ }
+        finish(reject, new Error('The Wisp engine at ' + this.url + ' did not answer within ' + this.connectTimeoutMs + ' ms.'));
+      }, this.connectTimeoutMs);
+      socket.onopen = () => finish(resolve);
+      socket.onerror = () => finish(reject, new Error('The Wisp engine refused the connection at ' + this.url + '.'));
       socket.onmessage = ({ data }) => this.#receive(String(data));
       socket.onclose = () => {
-        clearTimeout(timer);
-        if (this.#socket === socket) this.#socket = undefined;
+        finish(reject, new Error('The Wisp engine closed the connection before opening at ' + this.url + '.'));
+        if (this.#socket === socket) {
+          this.#socket = undefined;
+          this.sessionId = undefined;
+          this.context = undefined;
+          this.#intercepts = [];
+        }
         for (const pending of this.#pending.values()) pending.reject(new Error('The Wisp engine connection closed waiting for ' + pending.method + '.'));
         this.#pending.clear();
       };

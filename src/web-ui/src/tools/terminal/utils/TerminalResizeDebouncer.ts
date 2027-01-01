@@ -108,6 +108,7 @@ export class TerminalResizeDebouncer {
     const currentRows = terminal.rows;
 
     if (cols === currentCols && rows === currentRows) {
+      this.clearPendingLocalResize();
       return;
     }
 
@@ -147,7 +148,9 @@ export class TerminalResizeDebouncer {
         }
       }
       if (colsChanged) {
-        this.debounceXtermResizeX(cols, rows);
+        this.debounceXtermResizeX();
+      } else {
+        this.clearPendingLocalResize();
       }
     } else {
       const opts = this.options as LegacyResizeDebounceOptions;
@@ -157,7 +160,9 @@ export class TerminalResizeDebouncer {
       }
 
       if (colsChanged) {
-        this.debounceResizeXLegacy(cols);
+        this.debounceResizeXLegacy();
+      } else {
+        this.clearPendingLocalResize();
       }
     }
   }
@@ -226,7 +231,7 @@ export class TerminalResizeDebouncer {
     }
   }
 
-  private debounceXtermResizeX(cols: number, rows: number): void {
+  private debounceXtermResizeX(): void {
     if (this.resizeXTimeoutId !== null) {
       clearTimeout(this.resizeXTimeoutId);
     }
@@ -235,8 +240,14 @@ export class TerminalResizeDebouncer {
       this.resizeXTimeoutId = null;
       if (!this.disposed && this.isNewApi) {
         const opts = this.options as ResizeDebounceOptions;
-        if (opts.onXtermResize(cols, rows)) {
-          this.scheduleBackendResize(cols, rows);
+        const targetCols = this.latestCols;
+        const targetRows = this.latestRows;
+        const terminal = opts.getTerminal();
+        if (terminal && terminal.cols === targetCols && terminal.rows === targetRows) {
+          return;
+        }
+        if (opts.onXtermResize(targetCols, targetRows)) {
+          this.scheduleBackendResize(targetCols, targetRows);
         }
       }
     }, RESIZE_X_DEBOUNCE_MS);
@@ -263,7 +274,7 @@ export class TerminalResizeDebouncer {
     }, BACKEND_RESIZE_DEBOUNCE_MS);
   }
 
-  private debounceResizeXLegacy(cols: number): void {
+  private debounceResizeXLegacy(): void {
     if (this.resizeXTimeoutId !== null) {
       clearTimeout(this.resizeXTimeoutId);
     }
@@ -272,7 +283,7 @@ export class TerminalResizeDebouncer {
       this.resizeXTimeoutId = null;
       if (!this.disposed && !this.isNewApi) {
         const opts = this.options as LegacyResizeDebounceOptions;
-        opts.onResizeX(cols);
+        opts.onResizeX(this.latestCols);
       }
     }, RESIZE_X_DEBOUNCE_MS);
   }
@@ -325,7 +336,7 @@ export class TerminalResizeDebouncer {
     }
   }
 
-  private clearPendingJobs(): void {
+  private clearPendingLocalResize(): void {
     if (this.resizeXTimeoutId !== null) {
       clearTimeout(this.resizeXTimeoutId);
       this.resizeXTimeoutId = null;
@@ -340,6 +351,10 @@ export class TerminalResizeDebouncer {
       cancelIdleCallback(this.resizeYIdleCallbackId);
       this.resizeYIdleCallbackId = null;
     }
+  }
+
+  private clearPendingJobs(): void {
+    this.clearPendingLocalResize();
 
     if (this.backendResizeTimeoutId !== null) {
       clearTimeout(this.backendResizeTimeoutId);

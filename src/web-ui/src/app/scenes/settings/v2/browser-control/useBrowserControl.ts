@@ -103,12 +103,14 @@ export function useBrowserControl() {
     };
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { preserveError?: boolean }) => {
     if (!isDesktop) return;
     const seq = ++refreshSeq.current;
     if (mountedRef.current) {
       setStatusLoading(true);
-      setInlineError(null);
+      if (!options?.preserveError) {
+        setInlineError(null);
+      }
     }
     try {
       const res = await api.invoke<ComputerUseStatusPayload>('computer_use_get_status');
@@ -176,7 +178,7 @@ export function useBrowserControl() {
       setSlipwing(next);
     } catch (error) {
       setInlineError(formatError(error));
-      await refresh();
+      await refresh({ preserveError: true });
       throw error;
     } finally {
       setBusy(false);
@@ -241,7 +243,7 @@ export function useBrowserControl() {
       setSlipwing(next);
     } catch (error) {
       setInlineError(formatError(error));
-      await refresh();
+      await refresh({ preserveError: true });
     } finally {
       setConnectPending(false);
       setBusy(false);
@@ -264,7 +266,7 @@ export function useBrowserControl() {
     } catch (error) {
       if (!mountedRef.current) return;
       setInlineError(formatError(error));
-      await refresh();
+      await refresh({ preserveError: true });
     } finally {
       if (mountedRef.current) setBusy(false);
     }

@@ -58,6 +58,7 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalReturn {
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const serviceRef = useRef<TerminalService>(getTerminalService());
   const unsubscribeRef = useRef<(() => void) | null>(null);
@@ -131,50 +132,70 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalReturn {
 
         setSession(sessionInfo);
 
-        // Replay output history BEFORE subscribing to live events.
-        // This prevents overlap: history covers [past → now], events cover [now → future].
-        // If we subscribed first, events arriving between subscribe and getHistory would
-        // appear in both the event stream and the history buffer, causing duplicate output.
-        try {
-          const historyResponse = await service.getHistory(sessionId);
-          if (!cancelled) {
-            const replayEvents = historyResponse.events?.length
-              ? historyResponse.events
-              : historyResponse.data
-                ? [{
-                    cols: historyResponse.cols,
-                    rows: historyResponse.rows,
-                    data: historyResponse.data,
-                  }]
-                : [];
+        // Buffer non-output lifecycle events (exit/error/ready) that arrive while
+        // `getHistory` is in flight without registering a per-session listener yet
+        // (Peer Device Mode relies on `onSessionEvent` running after `getHistory`
+        // so `replayOffsets` is populated before cursor replay begins).
+        const bufferedLifecycle: TerminalEvent[] = [];
+        const unwatchLifecycle = service.onEvent((ev) => {
+          if (ev.sessionId === sessionId && ev.type !== 'output') {
+            bufferedLifecycle.push(ev);
+          }
+        });
 
-            if (replayEvents.length > 0) {
-              if (onReplayRef.current) {
-                onReplayRef.current(replayEvents);
-              } else {
-                replayEvents.forEach((event) => {
-                  onHistoryDimsRef.current?.(event.cols, event.rows);
-                  if (event.data) {
-                    onOutputRef.current?.(event.data);
-                  }
-                });
+        try {
+          // Replay output history BEFORE subscribing to live events.
+          // This prevents overlap: history covers [past → now], events cover [now → future].
+          // If we subscribed first, events arriving between subscribe and getHistory would
+          // appear in both the event stream and the history buffer, causing duplicate output.
+          try {
+            const historyResponse = await service.getHistory(sessionId);
+            if (!cancelled) {
+              const replayEvents = historyResponse.events?.length
+                ? historyResponse.events
+                : historyResponse.data
+                  ? [{
+                      cols: historyResponse.cols,
+                      rows: historyResponse.rows,
+                      data: historyResponse.data,
+                    }]
+                  : [];
+
+              if (replayEvents.length > 0) {
+                if (onReplayRef.current) {
+                  onReplayRef.current(replayEvents);
+                } else {
+                  replayEvents.forEach((event) => {
+                    onHistoryDimsRef.current?.(event.cols, event.rows);
+                    if (event.data) {
+                      onOutputRef.current?.(event.data);
+                    }
+                  });
+                }
               }
             }
+          } catch (histErr) {
+            // History replay is optional — a failed fetch must not break the terminal.
+            log.warn('Failed to fetch terminal history', { sessionId, error: histErr });
           }
-        } catch (histErr) {
-          // History replay is optional — a failed fetch must not break the terminal.
-          log.warn('Failed to fetch terminal history', { sessionId, error: histErr });
+
+          if (cancelled) return;
+
+          // Subscribe to live events AFTER history replay to eliminate overlap.
+          const unsubscribe = service.onSessionEvent(sessionId, handleEvent);
+          if (cancelled) {
+            unsubscribe();
+            return;
+          }
+          unsubscribeRef.current = unsubscribe;
+        } finally {
+          unwatchLifecycle();
         }
 
-        if (cancelled) return;
-
-        // Subscribe to live events AFTER history replay to eliminate overlap.
-        const unsubscribe = service.onSessionEvent(sessionId, handleEvent);
-        if (cancelled) {
-          unsubscribe();
-          return;
+        for (const bufferedEvent of bufferedLifecycle) {
+          if (cancelled) return;
+          handleEvent(bufferedEvent);
         }
-        unsubscribeRef.current = unsubscribe;
 
         setIsLoading(false);
       } catch (err) {
@@ -196,7 +217,7 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalReturn {
         unsubscribeRef.current = null;
       }
     };
-  }, [sessionId, autoConnect, handleEvent]);
+  }, [sessionId, autoConnect, handleEvent, reconnectNonce]);
 
   const write = useCallback(async (data: string) => {
     try {
@@ -236,9 +257,17 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalReturn {
   }, [sessionId]);
 
   const refresh = useCallback(async () => {
+    // If the session previously failed to attach or is unsubscribed, re-run the
+    // full connect + history + subscribe sequence so clicking Retry recovers.
+    if (!unsubscribeRef.current || !serviceRef.current.isConnected()) {
+      setError(null);
+      setReconnectNonce((n) => n + 1);
+      return;
+    }
     try {
       const sessionInfo = await serviceRef.current.getSession(sessionId);
       setSession(sessionInfo);
+      setError(null);
     } catch (err) {
       log.error('Failed to refresh session', { sessionId, error: err });
       throw err;

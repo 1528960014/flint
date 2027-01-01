@@ -76,6 +76,7 @@ export class PeerTerminalReplay {
       }),
       remoteConnectAPI.onSessionReady(ready => {
         if (ready.sessionId !== this.streamId) return;
+        this.streamFailure = null;
         this.caughtUp = true;
         this.requestRead();
       }),

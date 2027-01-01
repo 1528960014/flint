@@ -25,11 +25,24 @@ function assertHttpUrl(url) {
   return parsed;
 }
 
+function cookieValueString(value) {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object' && typeof value.value === 'string') {
+    if (value.type === 'base64') return Buffer.from(value.value, 'base64').toString('utf8');
+    if (value.type === 'string' || value.type === undefined) return value.value;
+  }
+  return undefined;
+}
+
 /** The cookie array the Wisp engine reports, as one Cookie header. */
 function cookieHeader(cookies) {
   return (Array.isArray(cookies) ? cookies : [])
-    .filter(cookie => cookie && typeof cookie.name === 'string' && typeof cookie.value === 'string')
-    .map(cookie => cookie.name + '=' + cookie.value)
+    .map(cookie => {
+      if (!cookie || typeof cookie.name !== 'string') return undefined;
+      const value = cookieValueString(cookie.value);
+      return value === undefined ? undefined : cookie.name + '=' + value;
+    })
+    .filter(Boolean)
     .join('; ');
 }
 
@@ -115,7 +128,10 @@ async function download({ url, dir, filename, cookie, cookies, userAgent, refere
     if (!response.ok) throw new Error('The server answered ' + response.status + ' ' + response.statusText + ' for ' + target.pathname + '.');
     if (!response.body) throw new Error('The server sent no body for ' + target.pathname + '.');
     stream = createWriteStream(file);
+    let streamError = null;
+    stream.on('error', err => { streamError = err; });
     for await (const chunk of response.body) {
+      if (streamError) throw streamError;
       bytes += chunk.length ?? Buffer.byteLength(chunk);
       if (bytes > maxBytes) {
         controller.abort();
@@ -123,13 +139,18 @@ async function download({ url, dir, filename, cookie, cookies, userAgent, refere
       }
       if (!stream.write(chunk)) await once(stream, 'drain');
     }
+    if (streamError) throw streamError;
     stream.end();
     await once(stream, 'finish');
     if (bytes === 0) await unlink(file).catch(() => {});
     return { file, bytes, url: response.url || target.href, status: response.status };
   } catch (error) {
     // No partial file is ever left behind: close the handle first, or Windows refuses the unlink.
-    if (stream) { stream.destroy(); await once(stream, 'close').catch(() => {}); }
+    if (stream) {
+      const closedPromise = stream.closed ? Promise.resolve() : once(stream, 'close').catch(() => {});
+      stream.destroy();
+      await closedPromise;
+    }
     await unlink(file).catch(() => {});
     if (controller.signal.aborted && error.code !== 'TOO_LARGE') throw new Error(controller.signal.reason?.message ?? 'The download was aborted.');
     throw error;

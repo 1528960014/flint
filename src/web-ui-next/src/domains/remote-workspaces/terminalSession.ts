@@ -56,10 +56,14 @@ export async function openRemotePty(
   let owned = false;
   let verified = false;
   let exited = false;
+  let exitCode: number | undefined;
   let closed = false;
   let afterOffset: number | undefined;
   let reading = false;
   let pending = false;
+  let writeBuffer = '';
+  let writing = false;
+  const TERMINAL_RESET = '\x1bc';
   const closeOwned = () => {
     if (owned && !closed) {
       closed = true;
@@ -67,6 +71,7 @@ export async function openRemotePty(
     }
   };
   const dispose = () => {
+    writeBuffer = '';
     lifetime.abort();
     verified = false;
     signal.removeEventListener('abort', dispose);
@@ -75,6 +80,33 @@ export async function openRemotePty(
   };
   const fail = () => {
     if (!lifetime.signal.aborted) { dispose(); observer.failed(); }
+  };
+  const finishClosed = () => {
+    if (lifetime.signal.aborted) return;
+    const alreadyExited = exited;
+    exited = true;
+    dispose();
+    if (!alreadyExited) observer.ended(exitCode);
+  };
+  const enqueueWrite = (data: string) => {
+    if (!data || !verified || exited || lifetime.signal.aborted) return;
+    writeBuffer += data;
+    if (writing) return;
+    writing = true;
+    const flushWrites = async () => {
+      try {
+        while (writeBuffer && verified && !exited && !lifetime.signal.aborted) {
+          const chunk = writeBuffer;
+          writeBuffer = '';
+          await port.write(sessionId, chunk);
+        }
+      } catch {
+        fail();
+      } finally {
+        writing = false;
+      }
+    };
+    void flushWrites();
   };
   async function drain() {
     if (!verified) return;
@@ -92,12 +124,18 @@ export async function openRemotePty(
             (page.nextOffset < page.cursor && page.nextOffset === (afterOffset ?? 0))) {
           throw new Error('无效的远端 PTY 回放');
         }
-        if (page.data) observer.output(page.data);
+        const chunk = page.truncated ? `${TERMINAL_RESET}${page.data}` : page.data;
+        if (chunk) observer.output(chunk);
         afterOffset = page.nextOffset;
         pending ||= afterOffset < page.cursor;
       }
-    } catch { fail(); }
-    finally { reading = false; }
+    } catch {
+      if (closed) finishClosed();
+      else fail();
+    } finally {
+      reading = false;
+      if (closed && !lifetime.signal.aborted) finishClosed();
+    }
   }
 
   signal.addEventListener('abort', dispose, { once: true });
@@ -107,25 +145,36 @@ export async function openRemotePty(
     subscriptions.push(port.onExit((id, code) => {
       if (id !== sessionId || exited) return;
       exited = true;
-      observer.ended(code);
-      void drain();
+      exitCode = code;
+      if (verified) {
+        observer.ended(code);
+        void drain();
+      }
     }));
     subscriptions.push(port.onClosed(id => {
       if (id !== sessionId) return;
       closed = true;
-      dispose();
-      if (!exited) observer.ended();
+      if (verified) {
+        if (!reading) void drain();
+      } else {
+        // Defer teardown until `create` resolves if the shell exited cleanly right away.
+      }
     }));
     const created = await port.create(request);
     // An unscoped receipt, even with a PID, could describe a local shell.
     owned = created.id === sessionId;
     if (!matchesSshPty(created, request) || lifetime.signal.aborted) throw new Error('宿主没有确认所请求的远端终端');
     verified = true;
-    if (!created.alive && !exited) { exited = true; observer.ended(); }
+    if (exited) {
+      observer.ended(exitCode);
+    } else if (!created.alive) {
+      exited = true;
+      observer.ended();
+    }
     void drain();
     return {
       write(data: string) {
-        if (verified && !exited) void port.write(sessionId, data).catch(fail);
+        enqueueWrite(data);
       },
       resize(cols: number, rows: number) {
         if (verified && !exited && cols > 0 && rows > 0) void port.resize(sessionId, cols, rows).catch(fail);

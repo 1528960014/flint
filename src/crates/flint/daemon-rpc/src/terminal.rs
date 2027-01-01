@@ -1403,7 +1403,7 @@ fn graceful_exit_bytes(shell_type: &ShellType) -> &'static [u8] {
 
 struct InteractivePtySession {
     session_id: String,
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     pid: Option<u32>,
     master: SharedPtyMaster,
     writer: SharedPtyWriter,
@@ -1519,7 +1519,7 @@ impl InteractivePtySession {
         Ok(PtySpawnOutput {
             pty: Self {
                 session_id: spec.session_id.to_string(),
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 pid,
                 master: Arc::new(StdMutex::new(Some(pair.master))),
                 writer: Arc::new(StdMutex::new(Some(writer))),
@@ -1653,7 +1653,7 @@ impl InteractivePtySession {
         }
 
         let killer = Arc::clone(&self.killer);
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         let child_pid = self.pid;
         let _ = tokio::task::spawn_blocking(move || {
             #[cfg(windows)]
@@ -1671,6 +1671,24 @@ impl InteractivePtySession {
         if wait_for_exit_flag(exited, exit_notify, KILL_EXIT_WAIT).await {
             self.drop_handles().await;
             return;
+        }
+
+        // On Unix, portable-pty's ChildKiller::kill only sends SIGHUP; escalate to
+        // SIGKILL for shells/processes that ignore SIGHUP so handles & waiter threads
+        // are not leaked.
+        #[cfg(unix)]
+        if let Some(pid) = child_pid
+            .and_then(|p| i32::try_from(p).ok())
+            .filter(|&p| p > 0)
+        {
+            // SAFETY: signal only the child PID returned by portable-pty.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            if wait_for_exit_flag(exited, exit_notify, KILL_EXIT_WAIT).await {
+                self.drop_handles().await;
+                return;
+            }
         }
 
         // Dropping master closes ConPTY / PTY master handles so any blocked reader exits cleanly.
@@ -1991,6 +2009,10 @@ async fn wait_for_exit_flag(exited: &AtomicBool, exit_notify: &Notify, limit: Du
         return true;
     }
     let notified = exit_notify.notified();
+    tokio::pin!(notified);
+    // Register in Notify's waiter queue BEFORE re-checking `exited` so a concurrent
+    // `notify_waiters()` cannot fire in the gap and be lost forever.
+    notified.as_mut().enable();
     if exited.load(Ordering::Acquire) {
         return true;
     }
@@ -2071,6 +2093,7 @@ struct ManagedSession {
     pid: Option<u32>,
     created_at_ms: i64,
     meta: Mutex<SessionMeta>,
+    resize_gate: Mutex<()>,
     pty: Option<SessionPty>,
     has_shell_integration: AtomicBool,
     exited: AtomicBool,
@@ -2140,6 +2163,8 @@ impl ManagedSession {
                 pty.stop.cancel();
                 loop {
                     let done = self.exit_notify.notified();
+                    tokio::pin!(done);
+                    done.as_mut().enable();
                     if self.exited.load(Ordering::Acquire) {
                         break;
                     }
@@ -2462,11 +2487,28 @@ async fn pump_pty_session(
         process_pty_text(&session, &events, &mut osc, tail).await;
     }
 
-    drop(data_rx);
+    // Keep draining `data_rx` while dropping PTY handles so Windows ConPTY's
+    // `ClosePseudoConsole` never deadlocks on a full output pipe whose reader exited early.
     let killed = if let Some(SessionPty::Local(pty)) = &session.pty {
-        pty.drop_handles().await;
+        let drop_done = AtomicBool::new(false);
+        let drain_remaining = async {
+            while !drop_done.load(Ordering::Acquire) {
+                match timeout(Duration::from_millis(20), data_rx.recv()).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => {}
+                }
+            }
+        };
+        let drop_task = async {
+            pty.drop_handles().await;
+            drop_done.store(true, Ordering::Release);
+        };
+        tokio::join!(drop_task, drain_remaining);
+        drop(data_rx);
         pty.killed.load(Ordering::Acquire)
     } else {
+        drop(data_rx);
         false
     };
     finish_pty_session(&session, &events, exit_code.map(i64::from), killed).await;
@@ -2804,6 +2846,7 @@ impl TerminalManager {
                 acknowledged_chars: 0,
                 history: TerminalReplayHistory::default(),
             }),
+            resize_gate: Mutex::new(()),
             pty: Some(pty),
             has_shell_integration: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -3006,6 +3049,7 @@ impl TerminalManager {
             return Err("Terminal dimensions cols and rows must be greater than 0".to_string());
         }
         let session = self.require_session(session_id).await?;
+        let _resize_guard = session.resize_gate.lock().await;
         let (cols, rows) = if let Some(pty) = &session.pty {
             pty.resize(cols, rows).await?
         } else {
@@ -4897,6 +4941,7 @@ mod tests {
                         acknowledged_chars: 0,
                         history: TerminalReplayHistory::default(),
                     }),
+                    resize_gate: Mutex::new(()),
                     pty: None,
                     has_shell_integration: AtomicBool::new(false),
                     exited: AtomicBool::new(true),
@@ -5445,5 +5490,86 @@ mod tests {
                 shell.path
             );
         }
+    }
+
+    #[tokio::test]
+    async fn wait_for_exit_flag_does_not_miss_concurrent_notification() {
+        // Repeat many times to catch lost-wakeup races between checking `exited`
+        // and registering on `exit_notify`.
+        for _ in 0..200 {
+            let exited = Arc::new(AtomicBool::new(false));
+            let notify = Arc::new(Notify::new());
+            let exited_bg = Arc::clone(&exited);
+            let notify_bg = Arc::clone(&notify);
+            let setter = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                exited_bg.store(true, Ordering::Release);
+                notify_bg.notify_waiters();
+            });
+            let woke = wait_for_exit_flag(&exited, &notify, Duration::from_secs(2)).await;
+            setter.await.unwrap();
+            assert!(
+                woke,
+                "wait_for_exit_flag missed a concurrent exit notification"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_resize_serializes_pty_and_metadata_updates() {
+        let (router, manager, events) = build_test_router();
+        let created = router
+            .dispatch(
+                "terminal_create",
+                json!({
+                    "sessionId": "term-resize-race",
+                    "shellType": test_shell_type(),
+                    "cols": 80,
+                    "rows": 24
+                }),
+                events.clone(),
+            )
+            .await;
+        assert!(
+            created.error.is_none(),
+            "create failed: {:?}",
+            created.error
+        );
+
+        let sizes = [(90u16, 28u16), (110, 34), (132, 42), (100, 30)];
+        let mut join_set = tokio::task::JoinSet::new();
+        for &(cols, rows) in &sizes {
+            let manager = Arc::clone(&manager);
+            let events = events.clone();
+            join_set.spawn(async move {
+                manager
+                    .resize("term-resize-race", cols, rows, &events)
+                    .await
+            });
+        }
+        while let Some(joined) = join_set.join_next().await {
+            let res = joined.expect("resize task panicked");
+            assert!(res.is_ok(), "concurrent resize failed: {res:?}");
+        }
+
+        let snap = manager.get_session("term-resize-race").await.unwrap();
+        let sess_arc = manager.require_session("term-resize-race").await.unwrap();
+        let Some(SessionPty::Local(pty)) = &sess_arc.pty else {
+            panic!("expected a local PTY");
+        };
+        assert_eq!(
+            pty.size(),
+            (snap.cols, snap.rows),
+            "PTY size must match session metadata after concurrent resizes"
+        );
+
+        let close_resp = router
+            .dispatch(
+                "terminal_close",
+                json!({ "sessionId": "term-resize-race", "immediate": true }),
+                events,
+            )
+            .await;
+        assert!(close_resp.error.is_none());
     }
 }

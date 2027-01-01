@@ -10,15 +10,17 @@ use crate::remote_ssh::manager::SSHConnectionManager;
 use crate::remote_ssh::shell;
 use anyhow::Context;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use terminal_core::{spawn_pty, PtyEvent, SessionSource, ShellConfig, ShellType};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use tokio::time::{timeout, Duration};
 
 /// `pwd` can hang on some hosts (e.g. path resolution touching an unreachable `/`) while the shell still works;
 /// treat timeout the same as error and fall back to `~` for the initial `cd`.
 const REMOTE_PWD_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const REMOTE_SSH_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// RFC 4254 reports either an unsigned exit status, a signal (no numeric
 /// status), or neither. Never infer success from EOF or channel close.
@@ -113,8 +115,10 @@ enum PtyCommand {
 }
 
 struct ActiveHandle {
+    token: u64,
     output_tx: broadcast::Sender<Vec<u8>>,
     cmd_tx: mpsc::Sender<PtyCommand>,
+    close_tx: watch::Sender<bool>,
 }
 
 pub struct CreateSessionResult {
@@ -122,18 +126,26 @@ pub struct CreateSessionResult {
     pub output_rx: broadcast::Receiver<Vec<u8>>,
 }
 
+async fn wait_for_close(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&closed| closed).await;
+}
+
 pub struct RemoteTerminalManager {
     sessions: Arc<RwLock<HashMap<String, RemoteTerminalSession>>>,
+    session_tokens: Arc<RwLock<HashMap<String, u64>>>,
     ssh_manager: Arc<tokio::sync::RwLock<Option<SSHConnectionManager>>>,
     handles: Arc<RwLock<HashMap<String, ActiveHandle>>>,
+    next_token: Arc<AtomicU64>,
 }
 
 impl RemoteTerminalManager {
     pub fn new(ssh_manager: SSHConnectionManager) -> Self {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_tokens: Arc::new(RwLock::new(HashMap::new())),
             ssh_manager: Arc::new(tokio::sync::RwLock::new(Some(ssh_manager))),
             handles: Arc::new(RwLock::new(HashMap::new())),
+            next_token: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -264,6 +276,8 @@ impl RemoteTerminalManager {
         // broadcast for output, mpsc for commands to the owner task
         let (output_tx, output_rx) = broadcast::channel::<Vec<u8>>(1000);
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<PtyCommand>(100);
+        let (close_tx, mut close_rx) = watch::channel(false);
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
 
         let initial_cd = cwd.clone();
 
@@ -287,12 +301,18 @@ impl RemoteTerminalManager {
             sessions.insert(session_id.clone(), session.clone());
         }
         {
+            let mut tokens = self.session_tokens.write().await;
+            tokens.insert(session_id.clone(), token);
+        }
+        {
             let mut handles = self.handles.write().await;
             handles.insert(
                 session_id.clone(),
                 ActiveHandle {
+                    token,
                     output_tx: output_tx.clone(),
                     cmd_tx,
+                    close_tx,
                 },
             );
         }
@@ -302,6 +322,7 @@ impl RemoteTerminalManager {
         let task_session_id = session_id.clone();
         let task_handles = self.handles.clone();
         let task_sessions = self.sessions.clone();
+        let task_tokens = self.session_tokens.clone();
 
         tokio::spawn(async move {
             log::info!(
@@ -310,6 +331,7 @@ impl RemoteTerminalManager {
             );
 
             // cd to workspace directory silently (avoid `/` default — some hosts block listing `/`)
+            let mut aborted_by_close = false;
             if initial_cd != "/" && !initial_cd.is_empty() {
                 let cd_arg = if initial_cd == "~" || initial_cd.starts_with("~/") {
                     initial_cd.clone()
@@ -317,48 +339,95 @@ impl RemoteTerminalManager {
                     shell::escape_terminal_cwd(&initial_cd)
                 };
                 let cd_cmd = format!("cd {} && clear\n", cd_arg);
-                if let Err(e) = writer.write_all(cd_cmd.as_bytes()).await {
-                    log::warn!("Failed to cd to initial directory: {}", e);
+                tokio::select! {
+                    biased;
+                    _ = wait_for_close(&mut close_rx) => {
+                        aborted_by_close = true;
+                    }
+                    res = timeout(REMOTE_SSH_IO_TIMEOUT, async {
+                        writer.write_all(cd_cmd.as_bytes()).await?;
+                        writer.flush().await
+                    }) => {
+                        if let Ok(Err(e)) = res {
+                            log::warn!("Failed to cd to initial directory: {}", e);
+                        } else if res.is_err() {
+                            log::warn!("Timed out sending initial cd to remote PTY: session_id={}", task_session_id);
+                        }
+                    }
                 }
-                let _ = writer.flush().await;
             }
 
-            loop {
-                tokio::select! {
-                    biased; // prioritize commands over reads to avoid write starvation
+            if !aborted_by_close {
+                loop {
+                    tokio::select! {
+                        biased; // prioritize cancellation & commands over reads to avoid starvation
 
-                    cmd = cmd_rx.recv() => {
-                        match cmd {
-                            Some(PtyCommand::Write(data)) => {
-                                if let Err(e) = writer.write_all(&data).await {
-                                    log::warn!("PTY write failed: session_id={}, error={}", task_session_id, e);
+                        _ = wait_for_close(&mut close_rx) => {
+                            log::info!("PTY close signaled: session_id={}", task_session_id);
+                            let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
+                            break;
+                        }
+
+                        cmd = cmd_rx.recv() => {
+                            match cmd {
+                                Some(PtyCommand::Write(data)) => {
+                                    tokio::select! {
+                                        biased;
+                                        _ = wait_for_close(&mut close_rx) => {
+                                            let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
+                                            break;
+                                        }
+                                        res = timeout(REMOTE_SSH_IO_TIMEOUT, async {
+                                            writer.write_all(&data).await?;
+                                            writer.flush().await
+                                        }) => {
+                                            match res {
+                                                Ok(Err(e)) => log::warn!("PTY write failed: session_id={}, error={}", task_session_id, e),
+                                                Err(_) => log::warn!("PTY write timed out: session_id={}", task_session_id),
+                                                Ok(Ok(())) => {}
+                                            }
+                                        }
+                                    }
                                 }
-                                // flush to ensure data is sent immediately
-                                let _ = writer.flush().await;
-                            }
-                            Some(PtyCommand::Resize(cols, rows)) => {
-                                if let Err(e) = channel.inner.window_change(cols, rows, 0, 0).await {
-                                    log::warn!("PTY resize failed: session_id={}, error={}", task_session_id, e);
+                                Some(PtyCommand::Resize(cols, rows)) => {
+                                    tokio::select! {
+                                        biased;
+                                        _ = wait_for_close(&mut close_rx) => {
+                                            let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
+                                            break;
+                                        }
+                                        res = timeout(REMOTE_SSH_IO_TIMEOUT, channel.inner.window_change(cols, rows, 0, 0)) => {
+                                            match res {
+                                                Ok(Err(e)) => log::warn!("PTY resize failed: session_id={}, error={}", task_session_id, e),
+                                                Err(_) => log::warn!("PTY resize timed out: session_id={}", task_session_id),
+                                                Ok(Ok(())) => {}
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            Some(PtyCommand::Close) | None => {
-                                log::info!("PTY close requested: session_id={}", task_session_id);
-                                let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
-                                break;
+                                Some(PtyCommand::Close) | None => {
+                                    log::info!("PTY close requested: session_id={}", task_session_id);
+                                    let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    event = channel.read_event() => match event {
-                        PtyReadEvent::Data(data) => {
-                            if let Some(session) = task_sessions.write().await.get_mut(&task_session_id) {
-                                session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
+                        event = channel.read_event() => match event {
+                            PtyReadEvent::Data(data) => {
+                                if task_tokens.read().await.get(&task_session_id).copied() == Some(token) {
+                                    if let Some(session) = task_sessions.write().await.get_mut(&task_session_id) {
+                                        session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
+                                    }
+                                }
+                                let _ = output_tx.send(data);
                             }
-                            let _ = output_tx.send(data);
+                            PtyReadEvent::End(_) => break,
                         }
-                        PtyReadEvent::End(_) => break,
                     }
                 }
+            } else {
+                let _ = timeout(Duration::from_secs(1), channel.inner.eof()).await;
             }
 
             // EOF plus a report may precede the peer's CHANNEL_CLOSE.
@@ -367,16 +436,25 @@ impl RemoteTerminalManager {
                 PtyTermination::Status(code) => Some(code),
                 _ => None,
             };
-            // Clean up
+            // Clean up only if this owner task's generation token is still the active one,
+            // so a close + recreate with the same session_id cannot have its new handle evicted.
             {
                 let mut handles = task_handles.write().await;
-                handles.remove(&task_session_id);
+                if handles
+                    .get(&task_session_id)
+                    .is_some_and(|h| h.token == token)
+                {
+                    handles.remove(&task_session_id);
+                }
             }
             {
-                let mut sessions = task_sessions.write().await;
-                if let Some(s) = sessions.get_mut(&task_session_id) {
-                    s.exit_status = exit_status;
-                    s.status = SessionStatus::Closed;
+                let tokens = task_tokens.read().await;
+                if tokens.get(&task_session_id).copied() == Some(token) {
+                    let mut sessions = task_sessions.write().await;
+                    if let Some(s) = sessions.get_mut(&task_session_id) {
+                        s.exit_status = exit_status;
+                        s.status = SessionStatus::Closed;
+                    }
                 }
             }
             log::info!(
@@ -427,6 +505,8 @@ impl RemoteTerminalManager {
 
         let (output_tx, output_rx) = broadcast::channel::<Vec<u8>>(1000);
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<PtyCommand>(100);
+        let (close_tx, mut close_rx) = watch::channel(false);
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let pid = Some(spawned.info.pid);
         let mut events = spawned.events;
         let writer = spawned.writer;
@@ -449,20 +529,32 @@ impl RemoteTerminalManager {
             .write()
             .await
             .insert(session_id.clone(), session.clone());
+        self.session_tokens
+            .write()
+            .await
+            .insert(session_id.clone(), token);
         self.handles.write().await.insert(
             session_id.clone(),
             ActiveHandle {
+                token,
                 output_tx: output_tx.clone(),
                 cmd_tx,
+                close_tx,
             },
         );
 
         let task_handles = self.handles.clone();
         let task_sessions = self.sessions.clone();
+        let task_tokens = self.session_tokens.clone();
         tokio::spawn(async move {
+            let mut exit_status: Option<u32> = None;
             loop {
                 tokio::select! {
                     biased;
+                    _ = wait_for_close(&mut close_rx) => {
+                        let _ = controller.shutdown(true).await;
+                        break;
+                    }
                     command = cmd_rx.recv() => {
                         match command {
                             Some(PtyCommand::Write(data)) => {
@@ -482,20 +574,34 @@ impl RemoteTerminalManager {
                     event = events.recv() => {
                         match event {
                             Some(PtyEvent::Data(data)) => {
-                                if let Some(session) = task_sessions.write().await.get_mut(&session_id) {
-                                    session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
+                                if task_tokens.read().await.get(&session_id).copied() == Some(token) {
+                                    if let Some(session) = task_sessions.write().await.get_mut(&session_id) {
+                                        session.replay.record_output(session.cols, session.rows, &String::from_utf8_lossy(&data));
+                                    }
                                 }
                                 let _ = output_tx.send(data);
                             }
-                            Some(PtyEvent::Exit { .. }) | None => break,
+                            Some(PtyEvent::Exit { exit_code }) => {
+                                exit_status = exit_code;
+                                break;
+                            }
+                            None => break,
                             Some(_) => {}
                         }
                     }
                 }
             }
-            task_handles.write().await.remove(&session_id);
-            if let Some(session) = task_sessions.write().await.get_mut(&session_id) {
-                session.status = SessionStatus::Closed;
+            {
+                let mut handles = task_handles.write().await;
+                if handles.get(&session_id).is_some_and(|h| h.token == token) {
+                    handles.remove(&session_id);
+                }
+            }
+            if task_tokens.read().await.get(&session_id).copied() == Some(token) {
+                if let Some(session) = task_sessions.write().await.get_mut(&session_id) {
+                    session.exit_status = exit_status;
+                    session.status = SessionStatus::Closed;
+                }
             }
         });
 
@@ -638,15 +744,21 @@ impl RemoteTerminalManager {
     }
 
     pub async fn close_session(&self, session_id: &str) -> anyhow::Result<()> {
-        // Send close command to owner task
-        let cmd_tx = {
-            let handles = self.handles.read().await;
-            handles.get(session_id).map(|handle| handle.cmd_tx.clone())
+        // Signal close via watch channel (never blocks even if cmd_rx is full or SSH write is stalled)
+        // and remove the handle immediately so a recreated session with the same ID starts clean.
+        let handle = {
+            let mut handles = self.handles.write().await;
+            handles.remove(session_id)
         };
-        if let Some(cmd_tx) = cmd_tx {
-            let _ = cmd_tx.send(PtyCommand::Close).await;
+        if let Some(handle) = handle {
+            let _ = handle.close_tx.send(true);
+            let _ = handle.cmd_tx.try_send(PtyCommand::Close);
         }
-        // Also remove from sessions map immediately so it disappears from list
+        // Also remove from sessions and token maps immediately so it disappears from list
+        {
+            let mut tokens = self.session_tokens.write().await;
+            tokens.remove(session_id);
+        }
         {
             let mut sessions = self.sessions.write().await;
             sessions.remove(session_id);
@@ -674,8 +786,10 @@ impl Clone for RemoteTerminalManager {
     fn clone(&self) -> Self {
         Self {
             sessions: self.sessions.clone(),
+            session_tokens: self.session_tokens.clone(),
             ssh_manager: self.ssh_manager.clone(),
             handles: self.handles.clone(),
+            next_token: self.next_token.clone(),
         }
     }
 }

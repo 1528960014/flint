@@ -1,3 +1,4 @@
+import { daemonEventStream } from '@/daemon-sdk';
 import {
   reportTerminalError,
   subscribeEngineeringTerminalEvents,
@@ -29,8 +30,12 @@ interface ManagedTerminalRecord {
   writer: ReplayWriter;
   reading: boolean;
   needsRead: boolean;
+  writeBuffer: string;
+  writing: boolean;
   exitNotice?: string;
 }
+
+const TERMINAL_RESET = '\x1bc';
 
 export interface AttachTerminalCallbacks {
   onRendererMode?: (mode: TerminalRendererMode) => void;
@@ -50,6 +55,9 @@ export class TerminalInstanceManager {
   private readonly records = new Map<string, ManagedTerminalRecord>();
   private readonly attachments = new Map<string, { viewport: HTMLElement }>();
   private unsubscribe: (() => void) | null = null;
+  private unsubLagged: (() => void) | null = null;
+  private unsubState: (() => void) | null = null;
+  private wasDisconnected = false;
 
   has(id: string): boolean { return this.records.has(id); }
   getActiveCount(): number { return this.records.size; }
@@ -66,6 +74,17 @@ export class TerminalInstanceManager {
     this.attachments.set(id, owner);
     try {
       this.unsubscribe ??= subscribeEngineeringTerminalEvents(event => this.handleEvent(event));
+      this.unsubLagged ??= daemonEventStream.onLagged(() => this.resyncAll());
+      this.unsubState ??= daemonEventStream.onStateChange(state => {
+        if (state === 'ready') {
+          if (this.wasDisconnected) {
+            this.wasDisconnected = false;
+            this.resyncAll();
+          }
+        } else {
+          this.wasDisconnected = true;
+        }
+      });
       let record = this.records.get(id);
       if (!record) {
         const mods = await loadXtermModules();
@@ -118,6 +137,7 @@ export class TerminalInstanceManager {
     const r = this.records.get(id);
     if (!r) return;
     this.records.delete(id);
+    r.writeBuffer = '';
     r.lifetime.abort();
     r.themeObserver?.disconnect();
     r.lossSub?.dispose();
@@ -136,6 +156,17 @@ export class TerminalInstanceManager {
     if (!this.attachments.size && !this.records.size) {
       this.unsubscribe?.();
       this.unsubscribe = null;
+      this.unsubLagged?.();
+      this.unsubLagged = null;
+      this.unsubState?.();
+      this.unsubState = null;
+      this.wasDisconnected = false;
+    }
+  }
+
+  private resyncAll(): void {
+    for (const record of this.records.values()) {
+      void this.readOutput(record);
     }
   }
 
@@ -151,7 +182,7 @@ export class TerminalInstanceManager {
       theme: buildFlintXtermTheme(),
     });
     const r: ManagedTerminalRecord = {
-      id, host, terminal, writer: new ReplayWriter(terminal, host), lifetime: new AbortController(), reading: false, needsRead: false,
+      id, host, terminal, writer: new ReplayWriter(terminal, host), lifetime: new AbortController(), reading: false, needsRead: false, writeBuffer: '', writing: false,
     };
     this.records.set(id, r); // attach's failure path now owns partial initialization.
     const reportIfLive = (err: unknown) => {
@@ -160,7 +191,7 @@ export class TerminalInstanceManager {
     r.fit = new mods.FitAddon();
     terminal.loadAddon(r.fit);
     r.inputSub = terminal.onData(data => {
-      void useEngineeringSceneStore.getState().writeTerminal(id, data).catch(reportIfLive);
+      this.enqueueWrite(r, data, reportIfLive);
     });
     r.resizeSub = terminal.onResize(({ cols, rows }) => {
       if (cols > 0 && rows > 0) {
@@ -233,7 +264,8 @@ export class TerminalInstanceManager {
             (page.nextOffset < page.cursor && page.nextOffset <= (r.offset ?? 0))) {
           throw new Error('Invalid terminal replay cursor');
         }
-        if (page.data) await r.writer.write(page.data, r.lifetime.signal);
+        const chunk = page.truncated ? `${TERMINAL_RESET}${page.data}` : page.data;
+        if (chunk) await r.writer.write(chunk, r.lifetime.signal);
         if (r.lifetime.signal.aborted) return;
         r.offset = page.nextOffset;
         r.needsRead ||= page.nextOffset < page.cursor;
@@ -249,7 +281,31 @@ export class TerminalInstanceManager {
     }
   }
 
+  private enqueueWrite(r: ManagedTerminalRecord, data: string, onError: (err: unknown) => void): void {
+    if (!data || r.lifetime.signal.aborted) return;
+    r.writeBuffer += data;
+    if (r.writing) return;
+    r.writing = true;
+    const drainWrites = async () => {
+      try {
+        while (r.writeBuffer && !r.lifetime.signal.aborted) {
+          const chunk = r.writeBuffer;
+          r.writeBuffer = '';
+          try {
+            await useEngineeringSceneStore.getState().writeTerminal(r.id, chunk);
+          } catch (err) {
+            onError(err);
+          }
+        }
+      } finally {
+        r.writing = false;
+      }
+    };
+    void drainWrites();
+  }
+
   private fit(r: ManagedTerminalRecord): void {
+    if (!r.host.isConnected || r.host.clientWidth === 0 || r.host.clientHeight === 0) return;
     try { r.fit?.fit(); } catch { /* A hidden viewport can be 0x0. */ }
   }
 }

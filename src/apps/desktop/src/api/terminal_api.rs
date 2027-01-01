@@ -28,6 +28,7 @@ use openbitfun_core::service::terminal::{
 
 use super::app_state::AppState;
 
+#[derive(Clone)]
 pub struct TerminalState {
     api: Arc<Mutex<Option<TerminalApi>>>,
     initialized: Arc<Mutex<bool>>,
@@ -440,13 +441,14 @@ fn emit_terminal_event(app_handle: &AppHandle, event: &TerminalEvent) -> bool {
         notify_terminal_replay(session_id);
     }
     let event_name = "terminal_event";
-    let local_emit_succeeded = match crate::host_events::emit_host_event_or_tauri(app_handle, event_name, event) {
-        Ok(()) => true,
-        Err(error) => {
-            warn!("Failed to emit terminal event: {}", error);
-            false
-        }
-    };
+    let local_emit_succeeded =
+        match crate::host_events::emit_host_event_or_tauri(app_handle, event_name, event) {
+            Ok(()) => true,
+            Err(error) => {
+                warn!("Failed to emit terminal event: {}", error);
+                false
+            }
+        };
     // Only serialize the event for peer fanout when it will actually be sent.
     if super::remote_connect_api::peer_ui_event_fanout_active(event_name) {
         if let Ok(payload) = serde_json::to_value(event) {
@@ -509,6 +511,7 @@ async fn spawn_remote_pty_session(
 
     let app_handle = app.clone();
     let sid = session_id.clone();
+    let remote_manager = terminal_manager.clone();
     tokio::spawn(async move {
         emit_terminal_event(
             &app_handle,
@@ -519,6 +522,7 @@ async fn spawn_remote_pty_session(
             },
         );
 
+        let mut emit_failed = false;
         loop {
             match rx.recv().await {
                 Ok(data) => {
@@ -530,6 +534,7 @@ async fn spawn_remote_pty_session(
                             data: text,
                         },
                     ) {
+                        emit_failed = true;
                         break;
                     }
                 }
@@ -546,11 +551,20 @@ async fn spawn_remote_pty_session(
             }
         }
 
+        if emit_failed {
+            let _ = remote_manager.close_session(&sid).await;
+        }
+        let exit_code = remote_manager
+            .get_session(&sid)
+            .await
+            .and_then(|s| s.exit_status)
+            .and_then(|code| i32::try_from(code).ok());
+
         emit_terminal_event(
             &app_handle,
             &TerminalEvent::Exit {
                 session_id: sid,
-                exit_code: Some(0),
+                exit_code,
             },
         );
     });

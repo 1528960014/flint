@@ -268,16 +268,27 @@ impl SessionManager {
                             Some(sid) => Some(sid),
                             None => {
                                 drop(mapping);
-                                let mut found = None;
-                                for _ in 0..50 {
-                                    tokio::time::sleep(Duration::from_millis(10)).await;
-                                    let m = pty_to_session.read().await;
-                                    if let Some(sid) = m.get(&pty_id).cloned() {
-                                        found = Some(sid);
-                                        break;
+                                // If the PTY was already closed and evicted from PtyService,
+                                // drop stale in-flight events immediately instead of blocking
+                                // all other terminals for 500ms per event.
+                                if !pty_service.has_process(pty_id).await {
+                                    None
+                                } else {
+                                    let mut found = None;
+                                    for _ in 0..50 {
+                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                                        let m = pty_to_session.read().await;
+                                        if let Some(sid) = m.get(&pty_id).cloned() {
+                                            found = Some(sid);
+                                            break;
+                                        }
+                                        drop(m);
+                                        if !pty_service.has_process(pty_id).await {
+                                            break;
+                                        }
                                     }
+                                    found
                                 }
-                                found
                             }
                         }
                     };
@@ -766,11 +777,22 @@ impl SessionManager {
                 .await;
         }
 
-        // Create the PTY process
-        let pty_id = self
+        // Create the PTY process; roll back pre-registered session/integration entries on failure.
+        let pty_id = match self
             .pty_service
             .create_process(shell_config, shell_type, cols, rows)
-            .await?;
+            .await
+        {
+            Ok(id) => id,
+            Err(err) => {
+                self.sessions.write().await.remove(&session_id);
+                self.session_integrations.write().await.remove(&session_id);
+                self.integration_manager
+                    .unregister_session(&session_id)
+                    .await;
+                return Err(err);
+            }
+        };
 
         // Update session with PTY ID
         {

@@ -25,10 +25,10 @@ use openbitfun_core::service::fingerprint_browser::{
     build_slipwing_browser_env_for_engine, load_active_manifest_for_engine,
     remove_active_manifest_for_engine, resolve_effective_executable_with_bundled,
     resolve_engine_runtime_root, resolve_profiles_root, resolve_runtime_root,
-    save_active_manifest_for_engine, should_recycle_idle_instance,
+    save_active_manifest_for_engine, should_recycle_idle_instance, BrowserEngineKind,
     FingerprintBrowserDownloadProgress, FingerprintBrowserStatus, FingerprintProfile,
     FingerprintProfileStore, FingerprintProfileUpsert, KernelManifest, KernelSource, LaunchMode,
-    RunningBrowserInstance, BrowserEngineKind, BROWSER_PROTOCOL_BIDI, BROWSER_PROTOCOL_CDP,
+    RunningBrowserInstance, BROWSER_PROTOCOL_BIDI, BROWSER_PROTOCOL_CDP,
     DEFAULT_FINGERPRINT_PROFILE_ID,
 };
 use openbitfun_core::util::process_manager;
@@ -69,23 +69,41 @@ impl OwnedBrowser {
         #[cfg(windows)]
         {
             let (root, tree) = flint_kernel::browser_guard::spawn_owned(cmd)?;
-            Ok(Self { root, tree: Some(tree) })
+            Ok(Self {
+                root,
+                tree: Some(tree),
+            })
         }
         #[cfg(not(windows))]
-        { Ok(Self { root: cmd.spawn()? }) }
+        {
+            Ok(Self { root: cmd.spawn()? })
+        }
     }
 
     fn running(&mut self, port: Option<u16>) -> bool {
-        let Ok(Some(status)) = self.root.try_wait() else { return true };
+        let Ok(Some(status)) = self.root.try_wait() else {
+            return true;
+        };
         #[cfg(windows)]
         {
-            status.success() && self.tree.as_ref().is_some_and(|job|
-                job.query_process_id_list().is_ok_and(|pids| !pids.is_empty()))
-                && port.is_none_or(|port| std::net::TcpStream::connect_timeout(
-                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100)).is_ok())
+            status.success()
+                && self.tree.as_ref().is_some_and(|job| {
+                    job.query_process_id_list()
+                        .is_ok_and(|pids| !pids.is_empty())
+                })
+                && port.is_none_or(|port| {
+                    std::net::TcpStream::connect_timeout(
+                        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                        Duration::from_millis(100),
+                    )
+                    .is_ok()
+                })
         }
         #[cfg(not(windows))]
-        { let _ = (status, port); false }
+        {
+            let _ = (status, port);
+            false
+        }
     }
 }
 
@@ -115,7 +133,9 @@ pub struct FingerprintBrowserRuntime {
 // gone; never clear a replacement's route before the old process is stopped.
 fn retire_browser<T>(owned: T, wisp_port: Option<u16>, clear: impl FnOnce(u16)) {
     drop(owned);
-    if let Some(port) = wisp_port { clear(port); }
+    if let Some(port) = wisp_port {
+        clear(port);
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +144,9 @@ fn browser_guard_reaps_before_clearing_the_wisp_route() {
     use std::cell::Cell;
     struct Fixture<'a>(&'a Cell<bool>);
     impl Drop for Fixture<'_> {
-        fn drop(&mut self) { self.0.set(true); }
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
     }
     let stopped = Cell::new(false);
     let cleared = Cell::new(None);
@@ -134,7 +156,9 @@ fn browser_guard_reaps_before_clearing_the_wisp_route() {
     });
     assert_eq!(cleared.get(), Some(9333));
     stopped.set(false);
-    retire_browser(Fixture(&stopped), None, |_| panic!("non-Wisp route must survive"));
+    retire_browser(Fixture(&stopped), None, |_| {
+        panic!("non-Wisp route must survive")
+    });
     assert!(stopped.get());
 }
 
@@ -161,15 +185,22 @@ impl FingerprintBrowserRuntime {
         }
     }
 
-    async fn prune(self: &Arc<Self>, idle_secs: u64) -> Result<Vec<RunningBrowserInstance>, String> {
+    async fn prune(
+        self: &Arc<Self>,
+        idle_secs: u64,
+    ) -> Result<Vec<RunningBrowserInstance>, String> {
         let runtime = Arc::clone(self);
         tokio::task::spawn_blocking(move || runtime.prune_and_list_running_with_timeout(idle_secs))
-            .await.map_err(|e| format!("Browser cleanup worker failed: {e}"))
+            .await
+            .map_err(|e| format!("Browser cleanup worker failed: {e}"))
     }
 
     /// Prunes exited instances and recycles instances idle beyond
     /// `idle_timeout_secs` (0 disables). Profile data dirs stay on disk.
-    fn prune_and_list_running_with_timeout(&self, idle_timeout_secs: u64) -> Vec<RunningBrowserInstance> {
+    fn prune_and_list_running_with_timeout(
+        &self,
+        idle_timeout_secs: u64,
+    ) -> Vec<RunningBrowserInstance> {
         let now = Instant::now();
         let Ok(mut map) = self.instances.lock() else {
             return Vec::new();
@@ -179,13 +210,21 @@ impl FingerprintBrowserRuntime {
         let expired = map.extract_if(|_, managed| {
             let port = managed.info.cdp_port;
             let alive = managed.child.running(port);
-            let wisp_port = port.filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
+            let wisp_port =
+                port.filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
             let idle = should_recycle_idle_instance(managed.last_used_at, idle_timeout_secs, now)
-                && !flint_kernel::browser_guard::recent_bidi(&crate::slipwing_runtime::resolve_slipwing_data_dir(), wisp_port, idle_timeout_secs);
+                && !flint_kernel::browser_guard::recent_bidi(
+                    &crate::slipwing_runtime::resolve_slipwing_data_dir(),
+                    wisp_port,
+                    idle_timeout_secs,
+                );
             !alive || idle
         });
         for (_, managed) in expired {
-            let wisp_port = managed.info.cdp_port.filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
+            let wisp_port = managed
+                .info
+                .cdp_port
+                .filter(|_| managed.info.effective_engine() == BrowserEngineKind::Camoufox);
             retire_browser(managed.child, wisp_port, Self::clear_wisp_route_for_port);
         }
         let mut list: Vec<_> = map.values().map(|m| m.info.clone()).collect();
@@ -207,12 +246,18 @@ impl FingerprintBrowserRuntime {
         let home = crate::slipwing_runtime::resolve_slipwing_data_dir();
         let _ = std::fs::remove_file(home.join(format!("wisp-live-{port}")));
         let route = crate::slipwing_runtime::web_route_file(&home);
-        let Ok(raw) = std::fs::read_to_string(&route) else { return };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+        let Ok(raw) = std::fs::read_to_string(&route) else {
+            return;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
         if json.get("engine").and_then(|v| v.as_str()) != Some("wisp") {
             return;
         }
-        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else { return };
+        let Some(bidi) = json.get("bidi").and_then(|v| v.as_str()) else {
+            return;
+        };
         if reqwest::Url::parse(bidi).ok().and_then(|u| u.port()) == Some(port) {
             let _ = std::fs::remove_file(&route);
         }
@@ -220,7 +265,10 @@ impl FingerprintBrowserRuntime {
 
     pub fn stop_profile(&self, profile_id: &str) -> Result<bool, String> {
         let pending = self.launching.lock().unwrap_or_else(|e| e.into_inner());
-        let cancelled = pending.get(profile_id).is_some_and(|t| { t.cancel(); true });
+        let cancelled = pending.get(profile_id).is_some_and(|t| {
+            t.cancel();
+            true
+        });
         Ok(self.stop_ready(profile_id)? || cancelled)
     }
 
@@ -250,7 +298,9 @@ impl FingerprintBrowserRuntime {
 
     pub fn stop_all(&self) {
         let pending = self.launching.lock().unwrap_or_else(|e| e.into_inner());
-        for token in pending.values() { token.cancel(); }
+        for token in pending.values() {
+            token.cancel();
+        }
         let Ok(mut map) = self.instances.lock() else {
             return;
         };
@@ -337,8 +387,12 @@ fn resolve_effective_kernel(
     user_data_dir: &Path,
     custom_executable_path: Option<&str>,
 ) -> Option<(PathBuf, KernelSource, Option<String>)> {
-    resolve_effective_kernel_for_engine(user_data_dir, BrowserEngineKind::Chromium, custom_executable_path)
-        .map(|(exe, src, ver, _)| (exe, src, ver))
+    resolve_effective_kernel_for_engine(
+        user_data_dir,
+        BrowserEngineKind::Chromium,
+        custom_executable_path,
+    )
+    .map(|(exe, src, ver, _)| (exe, src, ver))
 }
 
 /// Engine-aware desktop kernel resolution (mirrors the daemon runtime):
@@ -434,10 +488,17 @@ pub fn spawn_startup_bootstrap(app_handle: AppHandle) {
         let runtime = global_fingerprint_browser_runtime();
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            let Some(config) = config.upgrade() else { break };
-            if runtime.instances.try_lock().is_ok_and(|m| m.is_empty()) { continue; }
+            let Some(config) = config.upgrade() else {
+                break;
+            };
+            if runtime.instances.try_lock().is_ok_and(|m| m.is_empty()) {
+                continue;
+            }
             if let Ok(ai) = config.get_config::<AIConfig>(Some("ai")).await {
-                if let Err(error) = runtime.prune(ai.fingerprint_browser.idle_timeout_secs).await {
+                if let Err(error) = runtime
+                    .prune(ai.fingerprint_browser.idle_timeout_secs)
+                    .await
+                {
                     warn!("{error}");
                 }
             }
@@ -445,7 +506,11 @@ pub fn spawn_startup_bootstrap(app_handle: AppHandle) {
     });
     tokio::spawn(async move {
         let state = app_handle.state::<crate::api::AppState>();
-        let Ok(ai) = state.config_service.get_config::<AIConfig>(Some("ai")).await else {
+        let Ok(ai) = state
+            .config_service
+            .get_config::<AIConfig>(Some("ai"))
+            .await
+        else {
             return;
         };
         let cfg = &ai.fingerprint_browser;
@@ -509,9 +574,12 @@ pub async fn get_status(
     );
     let installed = effective.is_some();
     let (executable_path, kernel_source, kernel_version, status_engine) = match effective {
-        Some((exe, src, ver, engine)) => {
-            (Some(exe.to_string_lossy().to_string()), Some(src), ver, engine)
-        }
+        Some((exe, src, ver, engine)) => (
+            Some(exe.to_string_lossy().to_string()),
+            Some(src),
+            ver,
+            engine,
+        ),
         None => (None, None, None, cfg.engine),
     };
 
@@ -548,9 +616,7 @@ pub async fn get_status(
     })
 }
 
-pub async fn upsert_profile(
-    input: FingerprintProfileUpsert,
-) -> Result<FingerprintProfile, String> {
+pub async fn upsert_profile(input: FingerprintProfileUpsert) -> Result<FingerprintProfile, String> {
     tokio::task::spawn_blocking(move || profile_store().upsert_profile(input))
         .await
         .map_err(|e| e.to_string())?
@@ -739,9 +805,9 @@ pub async fn import_local_executable(
         BrowserEngineKind::Camoufox => format!(
             "Could not find Camoufox executable (`camoufox.exe` / `firefox.exe`) at: {trimmed}"
         ),
-        BrowserEngineKind::Chromium => format!(
-            "Could not find Chromium executable (`chrome.exe` / `chrome`) at: {trimmed}"
-        ),
+        BrowserEngineKind::Chromium => {
+            format!("Could not find Chromium executable (`chrome.exe` / `chrome`) at: {trimmed}")
+        }
     })?;
     let canonical = dunce::canonicalize(&resolved).unwrap_or(resolved);
     let canonical_str = canonical.to_string_lossy().to_string();
@@ -878,15 +944,7 @@ fn camoufox_asset_matches(name: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         const WIN_BANNED: [&str; 9] = [
-            "android",
-            "arm64",
-            "aarch64",
-            "i686",
-            "win32",
-            "lin.",
-            "linux",
-            "mac.",
-            "darwin",
+            "android", "arm64", "aarch64", "i686", "win32", "lin.", "linux", "mac.", "darwin",
         ];
         lower.contains("win")
             && (lower.contains("x86_64") || lower.contains("win64") || lower.contains("x64"))
@@ -905,7 +963,11 @@ fn camoufox_asset_matches(name: &str) -> bool {
         (lower.contains("mac.") || lower.contains("macos"))
             && !MAC_BANNED.iter().any(|banned| lower.contains(banned))
     }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "linux"), not(target_os = "macos")))]
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "linux"),
+        not(target_os = "macos")
+    ))]
     {
         false
     }
@@ -1125,9 +1187,7 @@ pub async fn install_latest_kernel(
 
     let (releases_api, repo_label) = match engine {
         BrowserEngineKind::Camoufox => (CAMOUFOX_GITHUB_RELEASES_API, CAMOUFOX_REPO_LABEL),
-        BrowserEngineKind::Chromium => {
-            (GITHUB_RELEASES_API, "adryfish/fingerprint-chromium")
-        }
+        BrowserEngineKind::Chromium => (GITHUB_RELEASES_API, "adryfish/fingerprint-chromium"),
     };
 
     emit_progress(
@@ -1356,11 +1416,16 @@ fn allocate_loopback_port() -> Result<u16, String> {
     Ok(port)
 }
 
-async fn probe_cdp_ws_endpoint(port: u16, timeout: Duration) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(800))
+fn build_loopback_cdp_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(timeout)
         .build()
-        .ok()?;
+        .map_err(|e| format!("Failed to create CDP HTTP client: {e}"))
+}
+
+async fn probe_cdp_ws_endpoint(port: u16, timeout: Duration) -> Option<String> {
+    let client = build_loopback_cdp_client(Duration::from_millis(800)).ok()?;
     let url = format!("http://127.0.0.1:{port}/json/version");
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -1422,32 +1487,44 @@ pub async fn launch_profile(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&ai.fingerprint_browser.default_profile_id);
-    let profile = store.get_profile(target_id)?.ok_or_else(|| {
-        format!("Fingerprint profile not found: {target_id}")
-    })?;
+    let profile = store
+        .get_profile(target_id)?
+        .ok_or_else(|| format!("Fingerprint profile not found: {target_id}"))?;
 
     let runtime = global_fingerprint_browser_runtime();
-    runtime.prune(ai.fingerprint_browser.idle_timeout_secs).await?;
+    runtime
+        .prune(ai.fingerprint_browser.idle_timeout_secs)
+        .await?;
 
     struct Reservation<'a>(&'a FingerprintBrowserRuntime, &'a str);
     impl Drop for Reservation<'_> {
         fn drop(&mut self) {
-            self.0.launching.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+            self.0
+                .launching
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(self.1);
         }
     }
     let stop = tokio_util::sync::CancellationToken::new();
     {
         let mut pending = runtime.launching.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.contains_key(&profile.id) { return Err("Browser profile is already starting".into()); }
+        if pending.contains_key(&profile.id) {
+            return Err("Browser profile is already starting".into());
+        }
         pending.insert(profile.id.clone(), stop.clone());
     }
     let _reservation = Reservation(&runtime, &profile.id);
     // Reuse an already-running compatible instance for the same profile.
     if let Ok(mut map) = runtime.instances.lock() {
         if let Some(existing) = map.get_mut(&profile.id) {
-            if existing.info.mode == mode && existing.info.effective_engine() == effective_engine
-                && (mode == LaunchMode::Cdp || existing.info.headed == headed) {
-                if stop.is_cancelled() { return Err("Browser launch cancelled".into()); }
+            if existing.info.mode == mode
+                && existing.info.effective_engine() == effective_engine
+                && (mode == LaunchMode::Cdp || existing.info.headed == headed)
+            {
+                if stop.is_cancelled() {
+                    return Err("Browser launch cancelled".into());
+                }
                 existing.last_used_at = Instant::now();
                 return Ok(existing.info.clone());
             }
@@ -1473,19 +1550,16 @@ pub async fn launch_profile(
         let plan = build_camoufox_launch_plan(&profile, &profile_dir, cdp_port, mode, headless);
         let mut args = plan.args;
         // Firefox-style positional initial navigation URL (sanitized upstream).
-        if let Some(url) = initial_url.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('-')) {
+        if let Some(url) = initial_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        {
             args.push(url.to_string());
         }
         (args, plan.env)
     } else {
         (
-            build_chromium_launch_args(
-                &profile,
-                &profile_dir,
-                cdp_port,
-                headless,
-                initial_url,
-            ),
+            build_chromium_launch_args(&profile, &profile_dir, cdp_port, headless, initial_url),
             Vec::new(),
         )
     };
@@ -1499,7 +1573,9 @@ pub async fn launch_profile(
         cmd.env(key, value);
     }
 
-    if stop.is_cancelled() { return Err("Browser launch cancelled".into()); }
+    if stop.is_cancelled() {
+        return Err("Browser launch cancelled".into());
+    }
     let mut child = OwnedBrowser::spawn(&mut cmd)
         .map_err(|e| format!("Failed to spawn fingerprint Chromium: {e}"))?;
     let pid = child.root.id();
@@ -1511,7 +1587,9 @@ pub async fn launch_profile(
                 _ = stop.cancelled() => return Err("Browser launch cancelled".into()),
                 ready = probe_bidi_port_ready(port, Duration::from_secs(15)) => ready,
             };
-            if !ready { return Err("Camoufox WebDriver BiDi startup timed out".into()); }
+            if !ready {
+                return Err("Camoufox WebDriver BiDi startup timed out".into());
+            }
             (
                 Some(base_url),
                 None,
@@ -1523,7 +1601,9 @@ pub async fn launch_profile(
                 _ = stop.cancelled() => return Err("Browser launch cancelled".into()),
                 ws = probe_cdp_ws_endpoint(port, Duration::from_secs(15)) => ws,
             };
-            if ws.is_none() { return Err("Chromium CDP startup timed out".into()); }
+            if ws.is_none() {
+                return Err("Chromium CDP startup timed out".into());
+            }
             (
                 Some(base_url),
                 ws,
@@ -1553,8 +1633,13 @@ pub async fn launch_profile(
 
     {
         let _pending = runtime.launching.lock().unwrap_or_else(|e| e.into_inner());
-        if stop.is_cancelled() || !child.running(cdp_port) { return Err("Browser launch stopped".into()); }
-        let mut map = runtime.instances.lock().map_err(|_| "Browser runtime lock poisoned")?;
+        if stop.is_cancelled() || !child.running(cdp_port) {
+            return Err("Browser launch stopped".into());
+        }
+        let mut map = runtime
+            .instances
+            .lock()
+            .map_err(|_| "Browser runtime lock poisoned")?;
         map.insert(
             profile.id.clone(),
             ManagedChild {
@@ -1595,6 +1680,12 @@ pub async fn open_preview_target(
     existing_target_id: Option<&str>,
 ) -> Result<PreviewTargetInfo, String> {
     let instance = launch_profile(config_service, profile_id, LaunchMode::Cdp, false, None).await?;
+    if instance.effective_engine() != BrowserEngineKind::Chromium {
+        return Err(format!(
+            "Live CDP preview requires the Chromium fingerprint browser engine (active engine is '{}')",
+            instance.effective_engine().as_str()
+        ));
+    }
     let port = instance
         .cdp_port
         .ok_or_else(|| "Fingerprint browser CDP port unavailable".to_string())?;
@@ -1603,10 +1694,7 @@ pub async fn open_preview_target(
         .clone()
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .map_err(|e| format!("Failed to create CDP HTTP client: {e}"))?;
+    let client = build_loopback_cdp_client(Duration::from_secs(6))?;
 
     let list_url = format!("{cdp_url}/json/list");
     let targets: Vec<CdpTargetEntry> = client
@@ -1702,10 +1790,7 @@ pub async fn close_preview_target(profile_id: &str, target_id: &str) -> Result<b
     let Some(port) = port else {
         return Ok(false);
     };
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_loopback_cdp_client(Duration::from_secs(3))?;
     let close_url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
     let ok = client
         .get(&close_url)
